@@ -1,0 +1,141 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use obsync::codec::{sv_bytes, LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc};
+use obsync::crypto::{Codec, Kind, derive_master_key, KdfParams};
+use obsync::models::{Format, apply_file, content_equal, render_file};
+use serde_json::Value;
+use yrs::Doc;
+
+fn vec_dir() -> String {
+    format!("{}/../protocol/vectors", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn load() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(format!("{}/models.json", vec_dir())).unwrap()).unwrap()
+}
+
+fn fmt(s: &str) -> Format {
+    match s {
+        "md" => Format::Md,
+        "canvas" => Format::Canvas,
+        "json" => Format::Json,
+        "yaml" => Format::Yaml,
+        _ => Format::Text,
+    }
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap()
+}
+
+fn doc_from(b64: &str) -> Doc {
+    let d = new_doc();
+    apply_update(&d, &B64.decode(b64).unwrap(), REMOTE).unwrap();
+    d
+}
+
+fn comment_lines(t: &str) -> Vec<String> {
+    t.lines().filter(|l| l.trim_start().starts_with('#')).map(|l| l.trim().to_string()).collect()
+}
+
+fn check(case: &Value, what: &str, got: &str, expected: &str, format: Format) {
+    let name = s(case, "name");
+    if got == expected {
+        return;
+    }
+    let style_only = case["styleOnly"].as_bool().unwrap_or(false);
+    assert!(
+        style_only && content_equal(format, got, expected),
+        "{name} {what}\n got:      {got:?}\n expected: {expected:?}"
+    );
+    for c in comment_lines(expected) {
+        assert!(got.contains(&c), "{name} {what}: comment {c:?} lost in {got:?}");
+    }
+}
+
+#[test]
+fn ts_updates_decode_and_render() {
+    for c in load()["cases"].as_array().unwrap() {
+        let f = fmt(s(c, "format"));
+        let base = doc_from(s(c, "update_base"));
+        check(c, "render base", &render_file(&base, f, None), s(c, "rendered_base"), f);
+        apply_update(&base, &B64.decode(s(c, "update_edit")).unwrap(), REMOTE).unwrap();
+        check(c, "render edit with hint", &render_file(&base, f, Some(s(c, "base"))), s(c, "rendered_edit_hint"), f);
+        check(c, "render edit no hint", &render_file(&base, f, None), s(c, "rendered_edit_nohint"), f);
+        let full = doc_from(s(c, "update_full"));
+        check(c, "render full", &render_file(&full, f, None), s(c, "rendered_edit_nohint"), f);
+    }
+}
+
+#[test]
+fn rust_apply_matches_ts_render() {
+    for c in load()["cases"].as_array().unwrap() {
+        let f = fmt(s(c, "format"));
+        let d = new_doc();
+        apply_file(&d, f, s(c, "base"), LOCAL);
+        check(c, "rust apply base", &render_file(&d, f, None), s(c, "rendered_base"), f);
+        apply_file(&d, f, s(c, "edited"), LOCAL);
+        check(c, "rust apply edited, hint", &render_file(&d, f, Some(s(c, "base"))), s(c, "rendered_edit_hint"), f);
+    }
+}
+
+#[test]
+fn rust_edit_on_ts_state_keeps_content() {
+    for c in load()["cases"].as_array().unwrap() {
+        let f = fmt(s(c, "format"));
+        let d = doc_from(s(c, "update_base"));
+        apply_file(&d, f, s(c, "edited"), LOCAL);
+        let out = render_file(&d, f, Some(s(c, "base")));
+        if s(c, "name") == "json-set" {
+            let mut got: Vec<String> = serde_json::from_str(&out).unwrap();
+            let mut want: Vec<String> = serde_json::from_str(s(c, "edited")).unwrap();
+            got.sort();
+            want.sort();
+            assert_eq!(got, want);
+            continue;
+        }
+        assert!(content_equal(f, &out, s(c, "edited")) || f == Format::Text && out == s(c, "edited"), "{}: {out:?}", s(c, "name"));
+    }
+}
+
+#[test]
+fn sealed_snapshots_open_and_apply() {
+    let v = load();
+    let crypto: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/crypto.json", vec_dir())).unwrap()).unwrap();
+    let master: [u8; 32] = hex::decode(s(&crypto, "master_key_hex")).unwrap().try_into().unwrap();
+    let codec = Codec::new(&master);
+    let _ = (derive_master_key, KdfParams::INTERACTIVE);
+    for c in v["cases"].as_array().unwrap() {
+        let f = fmt(s(c, "format"));
+        let sealed = hex::decode(s(c, "sealed_snapshot_hex")).unwrap();
+        let plain = codec.open(Kind::Snapshot, s(&v, "doc_id"), &sealed).unwrap();
+        assert_eq!(B64.encode(&plain), s(c, "update_full"), "{}", s(c, "name"));
+        let d = new_doc();
+        apply_update(&d, &plain, REMOTE).unwrap();
+        check(c, "snapshot render", &render_file(&d, f, None), s(c, "rendered_edit_nohint"), f);
+    }
+}
+
+#[test]
+fn write_rust_vectors() {
+    if std::env::var("OBSYNC_WRITE_VECTORS").is_err() {
+        return;
+    }
+    let v = load();
+    let mut out = Vec::new();
+    for c in v["cases"].as_array().unwrap() {
+        let f = fmt(s(c, "format"));
+        let d = new_doc();
+        apply_file(&d, f, s(c, "base"), LOCAL);
+        let update_base = encode_full(&d);
+        let sv = sv_bytes(&d);
+        apply_file(&d, f, s(c, "edited"), LOCAL);
+        out.push(serde_json::json!({
+            "name": s(c, "name"),
+            "update_base": B64.encode(update_base),
+            "update_edit": B64.encode(encode_diff(&d, &sv)),
+            "rendered_base": render_file(&doc_from(&B64.encode(encode_full(&d))), f, None),
+        }));
+    }
+    std::fs::write(format!("{}/rust-models.json", vec_dir()), serde_json::to_string_pretty(&serde_json::json!({ "cases": out })).unwrap() + "\n").unwrap();
+}
