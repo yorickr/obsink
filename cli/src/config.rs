@@ -16,7 +16,9 @@ pub struct Pairing {
 }
 
 pub fn default_config_dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("obsync")
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("obsync")
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
@@ -50,12 +52,18 @@ pub struct Config {
 }
 
 fn not_ready<T>(msg: &str) -> Result<T> {
-    Err(Fatal { code: 2, msg: msg.to_string() }.into())
+    Err(Fatal {
+        code: 2,
+        msg: msg.to_string(),
+    }
+    .into())
 }
 
 impl Config {
     pub fn new(dir: Option<PathBuf>) -> Config {
-        Config { dir: dir.unwrap_or_else(default_config_dir) }
+        Config {
+            dir: dir.unwrap_or_else(default_config_dir),
+        }
     }
 
     fn pairing_path(&self) -> PathBuf {
@@ -63,7 +71,10 @@ impl Config {
     }
 
     pub fn save_pairing(&self, p: &Pairing) -> Result<()> {
-        write_private(&self.pairing_path(), serde_json::to_string_pretty(p)?.as_bytes())
+        write_private(
+            &self.pairing_path(),
+            serde_json::to_string_pretty(p)?.as_bytes(),
+        )
     }
 
     pub fn pairing(&self) -> Result<Pairing> {
@@ -80,7 +91,10 @@ impl Config {
     }
 
     fn keyring_user(&self) -> String {
-        format!("master-key-{}", &hex::encode(Sha256::digest(self.dir.to_string_lossy().as_bytes()))[..16])
+        format!(
+            "master-key-{}",
+            &hex::encode(Sha256::digest(self.dir.to_string_lossy().as_bytes()))[..16]
+        )
     }
 
     fn keyring_entry(&self) -> Option<keyring::Entry> {
@@ -92,13 +106,17 @@ impl Config {
 
     pub fn store_master_key(&self, key: &[u8; 32]) -> Result<()> {
         let hexkey = hex::encode(key);
-        if let Some(e) = self.keyring_entry() {
-            if e.set_password(&hexkey).is_ok() && e.get_password().ok().as_deref() == Some(hexkey.as_str()) {
-                let _ = std::fs::remove_file(self.key_file());
-                return Ok(());
-            }
+        if let Some(e) = self.keyring_entry()
+            && e.set_password(&hexkey).is_ok()
+            && e.get_password().ok().as_deref() == Some(hexkey.as_str())
+        {
+            let _ = std::fs::remove_file(self.key_file());
+            return Ok(());
         }
-        eprintln!("Warning: no OS keyring. The master key is stored in {} (mode 0600).", self.key_file().display());
+        eprintln!(
+            "Warning: no OS keyring. The master key is stored in {} (mode 0600).",
+            self.key_file().display()
+        );
         write_private(&self.key_file(), hexkey.as_bytes())
     }
 
@@ -106,10 +124,18 @@ impl Config {
         let hexkey = self
             .keyring_entry()
             .and_then(|e| e.get_password().ok())
-            .or_else(|| std::fs::read_to_string(self.key_file()).ok().map(|s| s.trim().to_string()));
-        let Some(h) = hexkey else { return not_ready("not unlocked. Run `obsync unlock` first.") };
+            .or_else(|| {
+                std::fs::read_to_string(self.key_file())
+                    .ok()
+                    .map(|s| s.trim().to_string())
+            });
+        let Some(h) = hexkey else {
+            return not_ready("not unlocked. Run `obsync unlock` first.");
+        };
         let bytes = hex::decode(h.trim()).context("stored key is damaged")?;
-        bytes.try_into().map_err(|_| anyhow::anyhow!("stored key is damaged"))
+        bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("stored key is damaged"))
     }
 
     // ---------- profiles ----------
@@ -132,7 +158,10 @@ impl Config {
     }
 
     pub fn profile_for_path(&self, abs: &Path) -> Option<(PathBuf, PathBuf)> {
-        self.profiles().into_iter().filter(|(f, _)| abs.starts_with(f)).max_by_key(|(f, _)| f.as_os_str().len())
+        self.profiles()
+            .into_iter()
+            .filter(|(f, _)| abs.starts_with(f))
+            .max_by_key(|(f, _)| f.as_os_str().len())
     }
 }
 
@@ -143,7 +172,11 @@ pub struct Lock {
 /// Takes the folder lock. Returns None when another process holds it.
 pub fn try_lock(dir: &Path) -> Result<Option<Lock>> {
     std::fs::create_dir_all(dir)?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock"))?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))?;
     match f.try_lock() {
         Ok(()) => Ok(Some(Lock { _f: f })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),

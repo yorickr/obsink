@@ -10,8 +10,12 @@ pub struct Classified {
     pub format: Option<Format>,
 }
 
-const PER_DEVICE: [&str; 4] =
-    [".obsidian/workspace.json", ".obsidian/workspace-mobile.json", ".obsidian/workspaces.json", ".obsidian/cache"];
+const PER_DEVICE: [&str; 4] = [
+    ".obsidian/workspace.json",
+    ".obsidian/workspace-mobile.json",
+    ".obsidian/workspaces.json",
+    ".obsidian/cache",
+];
 
 pub fn is_editor_temp(name: &str) -> bool {
     name == ".DS_Store"
@@ -40,11 +44,26 @@ pub fn classify(raw: &str) -> Option<Classified> {
         return None;
     }
     Some(match ext_of(&p).as_str() {
-        "md" => Classified { ftype: FileType::Note, format: Some(Format::Md) },
-        "canvas" => Classified { ftype: FileType::Canvas, format: Some(Format::Canvas) },
-        "base" | "yaml" | "yml" => Classified { ftype: FileType::Data, format: Some(Format::Yaml) },
-        "json" => Classified { ftype: FileType::Data, format: Some(Format::Json) },
-        _ => Classified { ftype: FileType::Blob, format: None },
+        "md" => Classified {
+            ftype: FileType::Note,
+            format: Some(Format::Md),
+        },
+        "canvas" => Classified {
+            ftype: FileType::Canvas,
+            format: Some(Format::Canvas),
+        },
+        "base" | "yaml" | "yml" => Classified {
+            ftype: FileType::Data,
+            format: Some(Format::Yaml),
+        },
+        "json" => Classified {
+            ftype: FileType::Data,
+            format: Some(Format::Json),
+        },
+        _ => Classified {
+            ftype: FileType::Blob,
+            format: None,
+        },
     })
 }
 
@@ -53,13 +72,22 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
         return None;
     }
     let ext = ext_of(p);
-    let cfg = |format| Some(Classified { ftype: FileType::Config, format: Some(format) });
+    let cfg = |format| {
+        Some(Classified {
+            ftype: FileType::Config,
+            format: Some(format),
+        })
+    };
     if segs.get(1) == Some(&"plugins") {
         let id = segs.get(2)?;
         if segs.len() < 4 || *id == PLUGIN_ID {
             return None;
         }
-        return if segs[3..].join("/") == "data.json" { cfg(Format::Json) } else { None };
+        return if segs[3..].join("/") == "data.json" {
+            cfg(Format::Json)
+        } else {
+            None
+        };
     }
     if segs.len() == 2 && ext == "json" {
         return cfg(Format::Json);
@@ -76,8 +104,12 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
 /// Type for a local file of the given size. Big text-like files become blobs.
 pub fn classify_sized(raw: &str, size: u64) -> Option<Classified> {
     let c = classify(raw)?;
-    if size > MAX_DOC_BYTES && matches!(c.ftype, FileType::Note | FileType::Canvas | FileType::Data) {
-        return Some(Classified { ftype: FileType::Blob, format: None });
+    if size > MAX_DOC_BYTES && matches!(c.ftype, FileType::Note | FileType::Canvas | FileType::Data)
+    {
+        return Some(Classified {
+            ftype: FileType::Blob,
+            format: None,
+        });
     }
     Some(c)
 }
@@ -87,7 +119,11 @@ pub fn format_for(path: &str, ftype: FileType) -> Option<Format> {
         FileType::Blob => None,
         FileType::Note => Some(Format::Md),
         FileType::Canvas => Some(Format::Canvas),
-        FileType::Data => Some(if matches!(ext_of(path).as_str(), "json") { Format::Json } else { Format::Yaml }),
+        FileType::Data => Some(if matches!(ext_of(path).as_str(), "json") {
+            Format::Json
+        } else {
+            Format::Yaml
+        }),
         FileType::Config => Some(match ext_of(path).as_str() {
             "css" => Format::Text,
             _ => Format::Json,
@@ -116,10 +152,22 @@ mod tests {
 
     #[test]
     fn obsidian_rules() {
-        assert_eq!(classify(".obsidian/app.json").unwrap().ftype, FileType::Config);
-        assert_eq!(classify(".obsidian/themes/t/theme.css").unwrap().format, Some(Format::Text));
-        assert_eq!(classify(".obsidian/snippets/a.css").unwrap().format, Some(Format::Text));
-        assert_eq!(classify(".obsidian/plugins/foo/data.json").unwrap().ftype, FileType::Config);
+        assert_eq!(
+            classify(".obsidian/app.json").unwrap().ftype,
+            FileType::Config
+        );
+        assert_eq!(
+            classify(".obsidian/themes/t/theme.css").unwrap().format,
+            Some(Format::Text)
+        );
+        assert_eq!(
+            classify(".obsidian/snippets/a.css").unwrap().format,
+            Some(Format::Text)
+        );
+        assert_eq!(
+            classify(".obsidian/plugins/foo/data.json").unwrap().ftype,
+            FileType::Config
+        );
         assert!(classify(".obsidian/plugins/foo/main.js").is_none());
         assert!(classify(".obsidian/plugins/foo/manifest.json").is_none());
         assert!(classify(".obsidian/plugins/foo/styles.css").is_none());
@@ -132,7 +180,10 @@ mod tests {
 
     #[test]
     fn big_files_are_blobs() {
-        assert_eq!(classify_sized("a.md", MAX_DOC_BYTES + 1).unwrap().ftype, FileType::Blob);
+        assert_eq!(
+            classify_sized("a.md", MAX_DOC_BYTES + 1).unwrap().ftype,
+            FileType::Blob
+        );
         assert_eq!(classify_sized("a.md", 10).unwrap().ftype, FileType::Note);
     }
 }

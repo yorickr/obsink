@@ -16,7 +16,11 @@ use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
 use crate::{paths, watcher};
 
 #[derive(Parser)]
-#[command(name = "obsync", version, about = "Sync a folder with an Obsidian live sync server")]
+#[command(
+    name = "obsync",
+    version,
+    about = "Sync a folder with an Obsidian live sync server"
+)]
 pub struct Cli {
     /// Folder for config and state. Default: the OS config directory under obsync/
     #[arg(long, global = true)]
@@ -77,7 +81,11 @@ pub struct SyncArgs {
 }
 
 pub fn fatal<T>(code: i32, msg: impl Into<String>) -> Result<T> {
-    Err(Fatal { code, msg: msg.into() }.into())
+    Err(Fatal {
+        code,
+        msg: msg.into(),
+    }
+    .into())
 }
 
 fn hostname() -> String {
@@ -100,15 +108,29 @@ fn read_passphrase(from_stdin: bool, prompt: &str) -> Result<(String, bool)> {
         return Ok((line.trim_end_matches(['\n', '\r']).to_string(), false));
     }
     if !std::io::stdin().is_terminal() {
-        return fatal(1, "no terminal for the passphrase prompt. Use --passphrase-stdin or OBSYNC_PASSPHRASE.");
+        return fatal(
+            1,
+            "no terminal for the passphrase prompt. Use --passphrase-stdin or OBSYNC_PASSPHRASE.",
+        );
     }
     Ok((rpassword::prompt_password(prompt)?, true))
 }
 
 pub async fn pair(cfg: &Config, server: &str, code: &str, name: Option<String>) -> Result<()> {
     let name = name.unwrap_or_else(hostname);
-    let r = Api::new(server, None).pair(code, &name).await.map_err(|e| Fatal { code: 1, msg: format!("{e:#}") })?;
-    cfg.save_pairing(&Pairing { server: server.trim_end_matches('/').to_string(), device_id: r.device_id, device_name: name.clone(), token: r.token })?;
+    let r = Api::new(server, None)
+        .pair(code, &name)
+        .await
+        .map_err(|e| Fatal {
+            code: 1,
+            msg: format!("{e:#}"),
+        })?;
+    cfg.save_pairing(&Pairing {
+        server: server.trim_end_matches('/').to_string(),
+        device_id: r.device_id,
+        device_name: name.clone(),
+        token: r.token,
+    })?;
     eprintln!("Paired as {name:?}.");
     Ok(())
 }
@@ -116,7 +138,10 @@ pub async fn pair(cfg: &Config, server: &str, code: &str, name: Option<String>) 
 pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
     let p = cfg.pairing()?;
     let api = Api::new(&p.server, Some(&p.token));
-    let vault = api.get_vault().await.map_err(|e| Fatal { code: 4, msg: format!("server unreachable: {e:#}") })?;
+    let vault = api.get_vault().await.map_err(|e| Fatal {
+        code: 4,
+        msg: format!("server unreachable: {e:#}"),
+    })?;
     let mut initialized = vault.initialized;
     let mut vault = vault;
     loop {
@@ -145,8 +170,15 @@ pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
             continue;
         }
         let (pass, _) = read_passphrase(from_stdin, "Passphrase: ")?;
-        let salt = b64d(vault.salt.as_deref().ok_or_else(|| anyhow!("server sent no salt"))?)?;
-        let kdf = vault.kdf.ok_or_else(|| anyhow!("server sent no kdf parameters"))?;
+        let salt = b64d(
+            vault
+                .salt
+                .as_deref()
+                .ok_or_else(|| anyhow!("server sent no salt"))?,
+        )?;
+        let kdf = vault
+            .kdf
+            .ok_or_else(|| anyhow!("server sent no kdf parameters"))?;
         let master = derive_master_key(&pass, &salt, kdf)?;
         if !Codec::new(&master).verify_key_check(vault.key_check.as_deref().unwrap_or("")) {
             return fatal(3, "wrong passphrase");
@@ -158,10 +190,24 @@ pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
 }
 
 fn abs_folder(folder: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(folder).map_err(|e| Fatal { code: 1, msg: format!("cannot open folder {}: {e}", folder.display()) }.into())
+    std::fs::canonicalize(folder).map_err(|e| {
+        Fatal {
+            code: 1,
+            msg: format!("cannot open folder {}: {e}", folder.display()),
+        }
+        .into()
+    })
 }
 
-fn engine_cfg(cfg: &Config, folder: &Path, once: bool, yes: bool, allow_mass_delete: bool, parallel: usize, action: Option<Action>) -> Result<(EngineCfg, PathBuf)> {
+fn engine_cfg(
+    cfg: &Config,
+    folder: &Path,
+    once: bool,
+    yes: bool,
+    allow_mass_delete: bool,
+    parallel: usize,
+    action: Option<Action>,
+) -> Result<(EngineCfg, PathBuf)> {
     let pairing = cfg.pairing()?;
     let key = cfg.master_key()?;
     let dir = cfg.profile_dir(folder);
@@ -179,7 +225,10 @@ fn engine_cfg(cfg: &Config, folder: &Path, once: bool, yes: bool, allow_mass_del
         allow_mass_delete,
         interactive: std::io::stdin().is_terminal(),
         max_parallel: parallel,
-        compact_after: std::env::var("OBSYNC_COMPACT_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
+        compact_after: std::env::var("OBSYNC_COMPACT_AFTER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200),
         action,
     };
     Ok((ec, dir))
@@ -204,10 +253,27 @@ async fn shutdown_signal(tx: watch::Sender<bool>) {
 }
 
 pub async fn sync(cfg: &Config, a: SyncArgs) -> Result<()> {
-    run_sync(cfg, &a.folder, a.once, a.yes, a.allow_mass_delete, a.parallel, None).await
+    run_sync(
+        cfg,
+        &a.folder,
+        a.once,
+        a.yes,
+        a.allow_mass_delete,
+        a.parallel,
+        None,
+    )
+    .await
 }
 
-async fn run_sync(cfg: &Config, folder: &Path, once: bool, yes: bool, allow_mass_delete: bool, parallel: usize, action: Option<Action>) -> Result<()> {
+async fn run_sync(
+    cfg: &Config,
+    folder: &Path,
+    once: bool,
+    yes: bool,
+    allow_mass_delete: bool,
+    parallel: usize,
+    action: Option<Action>,
+) -> Result<()> {
     let folder = abs_folder(folder)?;
     let (ec, dir) = engine_cfg(cfg, &folder, once, yes, allow_mass_delete, parallel, action)?;
     let Some(_lock) = try_lock(&dir)? else {
@@ -216,7 +282,11 @@ async fn run_sync(cfg: &Config, folder: &Path, once: bool, yes: bool, allow_mass
     let root = Arc::new(Root::open(&folder)?);
     let engine = Engine::new(ec)?;
     let (fs_tx, fs_rx) = mpsc::unbounded_channel::<FsEvent>();
-    let _watch = if once { None } else { Some(watcher::start(root, fs_tx.clone())?) };
+    let _watch = if once {
+        None
+    } else {
+        Some(watcher::start(root, fs_tx.clone())?)
+    };
     let (sd_tx, sd_rx) = watch::channel(false);
     tokio::spawn(shutdown_signal(sd_tx));
     tracing::info!("syncing {}", folder.display());
@@ -238,7 +308,12 @@ fn fmt_utc(secs: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
@@ -263,13 +338,32 @@ pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
         }
         let running = try_lock(&dir)?.is_none();
         let s = Store::open(&db)?;
-        let state = s.meta_get("conn_state")?.unwrap_or_else(|| "unknown".into());
-        println!("  connection:  {}", if running { state } else { "not running".to_string() });
+        let state = s
+            .meta_get("conn_state")?
+            .unwrap_or_else(|| "unknown".into());
+        println!(
+            "  connection:  {}",
+            if running {
+                state
+            } else {
+                "not running".to_string()
+            }
+        );
         let last = s.meta_int("last_sync_ms")?;
-        println!("  last sync:   {}", if last > 0 { fmt_utc(last / 1000) } else { "never".to_string() });
+        println!(
+            "  last sync:   {}",
+            if last > 0 {
+                fmt_utc(last / 1000)
+            } else {
+                "never".to_string()
+            }
+        );
         let files = s.files()?.iter().filter(|f| !f.deleted).count();
         println!("  files:       {files}");
-        println!("  pending:     {}", s.count_pending()? + s.count_dirty_docs()?);
+        println!(
+            "  pending:     {}",
+            s.count_pending()? + s.count_dirty_docs()?
+        );
     }
     Ok(())
 }
@@ -278,11 +372,20 @@ fn locate(cfg: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
     let abs = if path.exists() {
         std::fs::canonicalize(path)?
     } else {
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         std::fs::canonicalize(parent)?.join(path.file_name().ok_or_else(|| anyhow!("bad path"))?)
     };
-    let (folder, dir) = cfg.profile_for_path(&abs).ok_or_else(|| Fatal { code: 1, msg: "this path is not inside a synced folder".into() })?;
-    let rel = abs.strip_prefix(&folder)?.to_string_lossy().replace('\\', "/");
+    let (folder, dir) = cfg.profile_for_path(&abs).ok_or_else(|| Fatal {
+        code: 1,
+        msg: "this path is not inside a synced folder".into(),
+    })?;
+    let rel = abs
+        .strip_prefix(&folder)?
+        .to_string_lossy()
+        .replace('\\', "/");
     Ok((folder, dir, rel))
 }
 
@@ -323,7 +426,10 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
         .files()?
         .into_iter()
         .find(|f| !f.deleted && paths::fold_path(&f.path) == paths::fold_path(&n))
-        .ok_or_else(|| Fatal { code: 1, msg: "file is not synced".into() })?;
+        .ok_or_else(|| Fatal {
+            code: 1,
+            msg: "file is not synced".into(),
+        })?;
     if rec.ftype == "blob" {
         return fatal(1, "attachments have no version history");
     }
@@ -345,7 +451,19 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
 
 pub async fn restore(cfg: &Config, path: &Path, version: Option<i64>) -> Result<()> {
     let (folder, _, rel) = locate(cfg, path)?;
-    run_sync(cfg, &folder, true, true, false, 2, Some(Action::Restore { path: rel, upto: version })).await
+    run_sync(
+        cfg,
+        &folder,
+        true,
+        true,
+        false,
+        2,
+        Some(Action::Restore {
+            path: rel,
+            upto: version,
+        }),
+    )
+    .await
 }
 
 pub async fn dispatch(cli: Cli) -> Result<()> {
@@ -359,8 +477,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Cmd::Restore { path, version } => restore(&cfg, &path, version).await,
     }
     .context("")
-    .or_else(|e| match e.downcast::<Fatal>() {
-        Ok(f) => Err(f.into()),
-        Err(e) => Err(e),
+    .map_err(|e| match e.downcast::<Fatal>() {
+        Ok(f) => f.into(),
+        Err(e) => e,
     })
 }

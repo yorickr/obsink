@@ -20,7 +20,11 @@ fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -
     let mut out = Vec::new();
     for ev in events {
         let rel = |p: &std::path::Path| root.rel(p).filter(|r| !skip_dir(r));
-        let is_dir = |p: &std::path::Path| std::fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
+        let is_dir = |p: &std::path::Path| {
+            std::fs::symlink_metadata(p)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+        };
         let kind = ev.kind;
         let paths = ev.paths.clone();
         tracing::trace!(?kind, ?paths, "fs event");
@@ -46,9 +50,7 @@ fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -
             _ => {
                 for p in &paths {
                     let Some(r) = rel(p) else { continue };
-                    if r == IGNORE_FILE {
-                        out.push(FsEvent::Rescan);
-                    } else if is_dir(p) {
+                    if r == IGNORE_FILE || is_dir(p) {
                         out.push(FsEvent::Rescan);
                     } else {
                         out.push(FsEvent::Changed(r));
@@ -62,19 +64,23 @@ fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -
 
 pub fn start(root: Arc<Root>, tx: UnboundedSender<FsEvent>) -> Result<Handle> {
     let r2 = root.clone();
-    let mut deb = new_debouncer(Duration::from_millis(300), None, move |res: DebounceEventResult| match res {
-        Ok(events) => {
-            for e in map_events(&r2, events) {
-                let _ = tx.send(e);
+    let mut deb = new_debouncer(
+        Duration::from_millis(300),
+        None,
+        move |res: DebounceEventResult| match res {
+            Ok(events) => {
+                for e in map_events(&r2, events) {
+                    let _ = tx.send(e);
+                }
             }
-        }
-        Err(errs) => {
-            for e in errs {
-                tracing::warn!("watch error: {e}");
+            Err(errs) => {
+                for e in errs {
+                    tracing::warn!("watch error: {e}");
+                }
+                let _ = tx.send(FsEvent::Rescan);
             }
-            let _ = tx.send(FsEvent::Rescan);
-        }
-    })?;
+        },
+    )?;
     deb.watch(&root.path, RecursiveMode::Recursive)?;
     Ok(deb)
 }

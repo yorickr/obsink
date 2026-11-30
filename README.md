@@ -4,8 +4,9 @@ Live sync for Obsidian vaults. It has two parts:
 
 - `plugin/` is the Obsidian plugin (TypeScript, Yjs, CodeMirror 6).
 - `server/` is the relay server (Rust, one static binary).
+- `cli/` is the command-line client (Rust, one static binary). It syncs a folder without Obsidian.
 - `protocol/` holds the shared message spec and test vectors.
-- `docker/` holds the Dockerfile and a compose example with Caddy.
+- `docker/` holds the Dockerfile and a compose example with Caddy. It also has an example that runs the CLI.
 
 The server cannot read your vault. All content is encrypted on the device first.
 
@@ -121,6 +122,20 @@ Crypto:
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 
+### Command-line client
+
+The CLI syncs a folder on a machine without Obsidian. It uses the same server and the same vault as the plugin.
+
+```
+cd cli
+cargo build --release
+./target/release/obsync pair --server http://127.0.0.1:8787 --code <pairing code>
+./target/release/obsync unlock
+./target/release/obsync sync ./vault
+```
+
+Use the same passphrase as on your other devices. Edit a note in Obsidian and the file changes on disk in about one second. Edit the file on disk and the note changes in Obsidian. See `cli/README.md` for all commands, the headless setup, and a systemd unit.
+
 ## Self-hosting
 
 1. Get a host with Docker and a DNS name.
@@ -185,6 +200,7 @@ The status bar shows: connected, syncing, offline, or error.
 
 ```
 cd server && cargo test
+cd cli && cargo test
 cd plugin && npm install && npm test
 ```
 
@@ -194,6 +210,17 @@ cd plugin && npm install && npm test
 - `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
 - `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
 
-The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsync-server` is missing. Set `OBSYNC_SERVER_BIN` to use another binary.
+- `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsync` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
+- `plugin/test/rust-vectors.test.ts`: reads the updates that the CLI wrote (`protocol/vectors/rust-models.json`).
+- `plugin/test/cli-interop.test.ts`: the plugin engine and the real `obsync` binary sync both ways against one server.
+
+Regenerate the cross-implementation vectors:
+
+```
+cd plugin && node scripts/gen-model-vectors.mjs
+cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test vectors write_rust
+```
+
+The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsync-server` is missing. Set `OBSYNC_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsync` is missing. Set `OBSYNC_CLI_BIN` to use another binary.
 
 The toolchain versions are pinned in `mise.toml`.

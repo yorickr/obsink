@@ -23,7 +23,10 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    pub const INTERACTIVE: KdfParams = KdfParams { opslimit: 2, memlimit: 64 * 1024 * 1024 };
+    pub const INTERACTIVE: KdfParams = KdfParams {
+        opslimit: 2,
+        memlimit: 64 * 1024 * 1024,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +65,17 @@ pub fn random_salt() -> [u8; 16] {
     rand::random()
 }
 
-pub fn derive_master_key(passphrase: &str, salt: &[u8], kdf: KdfParams) -> Result<[u8; 32], CryptoError> {
+pub fn derive_master_key(
+    passphrase: &str,
+    salt: &[u8],
+    kdf: KdfParams,
+) -> Result<[u8; 32], CryptoError> {
     if salt.len() != 16 {
         return Err(CryptoError("bad salt length"));
     }
     let m_kib = u32::try_from(kdf.memlimit / 1024).map_err(|_| CryptoError("bad memlimit"))?;
-    let params = Params::new(m_kib, kdf.opslimit, 1, Some(32)).map_err(|_| CryptoError("bad kdf params"))?;
+    let params =
+        Params::new(m_kib, kdf.opslimit, 1, Some(32)).map_err(|_| CryptoError("bad kdf params"))?;
     let mut out = [0u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(passphrase.as_bytes(), salt, &mut out)
@@ -77,7 +85,8 @@ pub fn derive_master_key(passphrase: &str, salt: &[u8], kdf: KdfParams) -> Resul
 
 fn kdf_derive(master: &[u8; 32], id: u64) -> [u8; 32] {
     let salt = id.to_le_bytes();
-    let mut mac = Blake2bMac::<U32>::new_with_salt_and_personal(Some(master), &salt, CTX).expect("valid blake2 params");
+    let mut mac = Blake2bMac::<U32>::new_with_salt_and_personal(Some(master), &salt, CTX)
+        .expect("valid blake2 params");
     mac.update(&[]);
     mac.finalize().into_bytes().into()
 }
@@ -91,7 +100,11 @@ pub struct Codec {
 
 impl Codec {
     pub fn new(master: &[u8; 32]) -> Self {
-        Codec { content_key: kdf_derive(master, 1), path_key_key: kdf_derive(master, 2), fixed_nonce: None }
+        Codec {
+            content_key: kdf_derive(master, 1),
+            path_key_key: kdf_derive(master, 2),
+            fixed_nonce: None,
+        }
     }
 
     pub fn with_fixed_nonce(mut self, n: [u8; NONCE_LEN]) -> Self {
@@ -119,7 +132,9 @@ impl Codec {
         let nonce = XNonce::from(nonce_bytes);
         let cipher = XChaCha20Poly1305::new((&self.content_key).into());
         let mut body = plain;
-        let tag = cipher.encrypt_inout_detached(&nonce, &Self::aad(kind, id), body.as_mut_slice().into()).expect("encrypt");
+        let tag = cipher
+            .encrypt_inout_detached(&nonce, &Self::aad(kind, id), body.as_mut_slice().into())
+            .expect("encrypt");
         let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len() + TAG_LEN);
         out.push(VERSION);
         out.extend_from_slice(&nonce_bytes);
@@ -129,7 +144,12 @@ impl Codec {
     }
 
     /// Reads a file into one buffer, hashes the plaintext, and encrypts in place. Peak memory is one copy.
-    pub fn seal_file(&self, kind: Kind, id: &str, path: &std::path::Path) -> std::io::Result<(Vec<u8>, String)> {
+    pub fn seal_file(
+        &self,
+        kind: Kind,
+        id: &str,
+        path: &std::path::Path,
+    ) -> std::io::Result<(Vec<u8>, String)> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
         let mut f = std::fs::File::open(path)?;
@@ -142,7 +162,11 @@ impl Codec {
         let nonce = XNonce::from(nonce_bytes);
         let cipher = XChaCha20Poly1305::new((&self.content_key).into());
         let tag = cipher
-            .encrypt_inout_detached(&nonce, &Self::aad(kind, id), (&mut buf[1 + NONCE_LEN..]).into())
+            .encrypt_inout_detached(
+                &nonce,
+                &Self::aad(kind, id),
+                (&mut buf[1 + NONCE_LEN..]).into(),
+            )
             .map_err(|_| std::io::Error::other("encrypt failed"))?;
         buf[0] = VERSION;
         buf[1..1 + NONCE_LEN].copy_from_slice(&nonce_bytes);
@@ -155,24 +179,37 @@ impl Codec {
     }
 
     /// Decrypts an envelope. Reuses the buffer for the plaintext.
-    pub fn open_vec(&self, kind: Kind, id: &str, mut data: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
+    pub fn open_vec(
+        &self,
+        kind: Kind,
+        id: &str,
+        mut data: Vec<u8>,
+    ) -> Result<Vec<u8>, CryptoError> {
         if data.len() < OVERHEAD || data[0] != VERSION {
             return Err(CryptoError("bad envelope"));
         }
-        let nonce = XNonce::try_from(&data[1..1 + NONCE_LEN]).map_err(|_| CryptoError("bad envelope"))?;
+        let nonce =
+            XNonce::try_from(&data[1..1 + NONCE_LEN]).map_err(|_| CryptoError("bad envelope"))?;
         let tag_start = data.len() - TAG_LEN;
         let tag = Tag::try_from(&data[tag_start..]).map_err(|_| CryptoError("bad envelope"))?;
         data.truncate(tag_start);
         data.drain(..1 + NONCE_LEN);
         let cipher = XChaCha20Poly1305::new((&self.content_key).into());
         cipher
-            .decrypt_inout_detached(&nonce, &Self::aad(kind, id), data.as_mut_slice().into(), &tag)
+            .decrypt_inout_detached(
+                &nonce,
+                &Self::aad(kind, id),
+                data.as_mut_slice().into(),
+                &tag,
+            )
             .map_err(|_| CryptoError("decryption failed"))?;
         Ok(data)
     }
 
     pub fn path_key(&self, path: &str) -> String {
-        let mut mac = Blake2bMac::<U32>::new_with_salt_and_personal(Some(&self.path_key_key), &[], &[]).expect("valid blake2 params");
+        let mut mac =
+            Blake2bMac::<U32>::new_with_salt_and_personal(Some(&self.path_key_key), &[], &[])
+                .expect("valid blake2 params");
         mac.update(fold_path(path).as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
@@ -182,7 +219,9 @@ impl Codec {
     }
 
     pub fn verify_key_check(&self, check: &str) -> bool {
-        let Ok(raw) = B64.decode(check) else { return false };
+        let Ok(raw) = B64.decode(check) else {
+            return false;
+        };
         matches!(self.open(Kind::Meta, "key_check", &raw), Ok(t) if t == KEY_CHECK_TEXT.as_bytes())
     }
 }
@@ -193,7 +232,10 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/vectors/crypto.json");
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../protocol/vectors/crypto.json"
+        );
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
@@ -213,8 +255,16 @@ mod tests {
 
     fn setup() -> (Value, [u8; 32], Codec) {
         let v = vectors();
-        let kdf = KdfParams { opslimit: v["kdf"]["opslimit"].as_u64().unwrap() as u32, memlimit: v["kdf"]["memlimit"].as_u64().unwrap() };
-        let master = derive_master_key(v["passphrase"].as_str().unwrap(), &hex_of(&v["salt_hex"]), kdf).unwrap();
+        let kdf = KdfParams {
+            opslimit: v["kdf"]["opslimit"].as_u64().unwrap() as u32,
+            memlimit: v["kdf"]["memlimit"].as_u64().unwrap(),
+        };
+        let master = derive_master_key(
+            v["passphrase"].as_str().unwrap(),
+            &hex_of(&v["salt_hex"]),
+            kdf,
+        )
+        .unwrap();
         let nonce: [u8; 24] = hex_of(&v["nonce_hex"]).try_into().unwrap();
         let codec = Codec::new(&master).with_fixed_nonce(nonce);
         (v, master, codec)
@@ -245,7 +295,10 @@ mod tests {
     fn path_keys_match() {
         let (v, _, codec) = setup();
         for p in v["path_keys"].as_array().unwrap() {
-            assert_eq!(codec.path_key(p["path"].as_str().unwrap()), p["key_hex"].as_str().unwrap());
+            assert_eq!(
+                codec.path_key(p["path"].as_str().unwrap()),
+                p["key_hex"].as_str().unwrap()
+            );
         }
     }
 

@@ -46,17 +46,22 @@ impl Store {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let db = Connection::open(path).with_context(|| format!("cannot open state database {}", path.display()))?;
+        let db = Connection::open(path)
+            .with_context(|| format!("cannot open state database {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )?;
         let s = Store { db };
         match s.meta_get("schema_version")? {
             Some(v) => {
                 let v: i64 = v.parse().unwrap_or(0);
                 if v > SCHEMA_VERSION {
-                    bail!("state database has schema version {v}, this obsync knows version {SCHEMA_VERSION}. Update obsync.");
+                    bail!(
+                        "state database has schema version {v}, this obsync knows version {SCHEMA_VERSION}. Update obsync."
+                    );
                 }
             }
             None => s.meta_set("schema_version", &SCHEMA_VERSION.to_string())?,
@@ -96,11 +101,17 @@ impl Store {
     }
 
     pub fn meta_get(&self, k: &str) -> Result<Option<String>> {
-        Ok(self.db.query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get(0)).optional()?)
+        Ok(self
+            .db
+            .query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get(0))
+            .optional()?)
     }
 
     pub fn meta_set(&self, k: &str, v: &str) -> Result<()> {
-        self.db.execute("INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2", params![k, v])?;
+        self.db.execute(
+            "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+            params![k, v],
+        )?;
         Ok(())
     }
 
@@ -131,7 +142,9 @@ impl Store {
         let mut st = self.db.prepare(
             "SELECT file,path,path_key,ftype,blob,deleted,rev,last_hash,mtime_ms,size,synced_blob,blob_pending FROM files",
         )?;
-        let rows = st.query_map([], Self::row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = st
+            .query_map([], Self::row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
@@ -149,7 +162,8 @@ impl Store {
     pub fn delete_file(&self, file: &str) -> Result<()> {
         self.db.execute("DELETE FROM files WHERE file=?1", [file])?;
         self.db.execute("DELETE FROM docs WHERE doc=?1", [file])?;
-        self.db.execute("DELETE FROM pending WHERE file=?1", [file])?;
+        self.db
+            .execute("DELETE FROM pending WHERE file=?1", [file])?;
         Ok(())
     }
 
@@ -158,17 +172,21 @@ impl Store {
     pub fn doc(&self, doc: &str) -> Result<Option<DocRow>> {
         Ok(self
             .db
-            .query_row("SELECT state,seq,acked,snap_upto,dirty FROM docs WHERE doc=?1", [doc], |r| {
-                let seq: Option<i64> = r.get(1)?;
-                Ok(DocRow {
-                    state: r.get(0)?,
-                    seq: seq.unwrap_or(0),
-                    has_cursor: seq.is_some(),
-                    acked: r.get(2)?,
-                    snap_upto: r.get(3)?,
-                    dirty: r.get::<_, i64>(4)? != 0,
-                })
-            })
+            .query_row(
+                "SELECT state,seq,acked,snap_upto,dirty FROM docs WHERE doc=?1",
+                [doc],
+                |r| {
+                    let seq: Option<i64> = r.get(1)?;
+                    Ok(DocRow {
+                        state: r.get(0)?,
+                        seq: seq.unwrap_or(0),
+                        has_cursor: seq.is_some(),
+                        acked: r.get(2)?,
+                        snap_upto: r.get(3)?,
+                        dirty: r.get::<_, i64>(4)? != 0,
+                    })
+                },
+            )
             .optional()?)
     }
 
@@ -183,44 +201,65 @@ impl Store {
     }
 
     pub fn count_dirty_docs(&self) -> Result<i64> {
-        Ok(self.db.query_row("SELECT COUNT(*) FROM docs WHERE dirty=1", [], |r| r.get(0))?)
+        Ok(self
+            .db
+            .query_row("SELECT COUNT(*) FROM docs WHERE dirty=1", [], |r| r.get(0))?)
     }
 
     pub fn dirty_docs(&self) -> Result<Vec<String>> {
         let mut st = self.db.prepare("SELECT doc FROM docs WHERE dirty=1")?;
-        Ok(st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+        Ok(st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     // ---------- pending ----------
 
     pub fn add_pending(&self, kind: &str, file: &str) -> Result<()> {
-        self.db.execute("INSERT OR IGNORE INTO pending(kind,file) VALUES(?1,?2)", params![kind, file])?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO pending(kind,file) VALUES(?1,?2)",
+            params![kind, file],
+        )?;
         Ok(())
     }
 
     pub fn del_pending(&self, kind: &str, file: &str) -> Result<()> {
-        self.db.execute("DELETE FROM pending WHERE kind=?1 AND file=?2", params![kind, file])?;
+        self.db.execute(
+            "DELETE FROM pending WHERE kind=?1 AND file=?2",
+            params![kind, file],
+        )?;
         Ok(())
     }
 
     pub fn pending(&self, kind: &str) -> Result<Vec<String>> {
-        let mut st = self.db.prepare("SELECT file FROM pending WHERE kind=?1 ORDER BY rowid")?;
-        Ok(st.query_map([kind], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+        let mut st = self
+            .db
+            .prepare("SELECT file FROM pending WHERE kind=?1 ORDER BY rowid")?;
+        Ok(st
+            .query_map([kind], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     pub fn count_pending(&self) -> Result<i64> {
-        Ok(self.db.query_row("SELECT COUNT(*) FROM pending", [], |r| r.get(0))?)
+        Ok(self
+            .db
+            .query_row("SELECT COUNT(*) FROM pending", [], |r| r.get(0))?)
     }
 
     // ---------- dirs ----------
 
     pub fn add_dir(&self, p: &str) -> Result<()> {
-        self.db.execute("INSERT OR IGNORE INTO dirs(path) VALUES(?1)", [p])?;
+        self.db
+            .execute("INSERT OR IGNORE INTO dirs(path) VALUES(?1)", [p])?;
         Ok(())
     }
 
     pub fn has_dir(&self, p: &str) -> Result<bool> {
-        Ok(self.db.query_row("SELECT 1 FROM dirs WHERE path=?1", [p], |_| Ok(())).optional()?.is_some())
+        Ok(self
+            .db
+            .query_row("SELECT 1 FROM dirs WHERE path=?1", [p], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
     pub fn del_dir(&self, p: &str) -> Result<()> {
@@ -262,7 +301,18 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(s.files().unwrap().len(), 1);
-        s.put_doc("f1", &DocRow { state: vec![1], seq: 4, acked: vec![0], snap_upto: 0, dirty: true, has_cursor: true }).unwrap();
+        s.put_doc(
+            "f1",
+            &DocRow {
+                state: vec![1],
+                seq: 4,
+                acked: vec![0],
+                snap_upto: 0,
+                dirty: true,
+                has_cursor: true,
+            },
+        )
+        .unwrap();
         let dr = s.doc("f1").unwrap().unwrap();
         assert!(dr.dirty && dr.has_cursor && dr.seq == 4);
         s.add_pending("index_put", "f1").unwrap();
@@ -273,7 +323,10 @@ mod tests {
     fn newer_schema_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("s.db");
-        Store::open(&p).unwrap().meta_set("schema_version", "99").unwrap();
+        Store::open(&p)
+            .unwrap()
+            .meta_set("schema_version", "99")
+            .unwrap();
         let e = Store::open(&p).err().unwrap().to_string();
         assert!(e.contains("schema version 99"), "{e}");
     }
