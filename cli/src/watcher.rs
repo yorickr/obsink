@@ -23,6 +23,7 @@ fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -
         let is_dir = |p: &std::path::Path| std::fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
         let kind = ev.kind;
         let paths = ev.paths.clone();
+        tracing::trace!(?kind, ?paths, "fs event");
         match kind {
             EventKind::Access(_) => {}
             EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if paths.len() == 2 => {
