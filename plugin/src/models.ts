@@ -39,13 +39,25 @@ export function mapToObject(map: Y.Map<any>): Obj {
   return out;
 }
 
-export function orderLike(value: any, hint: any): any {
+export function orderLike(value: any, hint: any, topOrder?: string[]): any {
   if (!isObj(value)) return value;
   const h = isObj(hint) ? hint : {};
   const out: Obj = {};
   for (const k of Object.keys(h)) if (k in value) out[k] = orderLike(value[k], h[k]);
+  for (const k of topOrder ?? []) if (k in value && !(k in out)) out[k] = orderLike(value[k], undefined);
   for (const k of Object.keys(value).sort()) if (!(k in out)) out[k] = orderLike(value[k], undefined);
   return out;
+}
+
+function syncOrder(arr: Y.Array<string>, keys: string[]): void {
+  const have = new Set<string>();
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const k = arr.get(i);
+    if (!keys.includes(k) || have.has(k)) arr.delete(i, 1);
+    else have.add(k);
+  }
+  const fresh = keys.filter((k) => !have.has(k));
+  if (fresh.length) arr.push(fresh);
 }
 
 function setRoot(map: Y.Map<any>, v: any): void {
@@ -69,14 +81,14 @@ function setRoot(map: Y.Map<any>, v: any): void {
   }
 }
 
-function getRoot(map: Y.Map<any>, hint: any): any {
+function getRoot(map: Y.Map<any>, hint: any, topOrder?: string[]): any {
   if (map.has("$set")) {
     const keys = [...(map.get("$set") as Y.Map<any>).keys()];
     const h: string[] = Array.isArray(hint) ? hint : [];
     return [...h.filter((k) => keys.includes(k)), ...keys.filter((k) => !h.includes(k)).sort()];
   }
   if (map.has("$root")) return map.get("$root");
-  return orderLike(mapToObject(map), hint);
+  return orderLike(mapToObject(map), hint, topOrder);
 }
 
 function indentOf(hint: string | null): string | number {
@@ -126,7 +138,7 @@ export function noteFmBlock(doc: Y.Doc, currentBlock: string): string {
   const hint = currentBlock ? splitNote(currentBlock) : null;
   if (hint && hint.fm && deepEqual(hint.fm, obj)) return currentBlock;
   if (Object.keys(obj).length === 0) return "";
-  const ordered = orderLike(obj, hint?.fm ?? undefined);
+  const ordered = orderLike(obj, hint?.fm ?? undefined, doc.getArray<string>("fmOrder").toArray());
   return `---\n${patchYaml(hint?.fm ? hint.inner : null, ordered)}---\n`;
 }
 
@@ -135,6 +147,7 @@ function applyNote(doc: Y.Doc, text: string, origin: string): boolean {
   doc.transact(() => {
     const fm = doc.getMap<any>("fm");
     syncObjectIntoMap(fm, s.fm ?? {});
+    syncOrder(doc.getArray<string>("fmOrder"), Object.keys(s.fm ?? {}));
     applyTextDiff(doc.getText("body"), s.body);
   }, origin);
   return true;
@@ -209,7 +222,10 @@ function applyData(doc: Y.Doc, format: "json" | "yaml", raw: string, origin: str
   } catch {
     return false;
   }
-  doc.transact(() => setRoot(doc.getMap<any>("root"), v), origin);
+  doc.transact(() => {
+    setRoot(doc.getMap<any>("root"), v);
+    syncOrder(doc.getArray<string>("rootOrder"), isObj(v) ? Object.keys(v) : []);
+  }, origin);
   return true;
 }
 
@@ -224,7 +240,7 @@ function parseHint(format: "json" | "yaml", hint: string | null): any {
 
 function renderData(doc: Y.Doc, format: "json" | "yaml", hint: string | null): string {
   const hv = parseHint(format, hint);
-  const v = getRoot(doc.getMap<any>("root"), hv);
+  const v = getRoot(doc.getMap<any>("root"), hv, doc.getArray<string>("rootOrder").toArray());
   if (format === "json") {
     const out = JSON.stringify(v, null, indentOf(hint));
     return hint?.endsWith("\n") ? out + "\n" : out;

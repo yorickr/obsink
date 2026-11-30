@@ -2,10 +2,10 @@ import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
-import { b64dec, b64enc, fastHash, newFileId } from "./util";
+import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, type ClassifyOptions } from "./classify";
-import { applyFile, renderFile, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
+import { classify, isPluginCodePath, type ClassifyOptions } from "./classify";
+import { applyFile, renderFile, contentEqual, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -53,6 +53,8 @@ interface DocState {
   bound: BoundEditor | null;
   acked: Uint8Array;
   awareness: awarenessProtocol.Awareness | null;
+  ver: number;
+  pushingDiff: boolean;
 }
 
 interface BoundEditor {
@@ -121,6 +123,9 @@ export class SyncEngine {
   private evictTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = true;
   private compacting = new Set<string>();
+  private blobState = new Map<string, { blob: string; plain: string }>();
+  private blobPending = new Set<string>();
+  private pluginVersions = new Map<string, string>();
 
   constructor(opts: EngineOptions) {
     this.o = opts;
@@ -179,6 +184,8 @@ export class SyncEngine {
       this.pendingIdxVer.set(k.slice(5), v);
     }
     for (const [k] of await kv.entries("dirty:")) this.dirty.add(k.slice(6));
+    for (const [k, v] of await kv.entries<{ blob: string; plain: string }>("bs:")) this.blobState.set(k.slice(3), v);
+    for (const [k] of await kv.entries("bup:")) this.blobPending.add(k.slice(4));
     for (const [k, v] of await kv.entries<number>("snap:")) this.snapUpto.set(k.slice(5), v);
     this.indexRev = (await kv.get<number>("meta:indexRev")) ?? 0;
     if (this.indexRev > 0) this.ready = true;
@@ -203,6 +210,14 @@ export class SyncEngine {
 
   reconnectNow(): void {
     this.tr.reconnectNow();
+  }
+
+  pause(): void {
+    this.tr.stop();
+  }
+
+  resume(): void {
+    if (!this.stopped) this.tr.start();
   }
 
   private onClose(authFailed: boolean): void {
@@ -296,7 +311,7 @@ export class SyncEngine {
       return st.ready.then(() => st!);
     }
     const ydoc = new Y.Doc();
-    const s: DocState = { id, ydoc, persistence: null, ready: Promise.resolve(), last: Date.now(), bound: null, acked: EMPTY_SV, awareness: null };
+    const s: DocState = { id, ydoc, persistence: null, ready: Promise.resolve(), last: Date.now(), bound: null, acked: EMPTY_SV, awareness: null, ver: 0, pushingDiff: false };
     st = s;
     this.docs.set(id, s);
     s.ready = (async () => {
@@ -342,6 +357,7 @@ export class SyncEngine {
       return;
     }
     if (!LOCAL_ORIGINS.has(origin)) return;
+    st.ver++;
     this.dirty.add(st.id);
     void this.o.kv.set("dirty:" + st.id, true);
     if (this.canPush(st.id)) void this.sendPush(st, u);
@@ -349,6 +365,8 @@ export class SyncEngine {
 
   private async sendPush(st: DocState, u: Uint8Array): Promise<void> {
     const covered = Y.encodeStateVectorFromUpdate(u);
+    const ver = st.ver;
+    this.log("push", this.files.get(st.id)?.path, u.length);
     const data = b64enc(this.o.codec.seal("update", st.id, u));
     this.begin();
     try {
@@ -356,7 +374,7 @@ export class SyncEngine {
       if (r.t !== "ack") throw new Error(r.message ?? "push failed");
       st.acked = svMerge(st.acked, covered);
       void this.o.kv.set("sv:" + st.id, st.acked);
-      if (Y.encodeStateAsUpdate(st.ydoc, st.acked).length <= 2) {
+      if (st.ver === ver) {
         this.dirty.delete(st.id);
         void this.o.kv.del("dirty:" + st.id);
       }
@@ -368,17 +386,20 @@ export class SyncEngine {
   }
 
   private async pushDiff(st: DocState): Promise<void> {
-    if (!this.canPush(st.id)) return;
-    const diff = Y.encodeStateAsUpdate(st.ydoc, st.acked);
-    if (diff.length <= 2) {
-      this.dirty.delete(st.id);
-      void this.o.kv.del("dirty:" + st.id);
-      return;
+    if (!this.canPush(st.id) || !this.dirty.has(st.id) || st.pushingDiff) return;
+    st.pushingDiff = true;
+    try {
+      await this.sendPush(st, Y.encodeStateAsUpdate(st.ydoc, st.acked));
+    } finally {
+      st.pushingDiff = false;
     }
-    await this.sendPush(st, diff);
   }
 
-  private noteSeq(_id: string, _seq: number): void {}
+  private noteSeq(id: string, seq: number): void {
+    if (seq === (this.cursors.get(id) ?? 0) + 1) this.setCursor(id, seq);
+    const st = this.docs.get(id);
+    if (st) this.maybeCompact(st);
+  }
 
   // ---------- inbound messages ----------
 
@@ -429,10 +450,12 @@ export class SyncEngine {
       return;
     }
     Y.applyUpdate(st.ydoc, bytes, REMOTE);
+    this.log("remote", rec.path, m.t, m.seq ?? m.upto);
     this.pullDirty.add(m.doc);
     const cur = this.cursors.get(m.doc) ?? 0;
     if (m.t === "snapshot") {
       this.setCursor(m.doc, m.upto!);
+      this.setSnap(m.doc, m.upto!);
     } else if (m.seq === cur + 1) {
       this.setCursor(m.doc, m.seq!);
     } else if (m.seq! > cur + 1 && !this.pulling.has(m.doc)) {
@@ -455,7 +478,12 @@ export class SyncEngine {
     this.pulling.delete(doc);
     const was = this.pullDirty.delete(doc);
     const rec = this.files.get(doc);
-    if (rec && !rec.deleted && (was || !this.lastHash.has(doc))) await this.reconcile(doc);
+    if (rec && !rec.deleted && seq === 0 && !this.lastHash.has(doc)) {
+      const t = setTimeout(() => void this.reconcile(doc).catch(() => {}), 1500);
+      (t as any).unref?.();
+    } else if (rec && !rec.deleted && (was || !this.lastHash.has(doc))) {
+      await this.reconcile(doc);
+    }
     const ws = this.pullWaiters.get(doc);
     this.pullWaiters.delete(doc);
     ws?.forEach((w) => w(true));
@@ -492,6 +520,7 @@ export class SyncEngine {
       }
       await this.sendPendingIndex();
       if (!alive()) return;
+      await this.flushBlobUploads();
       await this.scan();
       if (!alive()) return;
       for (const id of [...this.dirty]) {
@@ -563,7 +592,6 @@ export class SyncEngine {
         const st = await this.load(cur.file);
         await this.pushDiff(st);
       }
-      if (cur && !cur.deleted && cur.type === "blob") await this.afterBlobIndexed(cur);
     } catch (e) {
       this.log("index put failed", e);
     } finally {
@@ -571,7 +599,6 @@ export class SyncEngine {
     }
   }
 
-  protected async afterBlobIndexed(_rec: FileRec): Promise<void> {}
 
   private async sendPendingIndex(): Promise<void> {
     const jobs: Promise<void>[] = [];
@@ -585,17 +612,25 @@ export class SyncEngine {
   private async onConflict(rec: FileRec, otherId: string): Promise<void> {
     const cur = this.files.get(rec.file);
     if (!cur) return;
-    if (cur.rev === 0) {
+    await this.lock(cur.file, () => this.loseCollision(cur, otherId));
+  }
+
+  private async loseCollision(cur: FileRec, otherId: string): Promise<void> {
+    if (cur.rev === 0 && cur.type !== "note" && cur.type !== "canvas") {
       await this.adopt(cur, otherId);
       return;
     }
     const newPath = this.uniquePath(cur.path);
     await this.renameLocal(cur.path, newPath);
-    this.byPathKey.delete(cur.pathKey);
+    if (this.byPathKey.get(cur.pathKey) === cur.file) this.byPathKey.delete(cur.pathKey);
     cur.path = newPath;
     cur.pathKey = this.o.codec.pathKey(newPath);
     this.byPathKey.set(cur.pathKey, cur.file);
     await this.putIndex(cur);
+    if (this.files.has(otherId)) {
+      void this.pull(otherId);
+      this.scheduleReconcile(otherId);
+    }
   }
 
   private uniquePath(path: string): string {
@@ -614,7 +649,7 @@ export class SyncEngine {
     this.pendingIdxVer.delete(mine.file);
     await this.o.kv.del("pidx:" + mine.file);
     this.files.delete(mine.file);
-    this.byPathKey.delete(mine.pathKey);
+    if (this.byPathKey.get(mine.pathKey) === mine.file) this.byPathKey.delete(mine.pathKey);
     await this.o.kv.del("index:" + mine.file);
     this.cursors.delete(mine.file);
     await this.o.kv.del("cur:" + mine.file);
@@ -622,13 +657,18 @@ export class SyncEngine {
     await this.o.kv.del("dirty:" + mine.file);
     await this.o.kv.del("sv:" + mine.file);
     this.setLastHash(mine.file, undefined);
+    this.setBlobState(mine.file, null);
+    this.markBlobPending(mine.file, false);
     const st = this.docs.get(mine.file);
     if (st) await this.unload(st);
-    await new Promise<void>((resolve) => {
-      this.indexWaiter = () => resolve();
-      if (!this.tr.send({ t: "index_pull", after: Math.max(0, this.indexRev - 1) })) resolve();
-    });
-    if (!this.files.has(otherId)) return;
+    if (!this.files.has(otherId)) {
+      await new Promise<void>((resolve) => {
+        this.indexWaiter = () => resolve();
+        if (!this.tr.send({ t: "index_pull", after: Math.max(0, this.indexRev - 1) })) resolve();
+      });
+    }
+    const other = this.files.get(otherId);
+    if (!other) return;
     await this.pull(otherId);
     await this.reconcile(otherId);
   }
@@ -660,20 +700,25 @@ export class SyncEngine {
       else if (old.path !== rec.path) await this.renameLocal(old.path, rec.path);
     }
     if (old && !old.deleted && this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);
+    const holderId = rec.deleted ? undefined : this.byPathKey.get(rec.pathKey);
+    const holder = holderId && holderId !== rec.file ? this.files.get(holderId) : undefined;
     this.files.set(rec.file, rec);
     if (!rec.deleted) this.byPathKey.set(rec.pathKey, rec.file);
     await this.persistRec(rec);
+    if (holder && !holder.deleted && this.pendingIdx.has(holder.file)) {
+      const job = this.lock(holder.file, () => this.loseCollision(holder, rec.file)).catch((e) => this.log("collision failed", e));
+      if (holder.type === "note" || holder.type === "canvas") await job;
+    }
     if (rec.deleted) return;
     if (isDocType(rec.type)) {
       if (!old || old.deleted) {
         if (this.tr.connected) void this.pull(rec.file);
       }
     } else {
-      await this.onRemoteBlob(rec, old);
+      await this.onRemoteBlob(rec);
     }
   }
 
-  protected async onRemoteBlob(_rec: FileRec, _old: FileRec | undefined): Promise<void> {}
 
   private async removeLocal(rec: FileRec): Promise<void> {
     this.selfOp("del:" + rec.path);
@@ -783,6 +828,7 @@ export class SyncEngine {
     this.byPathKey.set(rec.pathKey, id);
     await this.persistRec(rec);
     this.setCursor(id, 0);
+    let ok = true;
     await this.lock(id, async () => {
       if (isDocType(type)) {
         const raw = await this.o.fs.read(path);
@@ -792,13 +838,11 @@ export class SyncEngine {
         const s = await this.o.fs.stat(path);
         if (s) this.setStat(id, s);
       } else {
-        await this.onLocalBlob(rec);
+        ok = await this.uploadBlob(rec);
       }
     });
-    await this.putIndex(rec);
+    if (ok) await this.putIndex(rec);
   }
-
-  protected async onLocalBlob(_rec: FileRec): Promise<void> {}
 
   async scan(): Promise<void> {
     const paths = await this.o.fs.list();
@@ -807,18 +851,24 @@ export class SyncEngine {
       const c = classify(path, this.o.settings());
       if (!c) continue;
       seen.add(path);
-      const rec = this.recByPath(path);
-      if (rec && !rec.deleted) {
-        const s = await this.o.fs.stat(path);
-        const cached = this.stats.get(rec.file);
-        if (s && cached && cached.mtime === s.mtime && cached.size === s.size && this.lastHash.has(rec.file)) continue;
-        await this.reconcile(rec.file);
-      } else {
-        await this.createLocal(path, c.type, c.format);
+      try {
+        const rec = this.recByPath(path);
+        if (rec && !rec.deleted) {
+          const s = await this.o.fs.stat(path);
+          const cached = this.stats.get(rec.file);
+          const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
+          if (s && cached && cached.mtime === s.mtime && cached.size === s.size && known) continue;
+          await this.reconcile(rec.file);
+        } else {
+          await this.createLocal(path, c.type, c.format);
+        }
+      } catch (e) {
+        this.log("scan item failed", path, e);
       }
     }
     for (const rec of [...this.files.values()]) {
-      if (!rec.deleted && this.lastHash.has(rec.file) && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) {
+      const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
+      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) {
         await this.lock(rec.file, () => this.localDeleted(rec));
       }
     }
@@ -859,10 +909,13 @@ export class SyncEngine {
     if (exists) disk = await this.o.fs.read(rec.path);
     const format = rec.format ?? "text";
     if (disk !== null && fastHash(disk) !== this.lastHash.get(id)) {
+      this.log("apply disk", rec.path);
       if (!applyFile(st.ydoc, format, disk, LOCAL)) return;
     }
     const rendered = renderFile(st.ydoc, format, disk);
-    if (rendered !== disk) {
+    if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
+      this.setLastHash(id, fastHash(disk));
+    } else if (rendered !== disk) {
       this.setLastHash(id, fastHash(rendered));
       this.tag(rec.path, rendered);
       await this.o.fs.write(rec.path, rendered);
@@ -874,7 +927,198 @@ export class SyncEngine {
     await this.pushDiff(st);
   }
 
-  protected async reconcileBlob(_rec: FileRec): Promise<void> {}
+
+
+  // ---------- blobs ----------
+
+  private pluginCodeOkToSend(path: string, bytes: Uint8Array): boolean {
+    const pc = isPluginCodePath(path);
+    if (!pc) return true;
+    const pinned = this.o.settings().pinnedPlugins[pc.id];
+    if (!pinned) return false;
+    try {
+      if (pc.file === "manifest.json") return JSON.parse(dec.decode(bytes)).version === pinned;
+    } catch {
+      return false;
+    }
+    return this.pluginVersions.get(pc.id) === pinned;
+  }
+
+  private async localManifestVersion(id: string): Promise<string | null> {
+    try {
+      return JSON.parse(await this.o.fs.read(`.obsidian/plugins/${id}/manifest.json`)).version ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private setBlobState(id: string, v: { blob: string; plain: string } | null): void {
+    if (v) {
+      this.blobState.set(id, v);
+      void this.o.kv.set("bs:" + id, v);
+    } else {
+      this.blobState.delete(id);
+      void this.o.kv.del("bs:" + id);
+    }
+  }
+
+  private markBlobPending(id: string, on: boolean): void {
+    if (on) {
+      this.blobPending.add(id);
+      void this.o.kv.set("bup:" + id, true);
+    } else {
+      this.blobPending.delete(id);
+      void this.o.kv.del("bup:" + id);
+    }
+  }
+
+  private async uploadBlob(rec: FileRec): Promise<boolean> {
+    const pc = isPluginCodePath(rec.path);
+    if (pc && pc.file !== "manifest.json" && !this.pluginVersions.has(pc.id)) {
+      const v = await this.localManifestVersion(pc.id);
+      if (v) this.pluginVersions.set(pc.id, v);
+    }
+    const bytes = await this.o.fs.readBinary(rec.path);
+    if (pc && pc.file === "manifest.json") {
+      try {
+        this.pluginVersions.set(pc.id, JSON.parse(dec.decode(bytes)).version);
+      } catch {}
+    }
+    if (!this.pluginCodeOkToSend(rec.path, bytes)) return false;
+    const plain = await sha256Hex(bytes);
+    const sealed = this.o.codec.seal("blob", rec.file, bytes);
+    const hash = await sha256Hex(sealed);
+    try {
+      await this.api.putBlob(hash, sealed);
+    } catch (e) {
+      this.log("blob upload deferred", rec.path, e);
+      this.markBlobPending(rec.file, true);
+      this.setBlobState(rec.file, { blob: "", plain });
+      return false;
+    }
+    rec.blob = hash;
+    this.markBlobPending(rec.file, false);
+    this.setBlobState(rec.file, { blob: hash, plain });
+    const s = await this.o.fs.stat(rec.path);
+    if (s) this.setStat(rec.file, s);
+    return true;
+  }
+
+  private async flushBlobUploads(): Promise<void> {
+    for (const id of [...this.blobPending]) {
+      const rec = this.files.get(id);
+      if (!rec || rec.deleted) {
+        this.markBlobPending(id, false);
+        continue;
+      }
+      await this.lock(id, async () => {
+        if (!(await this.o.fs.stat(rec.path))) return;
+        if (await this.uploadBlob(rec)) await this.putIndex(rec);
+      });
+    }
+  }
+
+  private async downloadBlob(rec: FileRec): Promise<Uint8Array | null> {
+    if (!rec.blob) return null;
+    try {
+      const sealed = await this.api.getBlob(rec.blob);
+      if ((await sha256Hex(sealed)) !== rec.blob) throw new Error("blob hash mismatch");
+      return this.o.codec.open("blob", rec.file, sealed);
+    } catch (e) {
+      this.log("blob download failed", rec.path, e);
+      return null;
+    }
+  }
+
+  private async writeBlobLocal(rec: FileRec, bytes: Uint8Array): Promise<void> {
+    const pc = isPluginCodePath(rec.path);
+    if (pc) {
+      const pinned = this.o.settings().pinnedPlugins[pc.id];
+      if (pc.file === "manifest.json") {
+        let version: string | undefined;
+        try {
+          version = JSON.parse(dec.decode(bytes)).version;
+        } catch {}
+        if (!pinned || version !== pinned) return;
+        this.pluginVersions.set(pc.id, version);
+      } else if (!pinned || this.pluginVersions.get(pc.id) !== pinned) {
+        return;
+      }
+    }
+    const plain = await sha256Hex(bytes);
+    this.setBlobState(rec.file, { blob: rec.blob!, plain });
+    await this.o.fs.writeBinary(rec.path, bytes);
+    const s = await this.o.fs.stat(rec.path);
+    if (s) this.setStat(rec.file, s);
+  }
+
+  private async onRemoteBlob(rec: FileRec): Promise<void> {
+    const bs = this.blobState.get(rec.file);
+    if (bs && bs.blob === rec.blob) return;
+    const exists = !!(await this.o.fs.stat(rec.path));
+    if (!exists && !isPluginCodePath(rec.path)) return;
+    await this.lock(rec.file, async () => {
+      if (exists && !bs) return this.reconcileBlob(rec);
+      if (isPluginCodePath(rec.path) && !isPluginCodePath(rec.path)!.file.startsWith("manifest")) {
+        const mrec = this.recByPath(`.obsidian/plugins/${isPluginCodePath(rec.path)!.id}/manifest.json`);
+        if (mrec && !this.pluginVersions.has(isPluginCodePath(rec.path)!.id)) {
+          const mb = await this.downloadBlob(mrec);
+          if (mb) await this.writeBlobLocal(mrec, mb);
+        }
+      }
+      const bytes = await this.downloadBlob(rec);
+      if (bytes) await this.writeBlobLocal(rec, bytes);
+    });
+  }
+
+  async fetchBlobByLink(link: string): Promise<boolean> {
+    const want = link.replace(/^\/+/, "").toLowerCase();
+    const rec = [...this.files.values()].find((r) => {
+      if (r.deleted || r.type !== "blob") return false;
+      const p = r.path.toLowerCase();
+      return p === want || p.endsWith("/" + want);
+    });
+    if (!rec) return false;
+    if (await this.o.fs.stat(rec.path)) return true;
+    return this.lock(rec.file, async () => {
+      const bytes = await this.downloadBlob(rec);
+      if (!bytes) return false;
+      await this.writeBlobLocal(rec, bytes);
+      return true;
+    });
+  }
+
+  private async reconcileBlob(rec: FileRec): Promise<void> {
+    const s = await this.o.fs.stat(rec.path);
+    const bs = this.blobState.get(rec.file);
+    if (!s) {
+      if (bs) await this.localDeleted(rec);
+      return;
+    }
+    const cached = this.stats.get(rec.file);
+    if (bs && cached && cached.mtime === s.mtime && cached.size === s.size) return;
+    const bytes = await this.o.fs.readBinary(rec.path);
+    const plain = await sha256Hex(bytes);
+    if (bs && bs.plain === plain) {
+      this.setStat(rec.file, s);
+      return;
+    }
+    if (!bs && rec.blob) {
+      const remote = await this.downloadBlob(rec);
+      if (!remote) return;
+      if ((await sha256Hex(remote)) === plain) {
+        this.setBlobState(rec.file, { blob: rec.blob, plain });
+        this.setStat(rec.file, s);
+        return;
+      }
+      const alt = this.uniquePath(rec.path);
+      await this.renameLocal(rec.path, alt);
+      this.debounceLocal(alt);
+      await this.writeBlobLocal(rec, remote);
+      return;
+    }
+    if (await this.uploadBlob(rec)) await this.putIndex(rec);
+  }
 
   // ---------- editor ----------
 
@@ -939,9 +1183,82 @@ export class SyncEngine {
     }
   }
 
-  // ---------- compaction (extended later) ----------
+  // ---------- compaction and history ----------
 
-  protected maybeCompact(_st: DocState): void {}
+  private snapAt = new Map<string, number>();
+
+  private setSnap(id: string, upto: number): void {
+    this.snapUpto.set(id, upto);
+    this.snapAt.set(id, Date.now());
+    void this.o.kv.set("snap:" + id, upto);
+  }
+
+  private maybeCompact(st: DocState): void {
+    const id = st.id;
+    const cur = this.cursors.get(id);
+    if (cur === undefined || !this.tr.connected || this.compacting.has(id) || this.pulling.has(id)) return;
+    const since = cur - (this.snapUpto.get(id) ?? 0);
+    const threshold = this.o.compactAfter ?? 200;
+    const aged = since >= 10 && Date.now() - (this.snapAt.get(id) ?? 0) >= 10 * 60 * 1000;
+    if (since < threshold && !aged) return;
+    if (this.dirty.has(id)) return;
+    this.compacting.add(id);
+    void (async () => {
+      try {
+        const data = b64enc(this.o.codec.seal("snapshot", id, Y.encodeStateAsUpdate(st.ydoc)));
+        const r = await this.tr.request({ t: "snapshot", doc: id, upto: cur, data });
+        if (r.t === "ack") this.setSnap(id, cur);
+      } catch (e) {
+        this.log("compaction failed", id, e);
+      } finally {
+        this.compacting.delete(id);
+      }
+    })();
+  }
+
+  async compactNow(path: string): Promise<boolean> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted || !isDocType(rec.type)) return false;
+    const st = await this.load(rec.file);
+    const saved = this.o.compactAfter;
+    this.o.compactAfter = 1;
+    this.snapAt.set(rec.file, 0);
+    this.maybeCompact(st);
+    this.o.compactAfter = saved;
+    while (this.compacting.has(rec.file)) await new Promise((r) => setTimeout(r, 10));
+    return true;
+  }
+
+  async listVersions(path: string): Promise<{ upto: number; created: number; size: number }[]> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted || !isDocType(rec.type)) return [];
+    const r = await this.tr.request({ t: "versions", doc: rec.file });
+    if (r.t !== "versions") throw new Error(r.message ?? "versions failed");
+    return r.list;
+  }
+
+  async versionText(path: string, upto: number): Promise<string> {
+    const rec = this.recByPath(path);
+    if (!rec || !rec.format) throw new Error("unknown file");
+    const r = await this.tr.request({ t: "get_snapshot", doc: rec.file, upto });
+    if (r.t !== "snapshot_data") throw new Error(r.message ?? "snapshot fetch failed");
+    const tmp = new Y.Doc();
+    Y.applyUpdate(tmp, this.o.codec.open("snapshot", rec.file, b64dec(r.data)));
+    const text = renderFile(tmp, rec.format, null);
+    tmp.destroy();
+    return text;
+  }
+
+  async restoreVersion(path: string, upto: number): Promise<void> {
+    const rec = this.recByPath(path);
+    if (!rec || !rec.format) throw new Error("unknown file");
+    const text = await this.versionText(path, upto);
+    await this.lock(rec.file, async () => {
+      const st = await this.load(rec.file);
+      applyFile(st.ydoc, rec.format!, text, "restore");
+    });
+    if (!this.docs.get(rec.file)?.bound) await this.reconcile(rec.file);
+  }
 }
 
 function hexToBytes(h: string): Uint8Array {

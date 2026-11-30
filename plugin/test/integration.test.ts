@@ -1,0 +1,307 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startServer, makeClient, makeMaster, waitFor, settle, FakeFS, type TestServer, type TestClient } from "./harness";
+
+let server: TestServer;
+let master: Uint8Array;
+const clients: TestClient[] = [];
+
+async function pairOf(): Promise<[TestClient, TestClient]> {
+  const a = await makeClient(server, "A", master);
+  const b = await makeClient(server, "B", master);
+  clients.push(a, b);
+  await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
+  return [a, b];
+}
+
+beforeEach(async () => {
+  server = await startServer();
+  master = await makeMaster();
+});
+
+afterEach(async () => {
+  for (const c of clients.splice(0)) await c.stop().catch(() => {});
+  server.stop();
+});
+
+describe("two clients and the real server", () => {
+  it("syncs a new note, an edit, and a delete", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("Notes/a.md", "hello");
+    await waitFor(() => b.fs.text("Notes/a.md") === "hello", "note on B");
+    a.fs.userWrite("Notes/a.md", "hello world");
+    await waitFor(() => b.fs.text("Notes/a.md") === "hello world", "edit on B");
+    a.fs.userRemove("Notes/a.md");
+    await waitFor(() => !b.fs.files.has("Notes/a.md"), "delete on B");
+  });
+
+  it("does not echo its own writes back as edits", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("echo.md", "one");
+    await waitFor(() => b.fs.text("echo.md") === "one", "note on B");
+    await settle(400);
+    const bWrites = b.fs.writes.filter((p) => p === "echo.md").length;
+    a.fs.userWrite("echo.md", "one two");
+    await waitFor(() => b.fs.text("echo.md") === "one two", "edit on B");
+    await settle(400);
+    expect(b.fs.writes.filter((p) => p === "echo.md").length - bWrites).toBe(1);
+    expect(a.fs.text("echo.md")).toBe("one two");
+  });
+
+  it("merges concurrent edits to one note at character level", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("m.md", "the quick fox");
+    await waitFor(() => b.fs.text("m.md") === "the quick fox", "base on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    a.fs.userWrite("m.md", "the quick brown fox");
+    b.fs.userWrite("m.md", "the quick fox jumps");
+    await settle(300);
+    b.engine.resume();
+    await waitFor(() => a.fs.text("m.md") === "the quick brown fox jumps" && b.fs.text("m.md") === "the quick brown fox jumps", "merged text");
+  });
+
+  it("merges a rename with a concurrent edit", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("old.md", "line");
+    await waitFor(() => b.fs.text("old.md") === "line", "base on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    a.fs.userRename("old.md", "folder/new.md");
+    b.fs.userWrite("old.md", "line plus");
+    await settle(300);
+    b.engine.resume();
+    await waitFor(() => a.fs.text("folder/new.md") === "line plus" && b.fs.text("folder/new.md") === "line plus", "renamed and edited");
+    expect(a.fs.files.has("old.md")).toBe(false);
+    expect(b.fs.files.has("old.md")).toBe(false);
+  });
+
+  it("applies link rewrites as ordinary edits to other notes", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("target.md", "t");
+    a.fs.userWrite("linker.md", "see [[target]]");
+    await waitFor(() => b.fs.text("linker.md") === "see [[target]]" && b.fs.text("target.md") === "t", "base on B");
+    a.fs.userRename("target.md", "renamed.md");
+    a.fs.userWrite("linker.md", "see [[renamed]]");
+    await waitFor(() => b.fs.text("linker.md") === "see [[renamed]]" && b.fs.text("renamed.md") === "t", "rename and rewrite on B");
+    expect(b.fs.files.has("target.md")).toBe(false);
+  });
+
+  it("applies an external edit to a closed file as small ops", async () => {
+    const [a, b] = await pairOf();
+    const body = "paragraph one\n\nparagraph two\n\nparagraph three\n";
+    a.fs.userWrite("ext.md", body);
+    await waitFor(() => b.fs.text("ext.md") === body, "base on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    a.fs.userWrite("ext.md", body.replace("one", "ONE"));
+    b.fs.userWrite("ext.md", body.replace("three", "THREE"));
+    await settle(300);
+    b.engine.resume();
+    const want = body.replace("one", "ONE").replace("three", "THREE");
+    await waitFor(() => a.fs.text("ext.md") === want && b.fs.text("ext.md") === want, "both external edits kept");
+  });
+
+  it("merges frontmatter properties edited on different devices", async () => {
+    const [a, b] = await pairOf();
+    const base = "---\ntitle: A\nstatus: draft\n---\nbody\n";
+    a.fs.userWrite("fm.md", base);
+    await waitFor(() => b.fs.text("fm.md") === base, "base on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    a.fs.userWrite("fm.md", base.replace("title: A", "title: Z"));
+    b.fs.userWrite("fm.md", base.replace("draft", "done"));
+    await settle(300);
+    b.engine.resume();
+    const want = "---\ntitle: Z\nstatus: done\n---\nbody\n";
+    await waitFor(() => a.fs.text("fm.md") === want && b.fs.text("fm.md") === want, "merged frontmatter");
+  });
+
+  it("syncs canvas files with key-level merge", async () => {
+    const [a, b] = await pairOf();
+    const node = (id: string, x = 0) => ({ id, type: "text", text: id, x, y: 0, width: 50, height: 50 });
+    const canvas = (nodes: object[]) => JSON.stringify({ nodes, edges: [] });
+    a.fs.userWrite("c.canvas", canvas([node("n1")]));
+    await waitFor(() => !!b.fs.text("c.canvas")?.includes("n1"), "canvas on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    a.fs.userWrite("c.canvas", canvas([node("n1"), node("n2")]));
+    b.fs.userWrite("c.canvas", canvas([node("n1", 40), node("n3")]));
+    await settle(300);
+    b.engine.resume();
+    const ids = (c: TestClient) => {
+      try {
+        const o = JSON.parse(c.fs.text("c.canvas") ?? "{}");
+        return o.nodes.map((n: any) => `${n.id}@${n.x}`).sort().join(",");
+      } catch {
+        return "";
+      }
+    };
+    try {
+      await waitFor(() => ids(a) === "n1@40,n2@0,n3@0" && ids(b) === ids(a), "canvas merged");
+    } catch (e) {
+      console.log("CANVAS A", a.fs.text("c.canvas"), "\nCANVAS B", b.fs.text("c.canvas"));
+      throw e;
+    }
+  });
+
+  it("syncs yaml and json data files per key", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("t.base", "name: x\nviews: []\n");
+    a.fs.userWrite("data.json", '{\n  "a": 1\n}\n');
+    await waitFor(() => !!b.fs.text("t.base")?.includes("views") && !!b.fs.text("data.json")?.includes("a"), "data on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    a.fs.userWrite("data.json", '{\n  "a": 2\n}\n');
+    b.fs.userWrite("data.json", '{\n  "a": 1,\n  "b": 3\n}\n');
+    await settle(300);
+    b.engine.resume();
+    const parse = (c: TestClient) => {
+      try {
+        return JSON.stringify(JSON.parse(c.fs.text("data.json")!));
+      } catch {
+        return "";
+      }
+    };
+    await waitFor(() => parse(a) === '{"a":2,"b":3}' && parse(b) === parse(a), "json merged");
+  });
+
+  it("syncs attachments as blobs and downloads them on demand", async () => {
+    const [a, b] = await pairOf();
+    const bytes = new Uint8Array(5000).map((_, i) => (i * 7) % 256);
+    a.fs.userWrite("img/pic.png", bytes);
+    await waitFor(() => [...b.engine.files.values()].some((r) => r.path === "img/pic.png"), "index entry on B");
+    expect(b.fs.files.has("img/pic.png")).toBe(false);
+    expect(await b.engine.fetchBlobByLink("pic.png")).toBe(true);
+    expect([...(await b.fs.readBinary("img/pic.png"))]).toEqual([...bytes]);
+    const bytes2 = bytes.map((x) => 255 - x);
+    a.fs.userWrite("img/pic.png", bytes2);
+    await waitFor(async () => [...(await b.fs.readBinary("img/pic.png"))].join() === [...bytes2].join(), "updated blob on B");
+  });
+
+  it("syncs .obsidian config per key but never per-device files", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite(".obsidian/appearance.json", '{\n  "theme": "obsidian"\n}\n');
+    a.fs.userWrite(".obsidian/workspace.json", '{"main":1}');
+    a.fs.userWrite(".obsidian/plugins/foo/data.json", '{"x":1}');
+    await waitFor(() => !!b.fs.text(".obsidian/appearance.json") && !!b.fs.text(".obsidian/plugins/foo/data.json"), "config on B");
+    await settle(400);
+    expect(b.fs.files.has(".obsidian/workspace.json")).toBe(false);
+  });
+
+  it("does not sync plugin code unless enabled and pinned", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite(".obsidian/plugins/foo/main.js", "code");
+    a.fs.userWrite(".obsidian/plugins/foo/manifest.json", '{"id":"foo","version":"1.0.0"}');
+    await settle(600);
+    expect(b.fs.files.has(".obsidian/plugins/foo/main.js")).toBe(false);
+  });
+
+  it("keeps the server blind to paths and content", async () => {
+    const [a] = await pairOf();
+    a.fs.userWrite("Secret Folder/needle-title.md", "needle-body-needle");
+    await waitFor(() => a.engine.files.size > 0 && [...a.engine.files.values()].some((r) => r.path === "Secret Folder/needle-title.md" && r.rev > 0), "indexed");
+    await settle(300);
+    const { execFileSync } = await import("node:child_process");
+    const dump = execFileSync("sqlite3", [`${server.dir}/sync.db`, ".dump"], { maxBuffer: 1 << 26 }).toString();
+    expect(dump).not.toContain("needle");
+    expect(dump).not.toContain("Secret");
+  });
+});
+
+describe("reconnect and recovery", () => {
+  it("catches up after offline edits on both sides", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("r1.md", "base\n");
+    await waitFor(() => b.fs.text("r1.md") === "base\n", "base on B");
+    b.engine.pause();
+    await waitFor(() => !b.engine.connected, "B offline");
+    for (let i = 0; i < 5; i++) a.fs.userWrite("r1.md", "base\n" + "a".repeat(i + 1) + "\n");
+    a.fs.userWrite("r2.md", "created while B offline");
+    b.fs.userWrite("r3.md", "created offline on B");
+    await settle(400);
+    b.engine.resume();
+    await waitFor(() => b.fs.text("r2.md") === "created while B offline" && a.fs.text("r3.md") === "created offline on B", "files cross over");
+    await waitFor(() => b.fs.text("r1.md") === a.fs.text("r1.md") && a.fs.text("r1.md")!.includes("aaaaa"), "r1 converged");
+  });
+
+  it("restores local state from IndexedDB after a restart and syncs only what changed", async () => {
+    const fsB = new FakeFS();
+    const a = await makeClient(server, "A", master);
+    const b1 = await makeClient(server, "B", master, { fs: fsB });
+    clients.push(a, b1);
+    await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
+    a.fs.userWrite("p.md", "persist");
+    await waitFor(() => fsB.text("p.md") === "persist", "note on B");
+    await settle(300);
+    await b1.stop();
+    a.fs.userWrite("p.md", "persist more");
+    fsB.userWrite("q.md", "written while B app closed");
+    const token = (b1.engine as any).o.token as string;
+    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, token });
+    clients.push(b2);
+    await waitFor(() => fsB.text("p.md") === "persist more" && a.fs.text("q.md") === "written while B app closed", "caught up");
+  });
+
+  it("adopts a file created on two devices at the same path while offline", async () => {
+    const [a, b] = await pairOf();
+    a.engine.pause();
+    b.engine.pause();
+    await settle(200);
+    a.fs.userWrite("same.md", "from A");
+    b.fs.userWrite("same.md", "from B");
+    await settle(300);
+    a.engine.resume();
+    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "same.md" && r.rev > 0), "A indexed");
+    b.engine.resume();
+    await waitFor(() => {
+      const names = [...b.fs.files.keys()].filter((p) => p.startsWith("same"));
+      return names.length === 2 && [...a.fs.files.keys()].filter((p) => p.startsWith("same")).length === 2;
+    }, "both versions kept");
+    const texts = [...b.fs.files.entries()].filter(([p]) => p.startsWith("same")).map(([, f]) => new TextDecoder().decode(f.data)).sort();
+    expect(texts).toEqual(["from A", "from B"]);
+  });
+});
+
+describe("compaction and history", () => {
+  it("compacts through a client and restores an earlier version", async () => {
+    const a = await makeClient(server, "A", master, { compactAfter: 3 });
+    clients.push(a);
+    await waitFor(() => a.engine.connected, "connected");
+    a.fs.userWrite("h.md", "version one");
+    await waitFor(() => a.engine.files.size > 0 && [...a.engine.files.values()].some((r) => r.path === "h.md" && r.rev > 0), "indexed");
+    await settle(300);
+    expect(await a.engine.compactNow("h.md")).toBe(true);
+    a.fs.userWrite("h.md", "version two");
+    let versions: { upto: number }[] = [];
+    await waitFor(async () => {
+      await settle(100);
+      await a.engine.compactNow("h.md");
+      versions = await a.engine.listVersions("h.md");
+      return versions.length >= 2;
+    }, "two versions");
+    const texts = [];
+    for (const v of versions) texts.push(await a.engine.versionText("h.md", v.upto));
+    expect(texts).toContain("version one");
+    const oldest = versions[0];
+    await a.engine.restoreVersion("h.md", oldest.upto);
+    await waitFor(() => a.fs.text("h.md") === "version one", "restored");
+  });
+
+  it("serves a new device from snapshot plus tail after compaction", async () => {
+    const a = await makeClient(server, "A", master, { compactAfter: 2 });
+    clients.push(a);
+    await waitFor(() => a.engine.connected, "connected");
+    a.fs.userWrite("s.md", "start");
+    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "s.md" && r.rev > 0), "indexed");
+    for (let i = 0; i < 4; i++) {
+      a.fs.userWrite("s.md", "start " + i);
+      await settle(150);
+    }
+    await a.engine.compactNow("s.md");
+    a.fs.userWrite("s.md", "final");
+    await settle(300);
+    const c = await makeClient(server, "C", master);
+    clients.push(c);
+    await waitFor(() => c.fs.text("s.md") === "final", "new device converged");
+  });
+});
