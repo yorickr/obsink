@@ -110,6 +110,7 @@ fn decode(tx: &mpsc::UnboundedSender<Message>, id: &str, data: &str) -> Option<V
 fn handle(state: &AppState, conn: u64, device: &str, tx: &mpsc::UnboundedSender<Message>, msg: ClientMsg) {
     match msg {
         ClientMsg::Auth { .. } => {}
+        ClientMsg::Ping => send(tx, &ServerMsg::Pong),
         ClientMsg::Pull { doc, after } => {
             if !is_hex(&doc, 32) {
                 return err(tx, "", "bad doc id");

@@ -7,7 +7,7 @@ One server hosts one vault. All payload bytes (updates, snapshots, blobs, index 
 - file ID: 32 lowercase hex chars (128 random bits), assigned by the creating client.
 - doc ID: equals the file ID of the file it belongs to. Docs exist for types `note`, `canvas`, `data`, `config`.
 - blob hash: 64 lowercase hex chars, SHA-256 of the stored bytes (ciphertext).
-- path key: 64 lowercase hex chars, `HMAC-SHA256(pathKeyKey, foldPath(path))`.
+- path key: 64 lowercase hex chars, keyed BLAKE2b-256 (`crypto_generichash`, key = path-key key) of `foldPath(path)`, hex encoded.
 
 ## Path normalisation (client side, vectors in `vectors/paths.json`)
 
@@ -60,6 +60,7 @@ Client to server:
 | `index_pull` | `after` | `index {entries, rev}` |
 | `index_put` | `id`, `entry` | `ack {id, rev}` or `reject {id, reason, file}` |
 | `awareness` | `data` | none |
+| `ping` | none | `pong` |
 
 Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`.
 
