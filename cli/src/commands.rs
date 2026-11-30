@@ -179,7 +179,7 @@ fn engine_cfg(cfg: &Config, folder: &Path, once: bool, yes: bool, allow_mass_del
         allow_mass_delete,
         interactive: std::io::stdin().is_terminal(),
         max_parallel: parallel,
-        compact_after: 200,
+        compact_after: std::env::var("OBSYNC_COMPACT_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(200),
         action,
     };
     Ok((ec, dir))

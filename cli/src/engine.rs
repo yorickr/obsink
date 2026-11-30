@@ -248,7 +248,7 @@ impl Engine {
             docs: HashMap::new(),
             conn: None,
             index_rev,
-            ready: index_rev > 0 && !first_run,
+            ready: !first_run,
             synced_once: false,
             ever_connected: false,
             first_run,
@@ -283,7 +283,7 @@ impl Engine {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         self.set_state("offline");
         if self.ready {
-            if let Err(e) = self.scan().await {
+            if let Err(e) = self.scan_inner(true).await {
                 if e.downcast_ref::<Fatal>().is_some() {
                     return Err(e);
                 }
@@ -532,6 +532,7 @@ impl Engine {
             (encode_diff(&st.doc, &st.acked), doc_sv(&st.doc), st.ver)
         };
         let sealed = b64e(&self.cfg.codec.seal(Kind::Update, id, &data));
+        tracing::debug!(bytes = data.len(), "push update");
         let conn = self.conn.clone().unwrap();
         let r = conn.request(|rid| ClientMsg::Push { id: rid, doc: id.to_string(), data: sealed }).await?;
         match r {
@@ -697,7 +698,7 @@ impl Engine {
         self.root_guard()?;
         self.send_pending_index().await?;
         self.flush_blob_uploads().await?;
-        self.scan().await?;
+        self.scan_inner(true).await?;
         let dirty: Vec<String> = self.store.dirty_docs()?;
         for id in dirty {
             if self.files.get(&id).is_some_and(|r| !r.deleted) {
@@ -955,6 +956,7 @@ impl Engine {
             return Ok(());
         };
         let entry = self.metadata_entry(&rec);
+        tracing::debug!(deleted = rec.deleted, "push index entry");
         match conn.request(|rid| ClientMsg::IndexPut { id: rid, entry }).await? {
             ServerMsg::Reject { file, .. } => self.lose_collision(id, &file).await,
             ServerMsg::Ack { rev, .. } => {
@@ -1278,11 +1280,21 @@ impl Engine {
     // ---------- scan ----------
 
     pub async fn scan(&mut self) -> Result<()> {
+        self.scan_inner(false).await
+    }
+
+    async fn scan_inner(&mut self, startup: bool) -> Result<()> {
         if !self.root.path.is_dir() {
             return fatal(1, "folder is missing. Is the drive mounted?");
         }
         self.root.reload_ignore();
         let paths = self.root.list();
+        if startup && paths.is_empty() && !self.cfg.allow_mass_delete {
+            let known = self.files.values().filter(|r| !r.deleted && r.last_hash.is_some()).count();
+            if known > 0 {
+                return fatal(1, format!("folder is empty but {known} files are known. Refusing to continue. Use --allow-mass-delete if this is intended."));
+            }
+        }
         let mut seen: HashSet<String> = HashSet::new();
         let mut fresh: Vec<(String, Classified, Stat)> = Vec::new();
         for path in &paths {

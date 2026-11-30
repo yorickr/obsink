@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::sync::LazyLock;
 use yaml_splice::render::{EmitOptions, render_value};
 use yaml_splice::{EditOptions, FieldEdit, Mapping, edit_yaml_with};
-use yrs::{Array, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, Out, ReadTxn, Text, Transact, TransactionMut};
+use yrs::{Array, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, Out, ReadTxn, Transact, TransactionMut};
 
 use crate::codec::{Obj, any_to_json, apply_text_diff, cmp_utf16, js_order, json_to_any, map_to_object};
 
