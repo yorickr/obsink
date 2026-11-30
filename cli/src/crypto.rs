@@ -128,6 +128,28 @@ impl Codec {
         out
     }
 
+    /// Reads a file into one buffer, hashes the plaintext, and encrypts in place. Peak memory is one copy.
+    pub fn seal_file(&self, kind: Kind, id: &str, path: &std::path::Path) -> std::io::Result<(Vec<u8>, String)> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut f = std::fs::File::open(path)?;
+        let len = f.metadata()?.len() as usize;
+        let mut buf: Vec<u8> = Vec::with_capacity(1 + NONCE_LEN + len + TAG_LEN + 1);
+        buf.resize(1 + NONCE_LEN, 0);
+        f.read_to_end(&mut buf)?;
+        let plain_hash = hex::encode(Sha256::digest(&buf[1 + NONCE_LEN..]));
+        let nonce_bytes = self.nonce();
+        let nonce = XNonce::from(nonce_bytes);
+        let cipher = XChaCha20Poly1305::new((&self.content_key).into());
+        let tag = cipher
+            .encrypt_inout_detached(&nonce, &Self::aad(kind, id), (&mut buf[1 + NONCE_LEN..]).into())
+            .map_err(|_| std::io::Error::other("encrypt failed"))?;
+        buf[0] = VERSION;
+        buf[1..1 + NONCE_LEN].copy_from_slice(&nonce_bytes);
+        buf.extend_from_slice(&tag);
+        Ok((buf, plain_hash))
+    }
+
     pub fn open(&self, kind: Kind, id: &str, data: &[u8]) -> Result<Vec<u8>, CryptoError> {
         self.open_vec(kind, id, data.to_vec())
     }

@@ -19,6 +19,49 @@ pub fn new_doc() -> Doc {
     Doc::with_options(Options { offset_kind: OffsetKind::Utf16, ..Options::default() })
 }
 
+pub fn new_doc_for_client(client_id: u64) -> Doc {
+    Doc::with_options(Options { client_id: yrs::block::ClientID::new(client_id), offset_kind: OffsetKind::Utf16, ..Options::default() })
+}
+
+/// Runs `f` and tells whether it changed the document.
+pub fn detect_change(doc: &Doc, f: impl FnOnce()) -> bool {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let f2 = flag.clone();
+    let sub = doc.observe_update_v1("detect", move |_, _| f2.store(true, std::sync::atomic::Ordering::SeqCst));
+    f();
+    drop(sub);
+    flag.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub fn doc_sv(doc: &Doc) -> StateVector {
+    doc.transact().state_vector()
+}
+
+/// Client ids that have blocks in this update.
+pub fn update_clients(update: &[u8]) -> Vec<u64> {
+    match Update::decode_v1(update) {
+        Ok(u) => u.state_vector_lower().iter().map(|(c, _)| c.get()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Raises `acked` to the document state for the given remote clients.
+pub fn sv_advance_for(acked: &[u8], doc: &Doc, clients: &[u64], skip: u64) -> Vec<u8> {
+    let mut a = sv_decode(acked);
+    let cur = doc_sv(doc);
+    for c in clients {
+        if *c == skip {
+            continue;
+        }
+        let id = yrs::block::ClientID::new(*c);
+        let n = cur.get(&id);
+        if n > a.get(&id) {
+            a.set_max(id, n);
+        }
+    }
+    a.encode_v1()
+}
+
 pub fn utf16_len(s: &str) -> u32 {
     s.encode_utf16().count() as u32
 }
