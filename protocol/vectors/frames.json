@@ -1,0 +1,28 @@
+{
+  "client": [
+    {"t": "auth", "token": "tok"},
+    {"t": "pull", "doc": "0123456789abcdef0123456789abcdef", "after": 0},
+    {"t": "push", "id": "1", "doc": "0123456789abcdef0123456789abcdef", "data": "AAEC"},
+    {"t": "snapshot", "id": "2", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},
+    {"t": "versions", "id": "3", "doc": "0123456789abcdef0123456789abcdef"},
+    {"t": "get_snapshot", "id": "4", "doc": "0123456789abcdef0123456789abcdef", "upto": 5},
+    {"t": "index_pull", "after": 0},
+    {"t": "index_put", "id": "5", "entry": {"file": "0123456789abcdef0123456789abcdef", "type": "note", "path_key": "0000000000000000000000000000000000000000000000000000000000000000", "meta": "AAEC", "blob": null, "deleted": false}},
+    {"t": "awareness", "data": "AAEC"}
+  ],
+  "server": [
+    {"t": "ready", "rev": 0},
+    {"t": "update", "doc": "0123456789abcdef0123456789abcdef", "seq": 1, "data": "AAEC"},
+    {"t": "snapshot", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},
+    {"t": "synced", "doc": "0123456789abcdef0123456789abcdef", "seq": 5},
+    {"t": "ack", "id": "1", "doc": "0123456789abcdef0123456789abcdef", "seq": 6},
+    {"t": "ack", "id": "5", "rev": 1},
+    {"t": "reject", "id": "5", "reason": "path_conflict", "file": "0123456789abcdef0123456789abcdef"},
+    {"t": "versions", "id": "3", "doc": "0123456789abcdef0123456789abcdef", "list": [{"upto": 5, "created": 1700000000, "size": 3}]},
+    {"t": "snapshot_data", "id": "4", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},
+    {"t": "index", "rev": 1, "entries": [{"file": "0123456789abcdef0123456789abcdef", "type": "note", "path_key": "0000000000000000000000000000000000000000000000000000000000000000", "meta": "AAEC", "blob": null, "deleted": false, "rev": 1}]},
+    {"t": "index_entry", "entry": {"file": "0123456789abcdef0123456789abcdef", "type": "note", "path_key": "0000000000000000000000000000000000000000000000000000000000000000", "meta": "AAEC", "blob": null, "deleted": false, "rev": 1}},
+    {"t": "awareness", "from": "dev1", "data": "AAEC"},
+    {"t": "error", "id": "4", "message": "no such snapshot"}
+  ]
+}
