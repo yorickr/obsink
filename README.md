@@ -95,6 +95,32 @@ Crypto:
 - Every update, snapshot, blob, index entry meta, and awareness message is `0x01 || nonce(24) || XChaCha20-Poly1305(...)`.
 - The plugin uses `libsodium-wrappers-sumo`, because Argon2 is not in the standard build.
 
+## Quick start
+
+1. Start the server:
+   ```
+   cd server
+   cargo build --release
+   OBSYNC_DATA=./data OBSYNC_BIND=127.0.0.1:8787 ./target/release/obsync-server
+   ```
+   It prints a pairing code on start. For another code run `./target/release/obsync-server pairing-code`.
+   With Docker: `docker compose -f docker/compose.yaml up -d --build`, then `docker compose -f docker/compose.yaml logs obsync` for the code.
+2. Build and install the plugin:
+   ```
+   cd plugin
+   npm install
+   npm run build
+   mkdir -p <vault>/.obsidian/plugins/live-vault-sync
+   cp main.js manifest.json <vault>/.obsidian/plugins/live-vault-sync/
+   ```
+3. In Obsidian, enable "Live Vault Sync" in the community plugins list.
+4. In the plugin settings:
+   - Enter the server URL, for example `http://127.0.0.1:8787` for a local server.
+   - Enter the pairing code and press "Pair this device".
+   - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
+
+Use https for a remote server. Mobile can block plain `http` and `ws`.
+
 ## Self-hosting
 
 1. Get a host with Docker and a DNS name.
