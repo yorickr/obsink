@@ -13,7 +13,7 @@ import { KV } from "./store";
 import { Transport } from "./transport";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
-export type Status = "connected" | "syncing" | "offline" | "error";
+export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
 
 export interface FileRec {
   file: string;
@@ -1122,13 +1122,15 @@ export class SyncEngine {
 
   // ---------- editor ----------
 
-  async attachEditor(path: string, view: EditorView, user: { name: string; color: string }): Promise<(() => void) | null> {
+  async attachEditor(path: string, view: EditorView, user: { name: string; color: string }, stillValid: () => boolean = () => true): Promise<(() => void) | null> {
     const rec = this.recByPath(path);
     if (!rec || rec.deleted || rec.type !== "note") return null;
     return this.lock(rec.file, async () => {
+      if (!stillValid()) return null;
       const st = await this.load(rec.file);
       if (st.bound) st.bound.handle.destroy();
       await this.reconcileInner(rec.file);
+      if (!stillValid()) return null;
       const awareness = st.awareness ?? new awarenessProtocol.Awareness(st.ydoc);
       if (!st.awareness) {
         st.awareness = awareness;
@@ -1143,7 +1145,7 @@ export class SyncEngine {
         });
       }
       awareness.setLocalStateField("user", { name: user.name, color: user.color, colorLight: user.color + "33" });
-      const handle = createNoteBinding(view, st.ydoc, awareness, () => this.markActivity(st));
+      const handle = createNoteBinding(view, st.ydoc, awareness, () => this.markActivity(st), stillValid);
       st.bound = { handle };
       const origDestroy = handle.destroy;
       handle.destroy = () => {

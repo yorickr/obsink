@@ -38,6 +38,18 @@ function pair(text: string) {
 }
 
 describe("note editor binding", () => {
+  it("does not write another note's text into the doc when the view switches files", () => {
+    const doc = new Y.Doc();
+    let valid = true;
+    applyFile(doc, "md", "note A");
+    const view = new EditorView({ state: EditorState.create({ doc: "note A", extensions: [bindingHost] }), parent: document.body });
+    views.push(view);
+    handles.push(createNoteBinding(view, doc, new Awareness(doc), () => {}, () => valid));
+    valid = false;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "note B, different" } });
+    expect(doc.getText("body").toString()).toBe("note A");
+  });
+
   it("applies a remote body edit without moving the cursor off its text", () => {
     const { b, view } = pair("hello world");
     view.dispatch({ selection: EditorSelection.cursor(11) });

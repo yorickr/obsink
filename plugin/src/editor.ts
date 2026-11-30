@@ -102,13 +102,22 @@ function remoteSelections(ytext: Y.Text, awareness: Awareness, fmLen: () => numb
 
 export const bindingHost: Extension = bindingCompartment.of([]);
 
-export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awareness, onActivity: () => void): NoteBindingHandle {
+export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awareness, onActivity: () => void, stillValid: () => boolean = () => true): NoteBindingHandle {
   const ytext = ydoc.getText("body");
   const fm = ydoc.getMap("fm");
   let fmLen = 0;
   let destroyed = false;
+  let handle: NoteBindingHandle;
+
+  const valid = (): boolean => {
+    if (destroyed) return false;
+    if (stillValid()) return true;
+    handle.destroy();
+    return false;
+  };
 
   const syncAllFromDoc = () => {
+    if (!valid()) return;
     const cur = view.state.doc.toString();
     const curBlock = cur.slice(0, splitNote(cur).fmLen);
     const target = noteFmBlock(ydoc, curBlock) + ytext.toString();
@@ -120,10 +129,8 @@ export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awar
     fmLen = splitNote(target).fmLen;
   };
 
-  syncAllFromDoc();
-
   const bodyObserver = (e: Y.YTextEvent, tr: Y.Transaction) => {
-    if (tr.origin === EDITOR || destroyed) return;
+    if (tr.origin === EDITOR || !valid()) return;
     const changes: ChangeSpec[] = [];
     let pos = fmLen;
     for (const d of e.delta) {
@@ -139,7 +146,7 @@ export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awar
   };
 
   const fmObserver = (_: Y.YEvent<any>[], tr: Y.Transaction) => {
-    if (tr.origin === EDITOR || destroyed) return;
+    if (tr.origin === EDITOR || !valid()) return;
     const cur = view.state.doc.sliceString(0, fmLen);
     const block = noteFmBlock(ydoc, cur);
     if (block === cur) return;
@@ -148,7 +155,7 @@ export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awar
   };
 
   const onLocal = (u: ViewUpdate) => {
-    if (!u.docChanged || destroyed) return;
+    if (!u.docChanged || !valid()) return;
     for (const tr of u.transactions) {
       if (!tr.docChanged || tr.annotation(fromRemote)) continue;
       onActivity();
@@ -184,11 +191,7 @@ export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awar
       view.dispatch({ effects: StateEffect.appendConfig.of(e) });
     }
   };
-  install(ext);
-  ytext.observe(bodyObserver);
-  fm.observeDeep(fmObserver);
-
-  return {
+  handle = {
     destroy() {
       if (destroyed) return;
       destroyed = true;
@@ -199,4 +202,13 @@ export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awar
       } catch {}
     },
   };
+  if (!stillValid()) {
+    destroyed = true;
+    return handle;
+  }
+  syncAllFromDoc();
+  install(ext);
+  ytext.observe(bodyObserver);
+  fm.observeDeep(fmObserver);
+  return handle;
 }

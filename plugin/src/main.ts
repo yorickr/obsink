@@ -14,10 +14,11 @@ interface Settings {
   vaultId: string;
   syncPluginCode: boolean;
   pinnedPlugins: string;
+  paused: boolean;
 }
 
-const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pinnedPlugins: "" };
-const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error" };
+const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pinnedPlugins: "", paused: false };
+const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
 
 function parsePinned(text: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -56,6 +57,8 @@ export default class LiveVaultSync extends Plugin {
     this.renderStatus();
     this.addSettingTab(new SyncSettingTab(this.app, this));
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
+    this.addCommand({ id: "pause-sync", name: "Pause sync", callback: () => void this.pauseSync() });
+    this.addCommand({ id: "resume-sync", name: "Resume sync", callback: () => void this.resumeSync() });
     this.registerEditorExtension([bindingHost, this.editorHost()]);
 
     const v = this.app.vault;
@@ -127,8 +130,25 @@ export default class LiveVaultSync extends Plugin {
     this.setStatus("offline");
   }
 
+  async pauseSync(): Promise<void> {
+    this.settings.paused = true;
+    await this.saveSettings();
+    await this.stopEngine();
+    this.setStatus("paused");
+  }
+
+  async resumeSync(): Promise<void> {
+    this.settings.paused = false;
+    await this.saveSettings();
+    await this.startEngine();
+  }
+
   async startEngine(): Promise<void> {
     await this.stopEngine();
+    if (this.settings.paused) {
+      this.setStatus("paused");
+      return;
+    }
     const token = this.token;
     const master = this.masterKey;
     if (!token || !master || !this.settings.serverUrl) return;
@@ -208,8 +228,9 @@ export default class LiveVaultSync extends Plugin {
           this.path = path;
           if (!engine || !path || !path.endsWith(".md")) return;
           const t = ++this.token;
+          const stillValid = () => t === this.token && view.state.field(editorInfoField, false)?.file?.path === path;
           void engine
-            .attachEditor(path, view, { name: plugin.settings.deviceName, color: colorFor(plugin.settings.deviceName) })
+            .attachEditor(path, view, { name: plugin.settings.deviceName, color: colorFor(plugin.settings.deviceName) }, stillValid)
             .then((d) => {
               if (t !== this.token || !d) return d?.();
               this.detach = d;
@@ -330,8 +351,15 @@ class SyncSettingTab extends PluginSettingTab {
     } else {
       new Setting(el).setName("This device").setDesc("Paired and unlocked.").addButton((b) =>
         b.setButtonText("Reconnect").onClick(() => {
+          if (p.settings.paused) return;
           if (p.engine) p.engine.reconnectNow();
           else void p.startEngine();
+        }),
+      ).addButton((b) =>
+        b.setButtonText(p.settings.paused ? "Resume sync" : "Pause sync").onClick(async () => {
+          if (p.settings.paused) await p.resumeSync();
+          else await p.pauseSync();
+          this.display();
         }),
       ).addButton((b) =>
         b.setButtonText("Forget this device").setWarning().onClick(async () => {
