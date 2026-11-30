@@ -1,0 +1,173 @@
+# Obsidian live sync
+
+Live sync for Obsidian vaults. It has two parts:
+
+- `plugin/` is the Obsidian plugin (TypeScript, Yjs, CodeMirror 6).
+- `server/` is the relay server (Rust, one static binary).
+- `protocol/` holds the shared message spec and test vectors.
+- `docker/` holds the Dockerfile and a compose example with Caddy.
+
+The server cannot read your vault. All content is encrypted on the device first.
+
+## What it does
+
+- A change on one device shows on the others in about one second while they are online.
+- Text merges at character level. There are no conflict files for text.
+- Each Obsidian file type has its own merge rule.
+- The open note stays in the editor. Remote edits arrive as editor transactions. The cursor does not jump. Remote cursors show.
+- Closed notes are written through the Obsidian vault API (`vault.process`, `vault.create`, `vault.rename`).
+- The plugin tags its own writes and ignores the modify events they raise.
+
+| File | Data model | Merge rule |
+|---|---|---|
+| `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
+| `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
+| `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set |
+| other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
+| `.obsidian/*.json`, `data.json` | same as JSON data | per key |
+
+- Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
+- Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
+- Attachments download on demand. A new attachment is fetched when a note links to it. An attachment that already exists on the device updates at once.
+
+### `.obsidian`
+
+- Shared, merged per key: `appearance.json`, `app.json`, `hotkeys.json`, `core-plugins.json`, `community-plugins.json`, other top-level JSON, themes, CSS snippets, plugin `data.json`.
+- Per device, never synced: `workspace.json`, `workspace-mobile.json`, `workspaces.json`, caches, and this plugin's own folder.
+- Plugin code (`main.js`, `manifest.json`, `styles.css`): off by default. When on, only plugins listed as `id@version` in the settings are synced. The sender needs a local `manifest.json` with that version. The receiver applies code only if the remote `manifest.json` has the pinned version.
+
+## Architecture
+
+```
+ device A                         relay server                        device B
+ --------                         ------------                        --------
+ Obsidian vault                   axum + tokio                        Obsidian vault
+   |  vault API                     |                                   |  vault API
+ engine  --encrypt-->  WebSocket  per-doc update log (SQLite)  <-- WebSocket --  engine
+ Y.Doc per file        /ws        snapshots                    /ws          Y.Doc per file
+ y-indexeddb           HTTP       file index (ids, types)      HTTP         y-indexeddb
+ CM6 binding           /blob      blobs/<sha256>               /blob        CM6 binding
+```
+
+- The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode.
+- The server cannot merge encrypted updates. A client compacts: it uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
+- State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
+- Clients are told about live updates through a broadcast of every accepted update to all other connections.
+- Garbage collection removes blobs that no live index entry references, after `OBSYNC_BLOB_RETENTION_DAYS` days.
+- Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
+
+### Paths on the server
+
+The server sees no paths. The index entry has an encrypted `meta` field with the path and a `path_key`. The `path_key` is a keyed BLAKE2b hash of the case-folded, NFC-normalised path. The server keeps `path_key` unique among live files. This gives the same case-insensitive path rule on Windows, macOS, and Linux without the server learning any name.
+
+### Conflicts on paths
+
+- Two devices create the same path while apart: for notes and canvases both files are kept. One gets the name `name (conflict <device>).md`. For other types the files merge by key, or the newer blob wins.
+- A rename onto a taken path gets the same conflict name.
+
+### Version history
+
+- The server keeps the newest 20 snapshots per doc (`OBSYNC_SNAPSHOT_RETENTION`).
+- A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
+- Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
+
+## Threat model
+
+Protects against:
+
+- A server operator, a host, or a backup thief who reads the database or the blob folder. They see ciphertext, file IDs, file types, update sizes and times, and the number of devices.
+- A network attacker. Use HTTPS. Content is encrypted even without it.
+- A tampered update or blob. XChaCha20-Poly1305 rejects it. The AAD binds the data to its kind and ID.
+
+Does not protect against:
+
+- A malicious server that drops, delays, or replays old updates. Clients cannot prove that the log is complete.
+- Traffic analysis. The server sees when a file changes and how large the change is.
+- A stolen unlocked device. The master key is in the device's local storage.
+- A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
+- A lost passphrase. There is no recovery.
+- A device token that leaks. Pairing codes last 15 minutes, work once, and the server clears all codes after 10 wrong tries.
+
+Crypto:
+
+- Key: Argon2id of the passphrase with a random vault salt. The key never goes to the server.
+- Subkeys from `crypto_kdf_derive_from_key`: one for content, one for path keys.
+- Every update, snapshot, blob, index entry meta, and awareness message is `0x01 || nonce(24) || XChaCha20-Poly1305(...)`.
+- The plugin uses `libsodium-wrappers-sumo`, because Argon2 is not in the standard build.
+
+## Self-hosting
+
+1. Get a host with Docker and a DNS name.
+2. Put the DNS name in `docker/Caddyfile`.
+3. Start it:
+   ```
+   docker compose -f docker/compose.yaml up -d --build
+   ```
+4. Read the pairing code: `docker compose -f docker/compose.yaml logs obsync`.
+5. Make another code at any time: `docker compose -f docker/compose.yaml exec obsync /obsync-server pairing-code`.
+
+Without Docker:
+
+```
+cd server
+cargo build --release
+OBSYNC_DATA=/var/lib/obsync OBSYNC_BIND=127.0.0.1:8787 ./target/release/obsync-server
+```
+
+Put Caddy in front: `reverse_proxy 127.0.0.1:8787`. Caddy proxies WebSockets by default.
+
+Settings, all environment variables:
+
+| Name | Default | Meaning |
+|---|---|---|
+| `OBSYNC_BIND` | `127.0.0.1:8787` | listen address |
+| `OBSYNC_DATA` | `./data` | holds `sync.db` and `blobs/` |
+| `OBSYNC_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
+| `OBSYNC_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
+| `OBSYNC_MAX_BLOB_MB` | `256` | largest accepted blob |
+| `OBSYNC_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
+
+Back up the whole `OBSYNC_DATA` folder.
+
+## Install the plugin
+
+1. Build:
+   ```
+   cd plugin
+   npm install
+   npm run build
+   ```
+2. Copy `main.js` and `manifest.json` to `<vault>/.obsidian/plugins/live-vault-sync/`.
+3. Enable "Live Vault Sync" in Obsidian.
+4. In its settings: enter the server URL, enter the pairing code, press "Pair this device".
+5. Enter the passphrase. The first device sets it. Use the same one on every other device.
+
+The status bar shows: connected, syncing, offline, or error.
+
+## Limits
+
+- Mobile cannot sync in the background. Sync runs while Obsidian is in the foreground. On resume the plugin reconnects and catches up from the log.
+- YAML frontmatter comments and layout stay for keys that did not change. A changed key is rewritten. Spacing before an inline comment is normalised.
+- Frontmatter with invalid YAML counts as body text until it is valid.
+- Frontmatter and JSON arrays (except root string arrays) are one value. Two devices that change the same array at once keep one of the two.
+- Canvas node stacking order follows the order of the last file on each device. New nodes sort by ID.
+- Updates to a note that has an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.
+- The server can see how many devices exist and the type of each file (note, canvas, data, blob, config).
+- Version history has the granularity of snapshots, not single keystrokes.
+
+## Tests
+
+```
+cd server && cargo test
+cd plugin && npm install && npm test
+```
+
+- `server/`: unit tests for the database and the protocol vectors. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts.
+- `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
+- `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
+- `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
+- `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
+
+The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsync-server` is missing. Set `OBSYNC_SERVER_BIN` to use another binary.
+
+The toolchain versions are pinned in `mise.toml`.

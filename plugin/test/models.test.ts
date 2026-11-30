@@ -89,6 +89,14 @@ describe("frontmatter map", () => {
     expect(renderFile(d, "md", withComment)).toBe("---\n# note\ntitle: A # inline\nstatus: done\n---\nx");
   });
 
+  it("keeps the original property order on a device that has no local copy", () => {
+    const text = "---\nzeta: 1\nalpha: 2\nmid: 3\n---\nbody";
+    const src = new Y.Doc();
+    applyFile(src, "md", text);
+    const fresh = fork(src);
+    expect(renderFile(fresh, "md", null)).toBe(text);
+  });
+
   it("removes the block when all properties are deleted", () => {
     const d = new Y.Doc();
     applyFile(d, "md", base);
