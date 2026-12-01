@@ -2,14 +2,6 @@
 
 Live sync for Obsidian vaults. The server cannot read your vault. All content is encrypted on the device first.
 
-- `plugin/`: the Obsidian plugin (TypeScript, Yjs, CodeMirror 6). It syncs a vault while Obsidian runs. Remote edits show in the open editor.
-- `server/`: the relay server (Rust, one static binary). It stores encrypted updates, snapshots, and blobs, and sends each update to the other devices. It cannot read or merge content.
-- `cli/`: the command-line client (Rust, one static binary). It syncs a folder without Obsidian, for example on a headless machine.
-- `protocol/`: the shared message spec, the test vectors, and the shared Rust crate (`obsink-protocol`) that the server and the CLI use.
-- `docker/`: Dockerfile and compose examples for the server and the CLI.
-
-Architecture: `docs/architecture.md`. Threat model: `docs/threat-model.md`.
-
 ## What it does
 
 Obsink syncs your Obsidian vault between your devices. You edit a note on one device, and the same note updates on the others. You can also sync a vault to a folder on a headless machine with the CLI.
@@ -92,3 +84,13 @@ The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is em
 - Updates to a note that has an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.
 - The server can see how many devices exist and the type of each file (note, canvas, data, blob, config).
 - Version history has the granularity of snapshots, not single keystrokes.
+
+## Repository layout
+
+- `plugin/`: the Obsidian plugin (TypeScript, Yjs, CodeMirror 6). It syncs a vault while Obsidian runs. Remote edits show in the open editor.
+- `server/`: the relay server (Rust, one static binary). It stores encrypted updates, snapshots, and blobs, and sends each update to the other devices. It cannot read or merge content.
+- `cli/`: the command-line client (Rust, one static binary). It syncs a folder without Obsidian, for example on a headless machine.
+- `protocol/`: the shared message spec, the test vectors, and the shared Rust crate (`obsink-protocol`) that the server and the CLI use.
+- `docker/`: Dockerfile and compose examples for the server and the CLI.
+
+Architecture: `docs/architecture.md`. Threat model: `docs/threat-model.md`.
