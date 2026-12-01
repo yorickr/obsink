@@ -1,13 +1,22 @@
-use obsync::auth::{sign, signed_message};
-use obsync::transport::{b64d, b64e};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use obsync_protocol::auth::{sign, signed_message};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{Value, json};
 
-const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/vectors/auth.json");
+const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/auth.json");
 
 fn load() -> Value {
     serde_json::from_str(&std::fs::read_to_string(PATH).unwrap()).unwrap()
+}
+
+fn b64e(d: &[u8]) -> String {
+    B64.encode(d)
+}
+
+fn b64d(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    B64.decode(s)
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {

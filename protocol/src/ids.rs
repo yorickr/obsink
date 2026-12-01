@@ -1,0 +1,88 @@
+use crate::frames::Entry;
+use sha2::{Digest, Sha256};
+
+/// Hex length of a file ID (16 bytes).
+pub const FILE_ID_HEX: usize = 32;
+/// Hex length of a SHA-256 hash: blob hash and path key.
+pub const HASH_HEX: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileType {
+    Note,
+    Canvas,
+    Data,
+    Blob,
+    Config,
+}
+
+impl FileType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileType::Note => "note",
+            FileType::Canvas => "canvas",
+            FileType::Data => "data",
+            FileType::Blob => "blob",
+            FileType::Config => "config",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<FileType> {
+        Some(match s {
+            "note" => FileType::Note,
+            "canvas" => FileType::Canvas,
+            "data" => FileType::Data,
+            "blob" => FileType::Blob,
+            "config" => FileType::Config,
+            _ => return None,
+        })
+    }
+
+    pub fn is_doc(self) -> bool {
+        self != FileType::Blob
+    }
+}
+
+pub fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn valid_entry(e: &Entry) -> Result<(), &'static str> {
+    if !is_hex(&e.file, FILE_ID_HEX) {
+        return Err("bad file id");
+    }
+    if FileType::parse(&e.kind).is_none() {
+        return Err("bad type");
+    }
+    if !is_hex(&e.path_key, HASH_HEX) {
+        return Err("bad path key");
+    }
+    if e.blob.as_ref().is_some_and(|b| !is_hex(b, HASH_HEX)) {
+        return Err("bad blob hash");
+    }
+    Ok(())
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+pub fn new_file_id() -> String {
+    hex::encode(rand::random::<[u8; FILE_ID_HEX / 2]>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::tests::vectors;
+
+    #[test]
+    fn entry_validation() {
+        let v = &vectors()["client"][8]["entry"];
+        let mut e: Entry = serde_json::from_value(v.clone()).unwrap();
+        assert!(valid_entry(&e).is_ok());
+        e.path_key = "ABC".into();
+        assert!(valid_entry(&e).is_err());
+    }
+}
