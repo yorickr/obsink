@@ -60,6 +60,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo test && touch /done
 
 FROM plugin-build AS plugin-test
+RUN apk add --no-cache sqlite
 COPY protocol/vectors /src/protocol/vectors
 COPY --from=server-build /out/mock_issuer /src/server/target/debug/examples/mock_issuer
 COPY --from=server-build /out/obsink-server /src/server/target/debug/obsink-server
