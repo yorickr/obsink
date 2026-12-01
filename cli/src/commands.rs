@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
-use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, list_versions};
+use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, fatal, list_versions};
 use crate::fs::Root;
 use crate::store::Store;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
@@ -89,14 +89,6 @@ pub struct SyncArgs {
     /// Parallel blob transfers
     #[arg(long, default_value_t = 4)]
     pub parallel: usize,
-}
-
-pub fn fatal<T>(code: i32, msg: impl Into<String>) -> Result<T> {
-    Err(Fatal {
-        code,
-        msg: msg.into(),
-    }
-    .into())
 }
 
 fn hostname() -> String {
