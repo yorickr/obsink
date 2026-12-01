@@ -1,7 +1,9 @@
-import { TFile, requestUrl, type App } from "obsidian";
+import { TFile, TFolder, requestUrl, type App } from "obsidian";
 import type { VaultFS } from "./fs";
 import type { Http } from "./http";
 import { dirOf } from "./paths";
+
+const fold = (p: string) => p.toLowerCase().normalize("NFC");
 
 export class ObsidianFS implements VaultFS {
   constructor(private app: App) {}
@@ -84,10 +86,42 @@ export class ObsidianFS implements VaultFS {
     await this.vault.createBinary(path, buf);
   }
 
+  private async fixDirCase(path: string): Promise<void> {
+    const segs = dirOf(path).split("/").filter(Boolean);
+    let cur = "";
+    for (const seg of segs) {
+      const want = cur ? `${cur}/${seg}` : seg;
+      let actual = want;
+      try {
+        const l = await this.vault.adapter.list(cur);
+        const hit = l.folders.find((d) => d !== want && fold(d) === fold(want));
+        if (hit) {
+          actual = hit;
+          const folder = this.vault.getAbstractFileByPath(hit);
+          const tmp = `${hit}.obsink-case-${Date.now()}`;
+          if (folder instanceof TFolder) {
+            await this.vault.rename(folder, tmp);
+            const moved = this.vault.getAbstractFileByPath(tmp);
+            if (moved) await this.vault.rename(moved, want);
+          } else {
+            await this.vault.adapter.rename(hit, tmp);
+            await this.vault.adapter.rename(tmp, want);
+          }
+          actual = want;
+        }
+      } catch {
+        return;
+      }
+      cur = actual;
+    }
+  }
+
   async rename(from: string, to: string): Promise<void> {
+    await this.fixDirCase(to);
     await this.ensureDir(to);
     const f = this.file(from);
     if (f) return this.vault.rename(f, to);
+    if (fold(from) === fold(to) && this.file(to)) return;
     return this.vault.adapter.rename(from, to);
   }
 
