@@ -12,42 +12,24 @@ Architecture: `docs/architecture.md`. Threat model: `docs/threat-model.md`.
 
 ## What it does
 
+Obsink syncs your Obsidian vault between your devices. You edit a note on one device, and the same note updates on the others. You can also sync a vault to a folder on a headless machine with the CLI.
+
 - A change on one device shows on the others in about one second while they are online.
 - Text merges at character level. There are no conflict files for text.
 - Each Obsidian file type has its own merge rule.
 - The open note stays in the editor. Remote edits arrive as editor transactions. The cursor does not jump. Remote cursors show.
-- Closed notes are written through the Obsidian vault API (`vault.process`, `vault.create`, `vault.rename`).
-- The plugin tags its own writes and ignores the modify events they raise.
-
-| File | Data model | Merge rule |
-|---|---|---|
-| `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
-| `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
-| `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set |
-| other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
-| `.obsidian/*.json`, `data.json` | same as JSON data | per key |
-
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
-- Every device downloads every attachment. A new or changed attachment downloads at once.
-
-### `.obsidian`
-
-- Shared, merged per key: `appearance.json`, `app.json`, `hotkeys.json`, `core-plugins.json`, `community-plugins.json`, other top-level JSON, themes, CSS snippets, plugin `data.json`.
-- Per device, never synced: `workspace.json`, `workspace-mobile.json`, `workspaces.json`, caches, and this plugin's own folder.
-- Plugin code (`main.js`, `manifest.json`, `styles.css`): off by default. When on, only plugins listed as `id@version` in the settings are synced. The sender needs a local `manifest.json` with that version. The receiver applies code only if the remote `manifest.json` has the pinned version.
+- Every device downloads every file. A new or changed file downloads at once.
 
 ## Quick start
 
 1. Start the server:
    ```
-   cd server
-   cargo build --release
-   OBSINK_DATA=./data OBSINK_BIND=127.0.0.1:8787 ./target/release/obsink-server
+   mise run backend
    ```
-   It prints a pairing code on start. For another code run `./target/release/obsink-server pairing-code`.
-   For OIDC login, set the `OBSINK_OIDC_*` variables (see "Self-hosting").
-   With Docker: `docker compose -f docker/compose.yaml up -d --build`, then `docker compose -f docker/compose.yaml logs obsink` for the code.
+   It prints a pairing code on start. For another code run `mise run backend:pair`.
+   A Pocket ID setup for OIDC login is available for the dev environment.
 2. Build and install the plugin:
    ```
    cd plugin
@@ -71,39 +53,18 @@ Use https for a remote server. Mobile can block plain `http` and `ws`.
 The CLI syncs a folder on a machine without Obsidian. It uses the same server and the same vault as the plugin.
 
 ```
-cd cli
-cargo build --release
-./target/release/obsink pair --server http://127.0.0.1:8787 --code <pairing code>
-./target/release/obsink unlock
-./target/release/obsink sync ./vault
+mise run cli pair --server http://127.0.0.1:8787 --code <pairing code>
+mise run cli unlock
+mise run cli sync ./vault
 ```
 
-With OIDC, use `obsink login --server <url>` in place of `obsink pair`.
+With OIDC, use `mise run cli login --server <url>` in place of `pair`.
 
 Use the same passphrase as on your other devices. Edit a note in Obsidian and the file changes on disk in about one second. Edit the file on disk and the note changes in Obsidian.
 
-## Self-hosting
+## Configuration
 
-1. Get a host with Docker and a DNS name.
-2. Put the DNS name in `docker/Caddyfile`.
-3. Start it:
-   ```
-   docker compose -f docker/compose.yaml up -d --build
-   ```
-4. Read the pairing code: `docker compose -f docker/compose.yaml logs obsink`.
-5. Make another code at any time: `docker compose -f docker/compose.yaml exec obsink /obsink-server pairing-code`.
-
-Without Docker:
-
-```
-cd server
-cargo build --release
-OBSINK_DATA=/var/lib/obsink OBSINK_BIND=127.0.0.1:8787 ./target/release/obsink-server
-```
-
-Put Caddy in front: `reverse_proxy 127.0.0.1:8787`. Caddy proxies WebSockets by default.
-
-Settings, all environment variables:
+Server settings, all environment variables:
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -122,29 +83,6 @@ Settings, all environment variables:
 | `OBSINK_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
 
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
-
-### OIDC
-
-1. Make a public OAuth client at your IdP (no client secret). Allow:
-   - the authorization code flow with PKCE S256, with the redirect URI `obsidian://obsink/oauth` (plugin)
-   - the device authorization grant (CLI). If the IdP has no device grant, allow the loopback redirect `http://127.0.0.1/callback` with any port.
-   - refresh tokens (`offline_access`).
-2. The IdP must issue JWT access tokens, signed with `RS256`, `ES256` or `EdDSA`, with the configured audience in `aud`. The server does not accept opaque access tokens.
-3. Find the `sub` of each user and put it in `OBSINK_OIDC_ALLOWED_SUBS`.
-4. Set `OBSINK_OIDC_ISSUER` and `OBSINK_OIDC_CLIENT_ID`. The server reads the IdP discovery document at start.
-
-### Devices
-
-```
-obsink-server devices list
-obsink-server devices revoke <id>
-```
-
-- `list` prints the ID, name, created time and login method of each device.
-- `revoke` deletes the device. Its sessions stop at the next request, also on an open WebSocket.
-- With Docker: `docker compose -f docker/compose.yaml exec obsink /obsink-server devices list`.
-
-Back up the whole `OBSINK_DATA` folder.
 
 ## Install the plugin
 
