@@ -1,5 +1,7 @@
 pub mod classify;
 pub mod codec;
+pub mod commands;
+pub mod config;
 pub mod crypto;
 pub mod engine;
 pub mod fs;
@@ -7,3 +9,4 @@ pub mod models;
 pub mod paths;
 pub mod store;
 pub mod transport;
+pub mod watcher;
