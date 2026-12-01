@@ -5,7 +5,7 @@ Live sync for Obsidian vaults. It has two parts:
 - `plugin/` is the Obsidian plugin (TypeScript, Yjs, CodeMirror 6).
 - `server/` is the relay server (Rust, one static binary).
 - `cli/` is the command-line client (Rust, one static binary). It syncs a folder without Obsidian.
-- `protocol/` holds the shared message spec and test vectors.
+- `protocol/` holds the shared message spec and test vectors. It also holds the shared Rust crate (`obsync-protocol`) that the server and the CLI use.
 - `docker/` holds the Dockerfile and a compose example with Caddy. It also has an example that runs the CLI.
 
 The server cannot read your vault. All content is encrypted on the device first.
@@ -257,12 +257,15 @@ The status bar shows: connected, syncing, offline, or error. "error: log in agai
 ## Tests
 
 ```
+cd protocol && cargo test --features testkit
 cd server && cargo test
 cd cli && cargo test
 cd plugin && npm install && npm test
 ```
 
-- `server/`: unit tests for the database and the protocol vectors. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer.
+- `protocol/`: round trip of the frame vectors, index entry checks, and the `auth.json` signature vectors.
+
+- `server/`: unit tests for the database. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer.
 - `server/examples/mock_issuer.rs`: a mock OIDC issuer for the tests of all three parts. `cargo build --examples` builds it.
 - `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
 - `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
@@ -279,7 +282,7 @@ Regenerate the cross-implementation vectors:
 ```
 cd plugin && node scripts/gen-model-vectors.mjs
 cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test vectors write_rust
-cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
+cd protocol && OBSYNC_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
 ```
 
 The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsync-server` is missing. Set `OBSYNC_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsync` is missing. Set `OBSYNC_CLI_BIN` to use another binary.

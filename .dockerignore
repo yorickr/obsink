@@ -1,6 +1,7 @@
 .git
 plugin
-protocol
+protocol/target
+protocol/vectors
 server/target
 docs
 cli/target
