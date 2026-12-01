@@ -1,48 +1,49 @@
+use crate::auth::{authed, parse_pubkey};
 use crate::proto::is_hex;
-use crate::{now, sha256_hex, AppState};
+use crate::{AppState, now, sha256_hex};
+use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use rand::random;
 use serde::Deserialize;
-use serde_json::{json, Value};
-use std::sync::atomic::Ordering;
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 type S = State<Arc<AppState>>;
-
-pub fn authed(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    state.db.device_by_token(&sha256_hex(token.as_bytes())).ok_or(StatusCode::UNAUTHORIZED)
-}
 
 #[derive(Deserialize)]
 pub struct PairReq {
     code: String,
     name: String,
+    pubkey: String,
 }
 
 pub async fn pair(State(state): S, Json(req): Json<PairReq>) -> Response {
+    if !state.auth.device_key {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if parse_pubkey(&req.pubkey).is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     if state.pair_fails.load(Ordering::Relaxed) >= 10 {
         state.db.clear_pairings();
         state.pair_fails.store(0, Ordering::Relaxed);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let code = req.code.trim().to_uppercase();
-    if !state.db.consume_pairing(&sha256_hex(code.as_bytes()), now()) {
+    if !state
+        .db
+        .consume_pairing(&sha256_hex(code.as_bytes()), now())
+    {
         state.pair_fails.fetch_add(1, Ordering::Relaxed);
         return StatusCode::FORBIDDEN.into_response();
     }
     let id = hex::encode(random::<[u8; 8]>());
-    let token = hex::encode(random::<[u8; 32]>());
-    state.db.add_device(&id, &req.name, &sha256_hex(token.as_bytes()), now());
-    Json(json!({"device_id": id, "token": token})).into_response()
+    state.db.add_device(&id, &req.name, &req.pubkey, now());
+    Json(json!({"device_id": id})).into_response()
 }
 
 pub async fn vault_get(State(state): S, headers: HeaderMap) -> Response {
@@ -57,7 +58,8 @@ pub async fn vault_get(State(state): S, headers: HeaderMap) -> Response {
             "key_check": v.key_check,
         }))
         .into_response(),
-        None => Json(json!({"initialized": false, "salt": null, "kdf": null, "key_check": null})).into_response(),
+        None => Json(json!({"initialized": false, "salt": null, "kdf": null, "key_check": null}))
+            .into_response(),
     }
 }
 
@@ -68,11 +70,19 @@ pub struct VaultReq {
     key_check: String,
 }
 
-pub async fn vault_put(State(state): S, headers: HeaderMap, Json(req): Json<VaultReq>) -> StatusCode {
+pub async fn vault_put(
+    State(state): S,
+    headers: HeaderMap,
+    Json(req): Json<VaultReq>,
+) -> StatusCode {
     if let Err(c) = authed(&state, &headers) {
         return c;
     }
-    let v = crate::db::Vault { salt: req.salt, kdf: req.kdf.to_string(), key_check: req.key_check };
+    let v = crate::db::Vault {
+        salt: req.salt,
+        kdf: req.kdf.to_string(),
+        key_check: req.key_check,
+    };
     if state.db.vault_init(&v) {
         StatusCode::NO_CONTENT
     } else {
@@ -98,17 +108,26 @@ fn blob_path(state: &AppState, hash: &str) -> Option<std::path::PathBuf> {
     is_hex(hash, 64).then(|| state.cfg.data.join("blobs").join(hash))
 }
 
-pub async fn blob_put(State(state): S, headers: HeaderMap, Path(hash): Path<String>, body: Bytes) -> StatusCode {
+pub async fn blob_put(
+    State(state): S,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+    body: Bytes,
+) -> StatusCode {
     if let Err(c) = authed(&state, &headers) {
         return c;
     }
-    let Some(path) = blob_path(&state, &hash) else { return StatusCode::BAD_REQUEST };
+    let Some(path) = blob_path(&state, &hash) else {
+        return StatusCode::BAD_REQUEST;
+    };
     if sha256_hex(&body) != hash {
         return StatusCode::BAD_REQUEST;
     }
     if !path.exists() {
         let tmp = path.with_extension(format!("tmp{}", hex::encode(random::<[u8; 4]>())));
-        if tokio::fs::write(&tmp, &body).await.is_err() || tokio::fs::rename(&tmp, &path).await.is_err() {
+        if tokio::fs::write(&tmp, &body).await.is_err()
+            || tokio::fs::rename(&tmp, &path).await.is_err()
+        {
             let _ = tokio::fs::remove_file(&tmp).await;
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
@@ -121,14 +140,20 @@ pub async fn blob_get(State(state): S, headers: HeaderMap, Path(hash): Path<Stri
     if let Err(c) = authed(&state, &headers) {
         return c.into_response();
     }
-    let Some(path) = blob_path(&state, &hash) else { return StatusCode::BAD_REQUEST.into_response() };
+    let Some(path) = blob_path(&state, &hash) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     match tokio::fs::File::open(&path).await {
         Ok(f) => Body::from_stream(tokio_util::io::ReaderStream::new(f)).into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-pub async fn blob_head(State(state): S, headers: HeaderMap, Path(hash): Path<String>) -> StatusCode {
+pub async fn blob_head(
+    State(state): S,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+) -> StatusCode {
     if let Err(c) = authed(&state, &headers) {
         return c;
     }

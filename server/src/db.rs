@@ -1,5 +1,5 @@
 use crate::proto::{Entry, VersionInfo};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
@@ -24,7 +24,7 @@ pub struct PullResult {
 }
 
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL, pubkey TEXT, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pairing(code_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS vault(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS docseq(doc_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
@@ -50,50 +50,120 @@ impl Db {
 
     pub fn create_pairing(&self, code_hash: &str, expires: i64) {
         self.c()
-            .execute("INSERT OR REPLACE INTO pairing VALUES(?,?)", params![code_hash, expires])
+            .execute(
+                "INSERT OR REPLACE INTO pairing VALUES(?,?)",
+                params![code_hash, expires],
+            )
             .unwrap();
     }
 
     pub fn consume_pairing(&self, code_hash: &str, now: i64) -> bool {
         let c = self.c();
-        c.execute("DELETE FROM pairing WHERE expires < ?", params![now]).unwrap();
-        c.execute("DELETE FROM pairing WHERE code_hash = ?", params![code_hash]).unwrap() == 1
+        c.execute("DELETE FROM pairing WHERE expires < ?", params![now])
+            .unwrap();
+        c.execute(
+            "DELETE FROM pairing WHERE code_hash = ?",
+            params![code_hash],
+        )
+        .unwrap()
+            == 1
     }
 
     pub fn clear_pairings(&self) {
         self.c().execute("DELETE FROM pairing", []).unwrap();
     }
 
-    pub fn add_device(&self, id: &str, name: &str, token_hash: &str, now: i64) {
+    pub fn add_device(&self, id: &str, name: &str, pubkey: &str, now: i64) {
         self.c()
-            .execute("INSERT INTO devices VALUES(?,?,?,?)", params![id, name, token_hash, now])
+            .execute(
+                "INSERT INTO devices VALUES(?,?,'device_key',?,?)",
+                params![id, name, pubkey, now],
+            )
             .unwrap();
     }
 
-    pub fn device_by_token(&self, token_hash: &str) -> Option<String> {
+    pub fn upsert_oidc_device(&self, id: &str, name: &str, now: i64) {
         self.c()
-            .query_row("SELECT id FROM devices WHERE token_hash = ?", params![token_hash], |r| r.get(0))
+            .execute(
+                "INSERT INTO devices VALUES(?,?,'oidc',NULL,?) ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+                params![id, name, now],
+            )
+            .unwrap();
+    }
+
+    pub fn device_pubkey(&self, id: &str) -> Option<String> {
+        self.c()
+            .query_row(
+                "SELECT pubkey FROM devices WHERE id = ?",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap()
+            .flatten()
+    }
+
+    pub fn device_exists(&self, id: &str) -> bool {
+        self.c()
+            .query_row(
+                "SELECT 1 FROM devices WHERE id = ?",
+                params![id],
+                |_| Ok(()),
+            )
+            .optional()
+            .unwrap()
+            .is_some()
+    }
+
+    /// Returns (id, name, created, method) for each device.
+    pub fn list_devices(&self) -> Vec<(String, String, i64, String)> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, name, created, method FROM devices ORDER BY created, id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    pub fn delete_device(&self, id: &str) -> bool {
+        self.c()
+            .execute("DELETE FROM devices WHERE id = ?", params![id])
+            .unwrap()
+            == 1
     }
 
     pub fn vault_get(&self) -> Option<Vault> {
         let c = self.c();
         let get = |k: &str| -> Option<String> {
-            c.query_row("SELECT v FROM vault WHERE k = ?", params![k], |r| r.get(0)).optional().unwrap()
+            c.query_row("SELECT v FROM vault WHERE k = ?", params![k], |r| r.get(0))
+                .optional()
+                .unwrap()
         };
-        Some(Vault { salt: get("salt")?, kdf: get("kdf")?, key_check: get("key_check")? })
+        Some(Vault {
+            salt: get("salt")?,
+            kdf: get("kdf")?,
+            key_check: get("key_check")?,
+        })
     }
 
     pub fn vault_init(&self, v: &Vault) -> bool {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
-        let exists: i64 = tx.query_row("SELECT COUNT(*) FROM vault", [], |r| r.get(0)).unwrap();
+        let exists: i64 = tx
+            .query_row("SELECT COUNT(*) FROM vault", [], |r| r.get(0))
+            .unwrap();
         if exists > 0 {
             return false;
         }
-        for (k, val) in [("salt", &v.salt), ("kdf", &v.kdf), ("key_check", &v.key_check)] {
-            tx.execute("INSERT INTO vault VALUES(?,?)", params![k, val]).unwrap();
+        for (k, val) in [
+            ("salt", &v.salt),
+            ("kdf", &v.kdf),
+            ("key_check", &v.key_check),
+        ] {
+            tx.execute("INSERT INTO vault VALUES(?,?)", params![k, val])
+                .unwrap();
         }
         tx.commit().unwrap();
         true
@@ -103,13 +173,25 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
         let seq: i64 = tx
-            .query_row("SELECT seq FROM docseq WHERE doc_id = ?", params![doc], |r| r.get::<_, i64>(0))
+            .query_row(
+                "SELECT seq FROM docseq WHERE doc_id = ?",
+                params![doc],
+                |r| r.get::<_, i64>(0),
+            )
             .optional()
             .unwrap()
             .unwrap_or(0)
             + 1;
-        tx.execute("INSERT OR REPLACE INTO docseq VALUES(?,?)", params![doc, seq]).unwrap();
-        tx.execute("INSERT INTO updates VALUES(?,?,?,?)", params![doc, seq, data, now]).unwrap();
+        tx.execute(
+            "INSERT OR REPLACE INTO docseq VALUES(?,?)",
+            params![doc, seq],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO updates VALUES(?,?,?,?)",
+            params![doc, seq, data, now],
+        )
+        .unwrap();
         tx.commit().unwrap();
         seq
     }
@@ -118,7 +200,11 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
         let seq: i64 = tx
-            .query_row("SELECT seq FROM docseq WHERE doc_id = ?", params![doc], |r| r.get(0))
+            .query_row(
+                "SELECT seq FROM docseq WHERE doc_id = ?",
+                params![doc],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap()
             .unwrap_or(0);
@@ -141,14 +227,29 @@ impl Db {
             .map(|r| r.unwrap())
             .collect();
         drop(st);
-        PullResult { snapshot, updates, seq }
+        PullResult {
+            snapshot,
+            updates,
+            seq,
+        }
     }
 
-    pub fn put_snapshot(&self, doc: &str, upto: i64, data: &[u8], now: i64, retention: i64) -> Result<(), &'static str> {
+    pub fn put_snapshot(
+        &self,
+        doc: &str,
+        upto: i64,
+        data: &[u8],
+        now: i64,
+        retention: i64,
+    ) -> Result<(), &'static str> {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
         let cur: i64 = tx
-            .query_row("SELECT seq FROM docseq WHERE doc_id = ?", params![doc], |r| r.get(0))
+            .query_row(
+                "SELECT seq FROM docseq WHERE doc_id = ?",
+                params![doc],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap()
             .unwrap_or(0);
@@ -156,13 +257,25 @@ impl Db {
             return Err("snapshot beyond log");
         }
         let latest: i64 = tx
-            .query_row("SELECT COALESCE(MAX(upto), 0) FROM snapshots WHERE doc_id = ?", params![doc], |r| r.get(0))
+            .query_row(
+                "SELECT COALESCE(MAX(upto), 0) FROM snapshots WHERE doc_id = ?",
+                params![doc],
+                |r| r.get(0),
+            )
             .unwrap();
         if upto <= latest {
             return Ok(());
         }
-        tx.execute("INSERT INTO snapshots VALUES(?,?,?,?)", params![doc, upto, data, now]).unwrap();
-        tx.execute("DELETE FROM updates WHERE doc_id = ? AND seq <= ?", params![doc, upto]).unwrap();
+        tx.execute(
+            "INSERT INTO snapshots VALUES(?,?,?,?)",
+            params![doc, upto, data, now],
+        )
+        .unwrap();
+        tx.execute(
+            "DELETE FROM updates WHERE doc_id = ? AND seq <= ?",
+            params![doc, upto],
+        )
+        .unwrap();
         tx.execute(
             "DELETE FROM snapshots WHERE doc_id = ?1 AND upto NOT IN (SELECT upto FROM snapshots WHERE doc_id = ?1 ORDER BY upto DESC LIMIT ?2)",
             params![doc, retention.max(1)],
@@ -175,36 +288,52 @@ impl Db {
     pub fn list_versions(&self, doc: &str) -> Vec<VersionInfo> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT upto, created, length(data) FROM snapshots WHERE doc_id = ? ORDER BY upto")
+            .prepare(
+                "SELECT upto, created, length(data) FROM snapshots WHERE doc_id = ? ORDER BY upto",
+            )
             .unwrap();
-        st.query_map(params![doc], |r| Ok(VersionInfo { upto: r.get(0)?, created: r.get(1)?, size: r.get(2)? }))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect()
+        st.query_map(params![doc], |r| {
+            Ok(VersionInfo {
+                upto: r.get(0)?,
+                created: r.get(1)?,
+                size: r.get(2)?,
+            })
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
     }
 
     pub fn get_snapshot(&self, doc: &str, upto: i64) -> Option<Vec<u8>> {
         self.c()
-            .query_row("SELECT data FROM snapshots WHERE doc_id = ? AND upto = ?", params![doc, upto], |r| r.get(0))
+            .query_row(
+                "SELECT data FROM snapshots WHERE doc_id = ? AND upto = ?",
+                params![doc, upto],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap()
     }
 
     pub fn index_rev(&self) -> i64 {
-        self.c().query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |r| r.get(0)).unwrap()
+        self.c()
+            .query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |r| r.get(0))
+            .unwrap()
     }
 
     pub fn index_put(&self, e: &Entry) -> Result<Entry, PutError> {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
         let existing: Option<String> = tx
-            .query_row("SELECT type FROM files WHERE file = ?", params![e.file], |r| r.get(0))
+            .query_row(
+                "SELECT type FROM files WHERE file = ?",
+                params![e.file],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap();
-        if let Some(t) = &existing {
-            if t != &e.kind {
-                return Err(PutError::Invalid("type is immutable"));
-            }
+        if existing.is_some_and(|t| t != e.kind) {
+            return Err(PutError::Invalid("type is immutable"));
         }
         if !e.deleted {
             let other: Option<String> = tx
@@ -219,7 +348,11 @@ impl Db {
                 return Err(PutError::Conflict(f));
             }
         }
-        let rev: i64 = tx.query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |r| r.get(0)).unwrap();
+        let rev: i64 = tx
+            .query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         tx.execute(
             "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
             params![e.file, e.kind, e.path_key, e.meta, e.blob, e.deleted as i64, rev],
@@ -252,14 +385,18 @@ impl Db {
             .map(|r| r.unwrap())
             .collect();
         let rev = entries.last().and_then(|e| e.rev).unwrap_or_else(|| {
-            c.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |r| r.get(0)).unwrap()
+            c.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |r| r.get(0))
+                .unwrap()
         });
         (rev, entries)
     }
 
     pub fn record_blob(&self, hash: &str, size: i64, now: i64) {
         self.c()
-            .execute("INSERT OR IGNORE INTO blobs VALUES(?,?,?,NULL)", params![hash, size, now])
+            .execute(
+                "INSERT OR IGNORE INTO blobs VALUES(?,?,?,NULL)",
+                params![hash, size, now],
+            )
             .unwrap();
     }
 
@@ -283,13 +420,21 @@ impl Db {
         for (hash, since) in all {
             if referenced.contains(&hash) {
                 if since.is_some() {
-                    c.execute("UPDATE blobs SET unref_since = NULL WHERE hash = ?", params![hash]).unwrap();
+                    c.execute(
+                        "UPDATE blobs SET unref_since = NULL WHERE hash = ?",
+                        params![hash],
+                    )
+                    .unwrap();
                 }
                 continue;
             }
             match since {
                 None => {
-                    c.execute("UPDATE blobs SET unref_since = ? WHERE hash = ?", params![now, hash]).unwrap();
+                    c.execute(
+                        "UPDATE blobs SET unref_since = ? WHERE hash = ?",
+                        params![now, hash],
+                    )
+                    .unwrap();
                     if retention_secs <= 0 {
                         dead.push(hash);
                     }
@@ -299,7 +444,8 @@ impl Db {
             }
         }
         for h in &dead {
-            c.execute("DELETE FROM blobs WHERE hash = ?", params![h]).unwrap();
+            c.execute("DELETE FROM blobs WHERE hash = ?", params![h])
+                .unwrap();
         }
         dead
     }
@@ -337,7 +483,10 @@ mod tests {
         d.put_snapshot("doc", 3, b"snap", 0, 20).unwrap();
         let p = d.pull("doc", 0);
         assert_eq!(p.snapshot.unwrap().0, 3);
-        assert_eq!(p.updates.iter().map(|u| u.0).collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(
+            p.updates.iter().map(|u| u.0).collect::<Vec<_>>(),
+            vec![4, 5]
+        );
         assert_eq!(d.push_update("doc", &[9], 0), 6);
         let p = d.pull("doc", 4);
         assert!(p.snapshot.is_none());
@@ -379,8 +528,18 @@ mod tests {
     #[test]
     fn index_revs_increase() {
         let d = db();
-        let a = d.index_put(&entry("a", "1", false)).ok().unwrap().rev.unwrap();
-        let b = d.index_put(&entry("b", "2", false)).ok().unwrap().rev.unwrap();
+        let a = d
+            .index_put(&entry("a", "1", false))
+            .ok()
+            .unwrap()
+            .rev
+            .unwrap();
+        let b = d
+            .index_put(&entry("b", "2", false))
+            .ok()
+            .unwrap()
+            .rev
+            .unwrap();
         assert!(b > a);
         let (rev, es) = d.index_since(a);
         assert_eq!(rev, b);
