@@ -51,7 +51,7 @@ pub struct EngineCfg {
     pub state_db: PathBuf,
     pub device_name: String,
     pub base_url: String,
-    pub token: String,
+    pub auth: Arc<crate::auth::Auth>,
     pub codec: Codec,
     pub once: bool,
     pub yes: bool,
@@ -314,7 +314,7 @@ impl Engine {
         let (stop_tx, stop_rx) = watch::channel(false);
         let conn_task = tokio::spawn(run_connection(
             self.cfg.base_url.clone(),
-            self.cfg.token.clone(),
+            self.cfg.auth.clone(),
             net_tx,
             stop_rx,
         ));
@@ -1770,7 +1770,7 @@ impl Engine {
             return;
         };
         let codec = self.cfg.codec.clone();
-        let api = crate::transport::Api::new(&self.cfg.base_url, Some(&self.cfg.token));
+        let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
         let tx = self.blob_tx.clone();
         let (slots, budget) = (self.blob_slots.clone(), self.blob_budget.clone());
         let file = id.to_string();
@@ -1941,7 +1941,7 @@ impl Engine {
         self.blob_inflight.insert(format!("down:{id}"));
         self.blob_inflight.insert(id.to_string());
         let codec = self.cfg.codec.clone();
-        let api = crate::transport::Api::new(&self.cfg.base_url, Some(&self.cfg.token));
+        let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
         let tx = self.blob_tx.clone();
         let (slots, budget) = (self.blob_slots.clone(), self.blob_budget.clone());
         let file = id.to_string();
@@ -2065,7 +2065,7 @@ impl Engine {
     }
 
     async fn remote_blob_plain_matches(&self, rec: &Rec, local_plain: &str) -> Option<bool> {
-        let api = crate::transport::Api::new(&self.cfg.base_url, Some(&self.cfg.token));
+        let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
         let blob = rec.blob.clone()?;
         let data = api
             .get_blob_budgeted(&blob, &self.blob_budget, BLOB_BUDGET_KB)

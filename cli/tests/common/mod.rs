@@ -23,6 +23,43 @@ pub fn server_bin() -> PathBuf {
     bin
 }
 
+pub struct Issuer {
+    child: Child,
+    pub url: String,
+}
+
+impl Drop for Issuer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts the mock OpenID Connect issuer from `server/examples/mock_issuer.rs`.
+pub fn issuer() -> Issuer {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../server");
+    let bin = dir.join("target/debug/examples/mock_issuer");
+    if !bin.exists() {
+        let st = Command::new("cargo")
+            .args(["build", "--example", "mock_issuer"])
+            .current_dir(&dir)
+            .status()
+            .expect("cargo build mock issuer");
+        assert!(st.success(), "mock issuer build failed");
+    }
+    let mut child = Command::new(bin).stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let url = lines
+        .next()
+        .unwrap()
+        .unwrap()
+        .strip_prefix("issuer ")
+        .unwrap()
+        .to_string();
+    std::mem::forget(lines);
+    Issuer { child, url }
+}
+
 pub struct Server {
     child: Option<Child>,
     pub port: u16,
