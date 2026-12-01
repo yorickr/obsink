@@ -24,7 +24,15 @@ obsync unlock
 obsync sync ./vault
 ```
 
-1. `pair` needs the pairing code from the server.
+Or, when the server uses OpenID Connect:
+
+```
+obsync login --server https://sync.example.com --name laptop
+obsync unlock
+obsync sync ./vault
+```
+
+1. `pair` needs the pairing code from the server. `login` needs an account at the server's identity provider (IdP).
 2. `unlock` asks for the passphrase. The first device sets it. Use the same passphrase on every device.
 3. `sync` runs in the foreground. Stop it with Ctrl+C. It flushes pending changes first.
 
@@ -34,14 +42,36 @@ Global option: `--config-dir <dir>`. The default is the OS config directory unde
 
 | Command | What it does |
 |---|---|
-| `obsync pair --server <url> --code <code> [--name <device name>]` | Calls `POST /pair`. Stores the server URL, device ID, and token. File mode is `0600`. |
+| `obsync pair --server <url> --code <code> [--name <device name>]` | Makes a P-256 device key and calls `POST /pair` with the public key. Stores the server URL and device ID in `pairing.json`, and the private key in the keyring. |
+| `obsync login --server <url> [--name <device name>]` | Reads `GET /auth/config` and logs in at the IdP. Stores the IdP settings in `pairing.json`, and the refresh token in the keyring. |
 | `obsync unlock [--passphrase-stdin]` | Calls `GET /vault`. On a new vault it asks twice for a passphrase, makes a salt and a key check, and calls `PUT /vault`. On an existing vault it derives the key and checks it. A wrong passphrase stores nothing. |
 | `obsync sync <folder> [--once] [--yes] [--allow-mass-delete] [--parallel N]` | Syncs the folder. `--once` catches up in both directions and exits when idle. |
-| `obsync status [folder]` | Prints server, device, folder, connection state, last sync time, file count, and pending operations. It reads the local state database. |
+| `obsync status [folder]` | Prints server, device, login method, folder, connection state, last sync time, file count, and pending operations. It reads the local state database. |
 | `obsync history <path>` | Lists the saved versions of a file with time and size. |
 | `obsync restore <path> [--version <upto>]` | Applies an earlier version as new edits. The default is the newest version. Other devices get it as a normal change. |
 
 `history` and `restore` take the path of a file inside a synced folder.
+
+### Sessions
+
+`unlock`, `sync`, `history` and `restore` log in to the server and get a session. The session lasts one hour by default. About 60 s before it ends, `sync` logs in again and sends the new session on the open WebSocket. The connection stays open.
+
+- Device key: the CLI signs a one-time nonce from the server.
+- OIDC: the CLI trades the refresh token at the IdP for an access token, and sends it to the server. A rotated refresh token replaces the stored one.
+- If the server or the IdP refuses the login, the CLI stops with exit code 2. Run `obsync pair` or `obsync login` again.
+
+### `obsync login` and the IdP
+
+- If the IdP discovery document has `device_authorization_endpoint`, the CLI uses the device grant (RFC 8628). It prints a URL and a code. Open the URL on any device and enter the code. The CLI polls until you approve.
+- Else it uses the authorization code flow with PKCE and a loopback redirect `http://127.0.0.1:<random port>/callback`. It prints the URL and tries to open a browser.
+
+IdP client settings:
+
+- A public client (no secret) with the client ID that the server sets in `OBSYNC_OIDC_CLIENT_ID`.
+- The device authorization grant, or the redirect URI `http://127.0.0.1/callback` with any port.
+- Refresh tokens. The default scopes are `openid offline_access`.
+- JWT access tokens with the server's audience. See the server settings in `../README.md`.
+- Your `sub` must be in the server's `OBSYNC_OIDC_ALLOWED_SUBS`.
 
 The passphrase comes from a terminal prompt without echo. With `--passphrase-stdin` or the environment variable `OBSYNC_PASSPHRASE` there is no prompt. This works for scripts and services.
 
@@ -51,13 +81,13 @@ The passphrase comes from a terminal prompt without echo. With `--passphrase-std
 |---|---|
 | 0 | ok |
 | 1 | general error, or a safety guard stopped the sync |
-| 2 | not paired or not unlocked |
+| 2 | not paired, not unlocked, or the login was refused |
 | 3 | wrong passphrase |
 | 4 | server unreachable in `--once` mode |
 
 ### Logs
 
-Logs go to stderr. The default level is `info`. Set `RUST_LOG`, for example `RUST_LOG=obsync=debug`. The CLI never logs keys, passphrases, tokens, or file content. File paths appear only at `debug`.
+Logs go to stderr. The default level is `info`. Set `RUST_LOG`, for example `RUST_LOG=obsync=debug`. The CLI never logs keys, passphrases, sessions, tokens, or file content. File paths appear only at `debug`.
 
 ## Safety rules
 
@@ -96,9 +126,11 @@ One difference from the plugin: the plugin rewrites the whole YAML block when on
 
 | Path | Content |
 |---|---|
-| `<config>/pairing.json` | server URL, device ID, device name, token. Mode `0600` |
-| OS keyring | the master key |
+| `<config>/pairing.json` | server URL, device ID, device name, login method, IdP settings. Mode `0600` |
+| OS keyring | the master key, and the device key or the refresh token |
 | `<config>/master.key` | the master key, only when no keyring exists. Mode `0600`. The CLI prints one warning |
+| `<config>/device.key` | the device private key (`pair`), only when no keyring exists. Mode `0600` |
+| `<config>/refresh.token` | the IdP refresh token (`login`), only when no keyring exists. Mode `0600` |
 | `<config>/state/<id>/state.db` | SQLite state for one folder (WAL mode) |
 | `<config>/state/<id>/lock` | lock file |
 | `<config>/state/<id>/folder.txt` | the absolute folder path of this profile |
@@ -111,7 +143,7 @@ Set `OBSYNC_NO_KEYRING=1` to skip the OS keyring.
 
 ## Headless setup
 
-A server has no keyring. The CLI then keeps the key in `master.key` with mode `0600`.
+A server has no keyring. The CLI then keeps the keys in files with mode `0600`.
 
 ```
 obsync --config-dir /var/lib/obsync pair --server https://sync.example.com --code ABCDE-12345 --name nas
@@ -146,7 +178,7 @@ systemctl --user enable --now obsync.service
 journalctl --user -u obsync.service -f
 ```
 
-Run `obsync pair` and `obsync unlock` once before you start the unit. To run it without a login session: `loginctl enable-linger $USER`.
+Run `obsync pair` (or `obsync login`) and `obsync unlock` once before you start the unit. To run it without a login session: `loginctl enable-linger $USER`.
 
 ### Docker
 

@@ -87,7 +87,17 @@ Does not protect against:
 - A stolen unlocked device. The master key is in the device's local storage.
 - A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
 - A lost passphrase. There is no recovery.
-- A device token that leaks. Pairing codes last 15 minutes, work once, and the server clears all codes after 10 wrong tries.
+- A stolen device key or refresh token. Revoke the device (`obsync-server devices revoke <id>`), or remove the user at the IdP or from `OBSYNC_OIDC_ALLOWED_SUBS`.
+- A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.
+
+Login:
+
+- There is no long-lived token. A device logs in and gets a session. A session lasts `OBSYNC_SESSION_TTL_SECS` (default 1 hour). The server keeps sessions in memory only.
+- Device key: each device makes its own P-256 key. The plugin key is a non-extractable WebCrypto key in IndexedDB. The CLI key is in the OS keyring, or in a `0600` file. The device signs a one-time server nonce to log in. The server stores only the public key.
+- OIDC: the device logs in at your identity provider. The server accepts the IdP's JWT access token with the configured issuer, audience and `sub` allowlist. The device keeps only the refresh token.
+- The server database holds no secret that can log in: no token, no session, no private key.
+- Pairing codes last 15 minutes, work once, and the server clears all codes after 10 wrong tries.
+- A revoked device loses its sessions at its next request. An OIDC user removed at the IdP or from the allowlist loses access at the next session login, so within the session lifetime.
 
 Crypto:
 
@@ -105,6 +115,7 @@ Crypto:
    OBSYNC_DATA=./data OBSYNC_BIND=127.0.0.1:8787 ./target/release/obsync-server
    ```
    It prints a pairing code on start. For another code run `./target/release/obsync-server pairing-code`.
+   For OIDC login, set the `OBSYNC_OIDC_*` variables (see "Self-hosting").
    With Docker: `docker compose -f docker/compose.yaml up -d --build`, then `docker compose -f docker/compose.yaml logs obsync` for the code.
 2. Build and install the plugin:
    ```
@@ -117,7 +128,9 @@ Crypto:
 3. In Obsidian, enable "Live Vault Sync" in the community plugins list.
 4. In the plugin settings:
    - Enter the server URL, for example `http://127.0.0.1:8787` for a local server.
-   - Enter the pairing code and press "Pair this device".
+   - The settings tab reads the login methods from the server.
+   - Device key: enter the pairing code and press "Pair with code".
+   - OIDC: press "Log in with <IdP host>". Log in in the browser. The browser returns to Obsidian.
    - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
@@ -133,6 +146,8 @@ cargo build --release
 ./target/release/obsync unlock
 ./target/release/obsync sync ./vault
 ```
+
+With OIDC, use `obsync login --server <url>` in place of `obsync pair`.
 
 Use the same passphrase as on your other devices. Edit a note in Obsidian and the file changes on disk in about one second. Edit the file on disk and the note changes in Obsidian. See `cli/README.md` for all commands, the headless setup, and a systemd unit.
 
@@ -167,6 +182,36 @@ Settings, all environment variables:
 | `OBSYNC_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
 | `OBSYNC_MAX_BLOB_MB` | `256` | largest accepted blob |
 | `OBSYNC_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
+| `OBSYNC_SESSION_TTL_SECS` | `3600` | session lifetime |
+| `OBSYNC_AUTH_DEVICE_KEY` | `true` | `false` turns off pairing and device-key login |
+| `OBSYNC_OIDC_ISSUER` | none | IdP issuer URL. OIDC login is on when this is set |
+| `OBSYNC_OIDC_CLIENT_ID` | none | OAuth client ID of the plugin and the CLI. Needed for OIDC |
+| `OBSYNC_OIDC_AUDIENCE` | the client ID | `aud` value that access tokens must contain |
+| `OBSYNC_OIDC_SCOPES` | `openid offline_access` | scopes that clients ask for |
+| `OBSYNC_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
+
+The server refuses to start when OIDC is on and `OBSYNC_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
+
+### OIDC
+
+1. Make a public OAuth client at your IdP (no client secret). Allow:
+   - the authorization code flow with PKCE S256, with the redirect URI `obsidian://live-vault-sync/oauth` (plugin)
+   - the device authorization grant (CLI). If the IdP has no device grant, allow the loopback redirect `http://127.0.0.1/callback` with any port.
+   - refresh tokens (`offline_access`).
+2. The IdP must issue JWT access tokens, signed with `RS256`, `ES256` or `EdDSA`, with the configured audience in `aud`. The server does not accept opaque access tokens.
+3. Find the `sub` of each user and put it in `OBSYNC_OIDC_ALLOWED_SUBS`.
+4. Set `OBSYNC_OIDC_ISSUER` and `OBSYNC_OIDC_CLIENT_ID`. The server reads the IdP discovery document at start.
+
+### Devices
+
+```
+obsync-server devices list
+obsync-server devices revoke <id>
+```
+
+- `list` prints the ID, name, created time and login method of each device.
+- `revoke` deletes the device. Its sessions stop at the next request, also on an open WebSocket.
+- With Docker: `docker compose -f docker/compose.yaml exec obsync /obsync-server devices list`.
 
 Back up the whole `OBSYNC_DATA` folder.
 
@@ -180,10 +225,10 @@ Back up the whole `OBSYNC_DATA` folder.
    ```
 2. Copy `main.js` and `manifest.json` to `<vault>/.obsidian/plugins/live-vault-sync/`.
 3. Enable "Live Vault Sync" in Obsidian.
-4. In its settings: enter the server URL, enter the pairing code, press "Pair this device".
+4. In its settings: enter the server URL. Then pair with a code, or log in with the IdP.
 5. Enter the passphrase. The first device sets it. Use the same one on every other device.
 
-The status bar shows: connected, syncing, offline, or error.
+The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
 ## Limits
 
@@ -196,6 +241,19 @@ The status bar shows: connected, syncing, offline, or error.
 - The server can see how many devices exist and the type of each file (note, canvas, data, blob, config).
 - Version history has the granularity of snapshots, not single keystrokes.
 
+## Manual check of both login methods
+
+1. Start the server with device keys and OIDC on:
+   ```
+   OBSYNC_DATA=./data OBSYNC_OIDC_ISSUER=<issuer> OBSYNC_OIDC_CLIENT_ID=<client id> \
+   OBSYNC_OIDC_ALLOWED_SUBS=<your sub> ./target/release/obsync-server
+   ```
+2. Plugin device 1: enter the server URL, enter the pairing code, press "Pair with code", then unlock.
+3. Plugin device 2: enter the server URL, press "Log in with <IdP host>", log in in the browser, then unlock.
+4. CLI device: `obsync login --server <url>`, follow the printed steps, then `obsync unlock` and `obsync sync ./vault`.
+5. Run `obsync-server devices list`. It shows three devices: one `device_key`, two `oidc`.
+6. Edit a note on each device. The change shows on the two other devices.
+
 ## Tests
 
 ```
@@ -204,9 +262,11 @@ cd cli && cargo test
 cd plugin && npm install && npm test
 ```
 
-- `server/`: unit tests for the database and the protocol vectors. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts.
+- `server/`: unit tests for the database and the protocol vectors. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer.
+- `server/examples/mock_issuer.rs`: a mock OIDC issuer for the tests of all three parts. `cargo build --examples` builds it.
 - `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
 - `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
+- `plugin/test/auth.test.ts`: the `auth.json` signature vectors with WebCrypto.
 - `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
 - `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
 
@@ -219,6 +279,7 @@ Regenerate the cross-implementation vectors:
 ```
 cd plugin && node scripts/gen-model-vectors.mjs
 cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test vectors write_rust
+cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
 ```
 
 The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsync-server` is missing. Set `OBSYNC_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsync` is missing. Set `OBSYNC_CLI_BIN` to use another binary.
