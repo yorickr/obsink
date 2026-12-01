@@ -147,7 +147,8 @@ impl Server {
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(s: &Server, session: &str) -> Ws {
+/// Opens a WebSocket and sends the auth frame. Does not wait for the answer.
+async fn ws_auth(s: &Server, session: &str) -> Ws {
     let (mut ws, _) =
         tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", s.port, routes::WS))
             .await
@@ -157,6 +158,11 @@ async fn connect(s: &Server, session: &str) -> Ws {
     ))
     .await
     .unwrap();
+    ws
+}
+
+async fn connect(s: &Server, session: &str) -> Ws {
+    let mut ws = ws_auth(s, session).await;
     let m = recv(&mut ws).await;
     assert_eq!(m["t"], "ready");
     ws
@@ -458,16 +464,7 @@ async fn closed(ws: &mut Ws) -> bool {
 }
 
 async fn ws_auth_closes(s: &Server, session: &str) -> bool {
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", s.port, routes::WS))
-            .await
-            .unwrap();
-    ws.send(Message::text(
-        json!({"t": "auth", "session": session}).to_string(),
-    ))
-    .await
-    .unwrap();
-    closed(&mut ws).await
+    closed(&mut ws_auth(s, session).await).await
 }
 
 #[tokio::test]
