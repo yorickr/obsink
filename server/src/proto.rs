@@ -32,6 +32,7 @@ pub enum ClientMsg {
     IndexPull { after: i64 },
     IndexPut { id: String, entry: Entry },
     Awareness { data: String },
+    Ping,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -57,6 +58,7 @@ pub enum ServerMsg {
     IndexEntry { entry: Entry },
     Awareness { from: String, data: String },
     Error { id: String, message: String },
+    Pong,
 }
 
 pub fn is_hex(s: &str, len: usize) -> bool {
