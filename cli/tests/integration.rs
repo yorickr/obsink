@@ -47,6 +47,20 @@ fn two_clis_sync_every_file_type_both_ways() {
     wait_for("content on B", T, || {
         b.read("Notes/n.md").as_deref() == Some("---\ntitle: A\ntags:\n  - x\n---\nbody text\n")
             && b.read_bytes("img/p.png").as_deref() == Some(&png[..])
+            && json_eq(
+                &b.read("board.canvas").unwrap_or_default(),
+                &a.read("board.canvas").unwrap_or_default(),
+            )
+            && json_eq(
+                &b.read("data/d.json").unwrap_or_default(),
+                &a.read("data/d.json").unwrap_or_default(),
+            )
+            && b.read("data/c.yaml").as_deref() == Some("key: value\nlist:\n  - a\n  - b\n")
+            && b.read(".obsidian/snippets/x.css").as_deref() == Some("body { color: red; }\n")
+            && json_eq(
+                &b.read(".obsidian/app.json").unwrap_or_default(),
+                "{\"vimMode\":true}",
+            )
     });
     assert!(json_eq(
         &b.read("board.canvas").unwrap(),
