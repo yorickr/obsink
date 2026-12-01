@@ -1,0 +1,409 @@
+use crate::proto::{Entry, VersionInfo};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct Db(Mutex<Connection>);
+
+pub struct Vault {
+    pub salt: String,
+    pub kdf: String,
+    pub key_check: String,
+}
+
+pub enum PutError {
+    Conflict(String),
+    Invalid(&'static str),
+}
+
+pub struct PullResult {
+    pub snapshot: Option<(i64, Vec<u8>)>,
+    pub updates: Vec<(i64, Vec<u8>)>,
+    pub seq: i64,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pairing(code_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS vault(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS docseq(doc_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS updates(doc_id TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(doc_id, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS snapshots(doc_id TEXT NOT NULL, upto INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(doc_id, upto)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY, type TEXT NOT NULL, path_key TEXT NOT NULL, meta TEXT NOT NULL, blob TEXT, deleted INTEGER NOT NULL, rev INTEGER NOT NULL UNIQUE);
+CREATE UNIQUE INDEX IF NOT EXISTS files_live_path ON files(path_key) WHERE deleted = 0;
+CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created INTEGER NOT NULL, unref_since INTEGER);
+";
+
+impl Db {
+    pub fn open(path: &Path) -> rusqlite::Result<Db> {
+        let c = Connection::open(path)?;
+        c.pragma_update(None, "journal_mode", "WAL")?;
+        c.pragma_update(None, "synchronous", "NORMAL")?;
+        c.execute_batch(SCHEMA)?;
+        Ok(Db(Mutex::new(c)))
+    }
+
+    fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.0.lock().unwrap()
+    }
+
+    pub fn create_pairing(&self, code_hash: &str, expires: i64) {
+        self.c()
+            .execute("INSERT OR REPLACE INTO pairing VALUES(?,?)", params![code_hash, expires])
+            .unwrap();
+    }
+
+    pub fn consume_pairing(&self, code_hash: &str, now: i64) -> bool {
+        let c = self.c();
+        c.execute("DELETE FROM pairing WHERE expires < ?", params![now]).unwrap();
+        c.execute("DELETE FROM pairing WHERE code_hash = ?", params![code_hash]).unwrap() == 1
+    }
+
+    pub fn clear_pairings(&self) {
+        self.c().execute("DELETE FROM pairing", []).unwrap();
+    }
+
+    pub fn add_device(&self, id: &str, name: &str, token_hash: &str, now: i64) {
+        self.c()
+            .execute("INSERT INTO devices VALUES(?,?,?,?)", params![id, name, token_hash, now])
+            .unwrap();
+    }
+
+    pub fn device_by_token(&self, token_hash: &str) -> Option<String> {
+        self.c()
+            .query_row("SELECT id FROM devices WHERE token_hash = ?", params![token_hash], |r| r.get(0))
+            .optional()
+            .unwrap()
+    }
+
+    pub fn vault_get(&self) -> Option<Vault> {
+        let c = self.c();
+        let get = |k: &str| -> Option<String> {
+            c.query_row("SELECT v FROM vault WHERE k = ?", params![k], |r| r.get(0)).optional().unwrap()
+        };
+        Some(Vault { salt: get("salt")?, kdf: get("kdf")?, key_check: get("key_check")? })
+    }
+
+    pub fn vault_init(&self, v: &Vault) -> bool {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let exists: i64 = tx.query_row("SELECT COUNT(*) FROM vault", [], |r| r.get(0)).unwrap();
+        if exists > 0 {
+            return false;
+        }
+        for (k, val) in [("salt", &v.salt), ("kdf", &v.kdf), ("key_check", &v.key_check)] {
+            tx.execute("INSERT INTO vault VALUES(?,?)", params![k, val]).unwrap();
+        }
+        tx.commit().unwrap();
+        true
+    }
+
+    pub fn push_update(&self, doc: &str, data: &[u8], now: i64) -> i64 {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let seq: i64 = tx
+            .query_row("SELECT seq FROM docseq WHERE doc_id = ?", params![doc], |r| r.get::<_, i64>(0))
+            .optional()
+            .unwrap()
+            .unwrap_or(0)
+            + 1;
+        tx.execute("INSERT OR REPLACE INTO docseq VALUES(?,?)", params![doc, seq]).unwrap();
+        tx.execute("INSERT INTO updates VALUES(?,?,?,?)", params![doc, seq, data, now]).unwrap();
+        tx.commit().unwrap();
+        seq
+    }
+
+    pub fn pull(&self, doc: &str, after: i64) -> PullResult {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let seq: i64 = tx
+            .query_row("SELECT seq FROM docseq WHERE doc_id = ?", params![doc], |r| r.get(0))
+            .optional()
+            .unwrap()
+            .unwrap_or(0);
+        let snap: Option<(i64, Vec<u8>)> = tx
+            .query_row(
+                "SELECT upto, data FROM snapshots WHERE doc_id = ? ORDER BY upto DESC LIMIT 1",
+                params![doc],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap();
+        let snapshot = snap.filter(|(upto, _)| after < *upto);
+        let from = snapshot.as_ref().map(|s| s.0).unwrap_or(after).max(after);
+        let mut st = tx
+            .prepare("SELECT seq, data FROM updates WHERE doc_id = ? AND seq > ? ORDER BY seq")
+            .unwrap();
+        let updates = st
+            .query_map(params![doc, from], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        drop(st);
+        PullResult { snapshot, updates, seq }
+    }
+
+    pub fn put_snapshot(&self, doc: &str, upto: i64, data: &[u8], now: i64, retention: i64) -> Result<(), &'static str> {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let cur: i64 = tx
+            .query_row("SELECT seq FROM docseq WHERE doc_id = ?", params![doc], |r| r.get(0))
+            .optional()
+            .unwrap()
+            .unwrap_or(0);
+        if upto < 1 || upto > cur {
+            return Err("snapshot beyond log");
+        }
+        let latest: i64 = tx
+            .query_row("SELECT COALESCE(MAX(upto), 0) FROM snapshots WHERE doc_id = ?", params![doc], |r| r.get(0))
+            .unwrap();
+        if upto <= latest {
+            return Ok(());
+        }
+        tx.execute("INSERT INTO snapshots VALUES(?,?,?,?)", params![doc, upto, data, now]).unwrap();
+        tx.execute("DELETE FROM updates WHERE doc_id = ? AND seq <= ?", params![doc, upto]).unwrap();
+        tx.execute(
+            "DELETE FROM snapshots WHERE doc_id = ?1 AND upto NOT IN (SELECT upto FROM snapshots WHERE doc_id = ?1 ORDER BY upto DESC LIMIT ?2)",
+            params![doc, retention.max(1)],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        Ok(())
+    }
+
+    pub fn list_versions(&self, doc: &str) -> Vec<VersionInfo> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT upto, created, length(data) FROM snapshots WHERE doc_id = ? ORDER BY upto")
+            .unwrap();
+        st.query_map(params![doc], |r| Ok(VersionInfo { upto: r.get(0)?, created: r.get(1)?, size: r.get(2)? }))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    pub fn get_snapshot(&self, doc: &str, upto: i64) -> Option<Vec<u8>> {
+        self.c()
+            .query_row("SELECT data FROM snapshots WHERE doc_id = ? AND upto = ?", params![doc, upto], |r| r.get(0))
+            .optional()
+            .unwrap()
+    }
+
+    pub fn index_rev(&self) -> i64 {
+        self.c().query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |r| r.get(0)).unwrap()
+    }
+
+    pub fn index_put(&self, e: &Entry) -> Result<Entry, PutError> {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let existing: Option<String> = tx
+            .query_row("SELECT type FROM files WHERE file = ?", params![e.file], |r| r.get(0))
+            .optional()
+            .unwrap();
+        if let Some(t) = &existing {
+            if t != &e.kind {
+                return Err(PutError::Invalid("type is immutable"));
+            }
+        }
+        if !e.deleted {
+            let other: Option<String> = tx
+                .query_row(
+                    "SELECT file FROM files WHERE path_key = ? AND deleted = 0 AND file != ?",
+                    params![e.path_key, e.file],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            if let Some(f) = other {
+                return Err(PutError::Conflict(f));
+            }
+        }
+        let rev: i64 = tx.query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |r| r.get(0)).unwrap();
+        tx.execute(
+            "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
+            params![e.file, e.kind, e.path_key, e.meta, e.blob, e.deleted as i64, rev],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let mut out = e.clone();
+        out.rev = Some(rev);
+        Ok(out)
+    }
+
+    pub fn index_since(&self, after: i64) -> (i64, Vec<Entry>) {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT file, type, path_key, meta, blob, deleted, rev FROM files WHERE rev > ? ORDER BY rev")
+            .unwrap();
+        let entries: Vec<Entry> = st
+            .query_map(params![after], |r| {
+                Ok(Entry {
+                    file: r.get(0)?,
+                    kind: r.get(1)?,
+                    path_key: r.get(2)?,
+                    meta: r.get(3)?,
+                    blob: r.get(4)?,
+                    deleted: r.get::<_, i64>(5)? != 0,
+                    rev: Some(r.get(6)?),
+                })
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let rev = entries.last().and_then(|e| e.rev).unwrap_or_else(|| {
+            c.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |r| r.get(0)).unwrap()
+        });
+        (rev, entries)
+    }
+
+    pub fn record_blob(&self, hash: &str, size: i64, now: i64) {
+        self.c()
+            .execute("INSERT OR IGNORE INTO blobs VALUES(?,?,?,NULL)", params![hash, size, now])
+            .unwrap();
+    }
+
+    pub fn gc_blobs(&self, now: i64, retention_secs: i64) -> Vec<String> {
+        let c = self.c();
+        let referenced: HashSet<String> = c
+            .prepare("SELECT blob FROM files WHERE deleted = 0 AND blob IS NOT NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let all: Vec<(String, Option<i64>)> = c
+            .prepare("SELECT hash, unref_since FROM blobs")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let mut dead = Vec::new();
+        for (hash, since) in all {
+            if referenced.contains(&hash) {
+                if since.is_some() {
+                    c.execute("UPDATE blobs SET unref_since = NULL WHERE hash = ?", params![hash]).unwrap();
+                }
+                continue;
+            }
+            match since {
+                None => {
+                    c.execute("UPDATE blobs SET unref_since = ? WHERE hash = ?", params![now, hash]).unwrap();
+                    if retention_secs <= 0 {
+                        dead.push(hash);
+                    }
+                }
+                Some(s) if now - s >= retention_secs => dead.push(hash),
+                _ => {}
+            }
+        }
+        for h in &dead {
+            c.execute("DELETE FROM blobs WHERE hash = ?", params![h]).unwrap();
+        }
+        dead
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Db {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let d = Db::open(f.path()).unwrap();
+        std::mem::forget(f);
+        d
+    }
+
+    fn entry(file: &str, key: &str, deleted: bool) -> Entry {
+        Entry {
+            file: file.repeat(32),
+            kind: "note".into(),
+            path_key: key.repeat(64),
+            meta: "AA==".into(),
+            blob: None,
+            deleted,
+            rev: None,
+        }
+    }
+
+    #[test]
+    fn seq_survives_compaction() {
+        let d = db();
+        for i in 0..5u8 {
+            assert_eq!(d.push_update("doc", &[i], 0), i as i64 + 1);
+        }
+        d.put_snapshot("doc", 3, b"snap", 0, 20).unwrap();
+        let p = d.pull("doc", 0);
+        assert_eq!(p.snapshot.unwrap().0, 3);
+        assert_eq!(p.updates.iter().map(|u| u.0).collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(d.push_update("doc", &[9], 0), 6);
+        let p = d.pull("doc", 4);
+        assert!(p.snapshot.is_none());
+        assert_eq!(p.updates.len(), 2);
+    }
+
+    #[test]
+    fn snapshot_must_not_pass_log() {
+        let d = db();
+        d.push_update("doc", b"x", 0);
+        assert!(d.put_snapshot("doc", 2, b"s", 0, 20).is_err());
+    }
+
+    #[test]
+    fn snapshot_retention() {
+        let d = db();
+        for i in 0..6u8 {
+            d.push_update("doc", &[i], 0);
+            d.put_snapshot("doc", i as i64 + 1, &[i], 0, 3).unwrap();
+        }
+        let v: Vec<i64> = d.list_versions("doc").iter().map(|v| v.upto).collect();
+        assert_eq!(v, vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn path_conflict_and_rename() {
+        let d = db();
+        d.index_put(&entry("a", "1", false)).ok().unwrap();
+        match d.index_put(&entry("b", "1", false)) {
+            Err(PutError::Conflict(f)) => assert_eq!(f, "a".repeat(32)),
+            _ => panic!("expected conflict"),
+        }
+        d.index_put(&entry("a", "2", false)).ok().unwrap();
+        d.index_put(&entry("b", "1", false)).ok().unwrap();
+        d.index_put(&entry("b", "1", true)).ok().unwrap();
+        d.index_put(&entry("c", "1", false)).ok().unwrap();
+    }
+
+    #[test]
+    fn index_revs_increase() {
+        let d = db();
+        let a = d.index_put(&entry("a", "1", false)).ok().unwrap().rev.unwrap();
+        let b = d.index_put(&entry("b", "2", false)).ok().unwrap().rev.unwrap();
+        assert!(b > a);
+        let (rev, es) = d.index_since(a);
+        assert_eq!(rev, b);
+        assert_eq!(es.len(), 1);
+    }
+
+    #[test]
+    fn gc_respects_retention_and_references() {
+        let d = db();
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        d.record_blob(&h1, 1, 0);
+        d.record_blob(&h2, 1, 0);
+        let mut e = entry("a", "1", false);
+        e.kind = "blob".into();
+        e.blob = Some(h1.clone());
+        d.index_put(&e).ok().unwrap();
+        assert!(d.gc_blobs(100, 50).is_empty());
+        assert!(d.gc_blobs(120, 50).is_empty());
+        assert_eq!(d.gc_blobs(200, 50), vec![h2.clone()]);
+        e.deleted = true;
+        d.index_put(&e).ok().unwrap();
+        assert!(d.gc_blobs(300, 50).is_empty());
+        assert_eq!(d.gc_blobs(400, 50), vec![h1]);
+    }
+}
