@@ -34,3 +34,8 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 - The server keeps the newest 20 snapshots per doc (`OBSINK_SNAPSHOT_RETENTION`).
 - A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
+
+## CLI mass-delete guard
+
+- A batch of remote deletes or local deletes stops when it is more than 5 files and more than 25% of all known live files. The 25% rule is for small vaults, where a batch can be under the 20-file limit and still delete a large part of the vault. The floor of 5 stops one delete in a tiny vault from counting as a mass delete.
+- When the guard fires, interactive mode asks "Continue?". Otherwise the CLI exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
