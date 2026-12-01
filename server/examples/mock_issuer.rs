@@ -8,7 +8,9 @@ use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use p256::ecdsa::SigningKey;
+use obsync_protocol::auth::{discovery_url, new_signing_key};
+use obsync_protocol::stdout::ISSUER;
+use obsync_protocol::time::now_secs;
 use p256::pkcs8::EncodePrivateKey;
 use rand::random;
 use serde::Deserialize;
@@ -39,23 +41,12 @@ struct St {
 
 type S = State<Arc<St>>;
 
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
-
 fn rand_id() -> String {
     hex::encode(random::<[u8; 16]>())
 }
 
 fn make_key(kid: &'static str) -> Key {
-    let sk = loop {
-        if let Ok(k) = SigningKey::from_slice(&random::<[u8; 32]>()) {
-            break k;
-        }
-    };
+    let sk = new_signing_key();
     let point = sk.verifying_key().to_sec1_bytes();
     let der = p256::SecretKey::from(sk.as_nonzero_scalar())
         .to_pkcs8_der()
@@ -90,9 +81,9 @@ fn mint(st: &St, m: Mint) -> String {
         "iss": m.iss.unwrap_or_else(|| st.issuer.clone()),
         "sub": m.sub.unwrap_or_else(|| st.sub.clone()),
         "aud": m.aud.unwrap_or_else(|| st.aud.clone()),
-        "iat": now(),
-        "nbf": now() + m.nbf.unwrap_or(0),
-        "exp": now() + m.exp.unwrap_or(300),
+        "iat": now_secs(),
+        "nbf": now_secs() + m.nbf.unwrap_or(0),
+        "exp": now_secs() + m.exp.unwrap_or(300),
     });
     let kid = m.kid.unwrap_or_else(|| "k1".into());
     let key = if kid == "k2" {
@@ -243,7 +234,7 @@ async fn main() {
         refresh: Mutex::default(),
     });
     let app = Router::new()
-        .route("/.well-known/openid-configuration", get(discovery))
+        .route(&discovery_url(""), get(discovery))
         .route("/jwks", get(jwks))
         .route("/authorize", get(authorize))
         .route("/device", post(device))
@@ -267,7 +258,7 @@ async fn main() {
             post(|State(st): S, Json(m): Json<Mint>| async move { mint(&st, m) }),
         )
         .with_state(st);
-    println!("issuer {issuer}");
+    println!("{ISSUER}{issuer}");
     std::io::stdout().flush().unwrap();
     axum::serve(listener, app).await.unwrap();
 }

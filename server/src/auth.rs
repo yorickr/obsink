@@ -8,11 +8,17 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use obsync_protocol::auth::{discovery_url, parse_pubkey, signed_message};
+use obsync_protocol::http::{
+    AuthConfig, ChallengeReq, ChallengeResp, LoginReq, LoginResp, OidcInfo,
+};
+use obsync_protocol::ids::is_hex;
+use obsync_protocol::time::now_secs;
+use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier;
-use p256::ecdsa::{Signature, VerifyingKey};
 use rand::random;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -53,24 +59,6 @@ pub struct Auth {
     challenges: Mutex<HashMap<String, (String, Instant)>>,
 }
 
-/// The bytes a device signs: "obsync-auth-v1" || 0x00 || device_id || 0x00 || nonce.
-pub fn signed_message(device_id: &str, nonce: &[u8]) -> Vec<u8> {
-    let mut m = b"obsync-auth-v1\0".to_vec();
-    m.extend_from_slice(device_id.as_bytes());
-    m.push(0);
-    m.extend_from_slice(nonce);
-    m
-}
-
-/// Accepts only an uncompressed SEC1 P-256 point.
-pub fn parse_pubkey(b64: &str) -> Option<VerifyingKey> {
-    let raw = B64.decode(b64).ok()?;
-    if raw.len() != 65 || raw[0] != 4 {
-        return None;
-    }
-    VerifyingKey::from_sec1_bytes(&raw).ok()
-}
-
 fn env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -100,10 +88,7 @@ impl Oidc {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| e.to_string())?;
-        let url = format!(
-            "{}/.well-known/openid-configuration",
-            cfg.issuer.trim_end_matches('/')
-        );
+        let url = discovery_url(&cfg.issuer);
         let doc = get_json(&http, &url).await?;
         let jwks_uri = doc["jwks_uri"]
             .as_str()
@@ -227,7 +212,7 @@ impl Auth {
 
     fn issue(&self, device: String, method: &'static str) -> (String, i64) {
         let token = hex::encode(random::<[u8; 32]>());
-        let expires = crate::now() + self.ttl.as_secs() as i64;
+        let expires = now_secs() + self.ttl.as_secs() as i64;
         let now = Instant::now();
         let mut m = self.sessions.lock().unwrap();
         m.retain(|_, s| s.deadline > now);
@@ -306,46 +291,31 @@ pub fn authed(state: &AppState, headers: &HeaderMap) -> Result<Session, StatusCo
 
 type S = State<Arc<AppState>>;
 
-pub async fn config(State(state): S) -> Json<Value> {
+pub async fn config(State(state): S) -> Json<AuthConfig> {
     let a = &state.auth;
     let mut methods = vec![];
     if a.device_key {
-        methods.push("device_key");
+        methods.push("device_key".to_string());
     }
     if a.oidc.is_some() {
-        methods.push("oidc");
+        methods.push("oidc".to_string());
     }
-    let oidc = a.oidc.as_ref().map(
-        |o| json!({"issuer": o.cfg.issuer, "client_id": o.cfg.client_id, "scopes": o.cfg.scopes}),
-    );
-    Json(json!({"methods": methods, "oidc": oidc}))
-}
-
-#[derive(Deserialize)]
-pub struct ChallengeReq {
-    device_id: String,
+    let oidc = a.oidc.as_ref().map(|o| OidcInfo {
+        client_id: o.cfg.client_id.clone(),
+        issuer: o.cfg.issuer.clone(),
+        scopes: o.cfg.scopes.clone(),
+    });
+    Json(AuthConfig { methods, oidc })
 }
 
 pub async fn challenge(State(state): S, Json(req): Json<ChallengeReq>) -> Response {
     if !state.auth.device_key {
         return StatusCode::NOT_FOUND.into_response();
     }
-    Json(json!({"nonce": state.auth.new_challenge(req.device_id)})).into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "method", rename_all = "snake_case")]
-pub enum LoginReq {
-    DeviceKey {
-        device_id: String,
-        nonce: String,
-        sig: String,
-    },
-    Oidc {
-        access_token: String,
-        device_id: String,
-        name: String,
-    },
+    Json(ChallengeResp {
+        nonce: state.auth.new_challenge(req.device_id),
+    })
+    .into_response()
 }
 
 pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
@@ -362,12 +332,9 @@ pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
             device_id,
             name,
         } => match &a.oidc {
-            Some(o)
-                if crate::proto::is_hex(&device_id, 32)
-                    && o.verify(&access_token).await.is_some() =>
-            {
+            Some(o) if is_hex(&device_id, 32) && o.verify(&access_token).await.is_some() => {
                 let id = format!("oidc:{device_id}");
-                state.db.upsert_oidc_device(&id, &name, crate::now());
+                state.db.upsert_oidc_device(&id, &name, now_secs());
                 Some((id, "oidc"))
             }
             _ => None,
@@ -376,7 +343,7 @@ pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
     match ok {
         Some((device, method)) => {
             let (session, expires) = a.issue(device, method);
-            Json(json!({"session": session, "expires": expires})).into_response()
+            Json(LoginResp { expires, session }).into_response()
         }
         None => StatusCode::UNAUTHORIZED.into_response(),
     }

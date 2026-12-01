@@ -1,4 +1,4 @@
-use crate::proto::{Entry, VersionInfo};
+use obsync_protocol::frames::{Entry, VersionInfo};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;

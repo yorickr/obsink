@@ -1,12 +1,14 @@
 use crate::db::PutError;
-use crate::proto::{ClientMsg, ServerMsg, is_hex, valid_entry};
-use crate::{AppState, Event, now};
+use crate::{AppState, Event};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
+use obsync_protocol::frames::{ClientMsg, ServerMsg};
+use obsync_protocol::ids::{FILE_ID_HEX, is_hex, valid_entry};
+use obsync_protocol::time::now_secs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -165,7 +167,7 @@ fn handle(
         ClientMsg::Auth { .. } | ClientMsg::Reauth { .. } => {}
         ClientMsg::Ping => send(tx, &ServerMsg::Pong),
         ClientMsg::Pull { doc, after } => {
-            if !is_hex(&doc, 32) {
+            if !is_hex(&doc, FILE_ID_HEX) {
                 return err(tx, "", "bad doc id");
             }
             let r = state.db.pull(&doc, after);
@@ -192,13 +194,13 @@ fn handle(
             send(tx, &ServerMsg::Synced { doc, seq: r.seq });
         }
         ClientMsg::Push { id, doc, data } => {
-            if !is_hex(&doc, 32) {
+            if !is_hex(&doc, FILE_ID_HEX) {
                 return err(tx, &id, "bad doc id");
             }
             let Some(bytes) = decode(tx, &id, &data) else {
                 return;
             };
-            let seq = state.db.push_update(&doc, &bytes, now());
+            let seq = state.db.push_update(&doc, &bytes, now_secs());
             let _ = state.tx.send(Arc::new(Event::Update {
                 origin: conn,
                 doc: doc.clone(),
@@ -221,16 +223,19 @@ fn handle(
             upto,
             data,
         } => {
-            if !is_hex(&doc, 32) {
+            if !is_hex(&doc, FILE_ID_HEX) {
                 return err(tx, &id, "bad doc id");
             }
             let Some(bytes) = decode(tx, &id, &data) else {
                 return;
             };
-            match state
-                .db
-                .put_snapshot(&doc, upto, &bytes, now(), state.cfg.snapshot_retention)
-            {
+            match state.db.put_snapshot(
+                &doc,
+                upto,
+                &bytes,
+                now_secs(),
+                state.cfg.snapshot_retention,
+            ) {
                 Ok(()) => send(
                     tx,
                     &ServerMsg::Ack {

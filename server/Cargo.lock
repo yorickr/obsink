@@ -1200,6 +1200,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsync-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "p256",
+ "rand 0.10.4",
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "obsync-server"
 version = "0.1.0"
 dependencies = [
@@ -1208,6 +1220,7 @@ dependencies = [
  "futures-util",
  "hex",
  "jsonwebtoken",
+ "obsync-protocol",
  "p256",
  "rand 0.10.4",
  "reqwest",
