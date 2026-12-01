@@ -6,6 +6,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost } from "./editor";
+import { classify } from "./classify";
 import { b64dec, b64enc, fromHex, toHex } from "./util";
 
 interface Settings {
@@ -216,9 +217,14 @@ export default class LiveVaultSync extends Plugin {
     this.setStatus("offline");
   }
 
-  /** Drops all local sync state but keeps the pairing and the passphrase. The next start uploads the whole vault again. */
-  async resetSyncState(): Promise<void> {
+  /** Drops all local sync state but keeps the pairing and the passphrase. The next start uploads the whole vault again.
+   *  With `pull`, synced files outside `.obsidian` go to the system trash first, so the next start downloads the server copy. */
+  async resetSyncState(pull = false): Promise<void> {
     await this.stopEngine();
+    if (pull) {
+      const opts = { syncPluginCode: this.settings.syncPluginCode, pinnedPlugins: parsePinned(this.settings.pinnedPlugins) };
+      for (const f of this.app.vault.getFiles()) if (classify(f.path, opts)) await this.app.vault.trash(f, true);
+    }
     const old = this.settings.vaultId;
     const oldKv = await this.keyStore();
     const key = await oldKv.get<CryptoKey>("auth:key");
@@ -499,6 +505,21 @@ class SyncSettingTab extends PluginSettingTab {
           try {
             await p.resetSyncState();
             new Notice("Sync state reset");
+          } catch (e) {
+            new Notice((e as Error).message);
+          }
+          this.display();
+        }),
+      );
+    new Setting(el)
+      .setName("Download vault from server")
+      .setDesc("Moves the synced files of this vault to the system trash, deletes the local sync state and downloads the whole vault from the server. Use this to start a new vault from the server. Keeps the pairing and the passphrase.")
+      .addButton((b) =>
+        b.setButtonText("Download vault").setWarning().onClick(async () => {
+          if (!confirm("Move the synced files of this vault to the system trash and download the whole vault from the server?")) return;
+          try {
+            await p.resetSyncState(true);
+            new Notice("Downloading vault from server");
           } catch (e) {
             new Notice((e as Error).message);
           }
