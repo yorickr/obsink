@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import * as Y from "yjs";
+import { SodiumCodec } from "../src/crypto";
 import {
   startServer,
   startIssuer,
@@ -15,6 +17,8 @@ import {
   idbBody,
   gatedHttp,
   countingSocket,
+  rawClient,
+  sql,
   FakeFS,
   type TestServer,
   type TestClient,
@@ -130,31 +134,41 @@ describe("long-offline device", () => {
 
   it("sends one message per update after a very old log without snapshot, and compacts later", async () => {
     const count = 2000;
-    const a = await makeClient(server, "A", master, { compactAfter: 1_000_000 });
+    const a = await makeClient(server, "A", master);
     clients.push(a);
     await waitFor(() => a.engine.connected, "A connected");
     a.fs.userWrite("log.md", "x");
     await waitFor(() => indexed(a, "log.md"), "indexed");
-    const id = fileId(a, "log.md");
-    const st = await (a.engine as any).load(id);
-    (a.engine as any).snapAt.set(id, Date.now());
-    const body = st.ydoc.getText("body");
-    for (let i = 0; i < count; i++) st.ydoc.transact(() => body.insert(body.length, "."), "local");
-    await waitFor(() => ((a.engine as any).cursors.get(id) ?? 0) >= count + 1, "all updates acked", 40000);
     await settle(300);
-    expect(await a.engine.listVersions("log.md")).toEqual([]);
+    const id = fileId(a, "log.md");
+    const state = Y.encodeStateAsUpdate((await (a.engine as any).load(id)).ydoc);
+    const auth = (a.engine as any).o.auth;
+    await a.stop();
+
+    const codec = await SodiumCodec.create(master);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state);
+    const updates: Uint8Array[] = [];
+    doc.on("update", (u: Uint8Array) => updates.push(u));
+    const body = doc.getText("body");
+    for (let i = 0; i < count; i++) body.insert(body.length, ".");
+    const raw = await rawClient(server, auth);
+    for (let i = 0; i < count; i += 100) await Promise.all(updates.slice(i, i + 100).map((u) => raw.push(id, codec.seal("update", id, u))));
+    raw.close();
+    expect(sql(server, `select seq from docseq where doc_id = '${id}'`)).toBe(String(count + 1));
+    expect(sql(server, "select count(*) from snapshots")).toBe("0");
 
     const frames = countingSocket();
     const b = await makeClient(server, "B", master, { WebSocketCtor: frames.Ctor });
     clients.push(b);
-    await waitFor(() => b.fs.text("log.md")?.length === count + 1, "B has the text", 40000);
+    await waitFor(() => b.fs.text("log.md")?.length === count + 1, "B has the text", 60000);
     expect(frames.received["update"]).toBeGreaterThanOrEqual(count + 1);
     expect(frames.received["snapshot"] ?? 0).toBe(0);
 
     const bb = await (b.engine as any).load(id);
     bb.ydoc.transact(() => bb.ydoc.getText("body").insert(0, "!"), "local");
     await waitFor(async () => (await b.engine.listVersions("log.md")).length === 1, "B compacted", 15000);
-  }, 90000);
+  }, 120000);
 
   it("starts compaction after 10 updates for a doc that never had a snapshot, not after 200", async () => {
     const a = await makeClient(server, "A", master);
