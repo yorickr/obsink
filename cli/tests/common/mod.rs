@@ -90,11 +90,21 @@ impl Server {
             data,
             bin,
         };
-        s.spawn(env);
-        s
+        // The free port can be taken before the server binds it. Then try another one.
+        for _ in 0..5 {
+            if s.try_spawn(env) {
+                return s;
+            }
+            s.port = free_port();
+        }
+        panic!("server did not start");
     }
 
     fn spawn(&mut self, env: &[(&str, &str)]) {
+        assert!(self.try_spawn(env), "server exited");
+    }
+
+    fn try_spawn(&mut self, env: &[(&str, &str)]) -> bool {
         let mut cmd = Command::new(&self.bin);
         cmd.env("OBSYNC_DATA", self.data.path())
             .env("OBSYNC_BIND", format!("127.0.0.1:{}", self.port))
@@ -105,14 +115,15 @@ impl Server {
         }
         let mut child = cmd.spawn().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        loop {
-            let l = lines.next().expect("server exited").unwrap();
+        while let Some(Ok(l)) = lines.next() {
             if l.starts_with("listening") {
-                break;
+                std::mem::forget(lines);
+                self.child = Some(child);
+                return true;
             }
         }
-        std::mem::forget(lines);
-        self.child = Some(child);
+        let _ = child.wait();
+        false
     }
 
     pub fn url(&self) -> String {
