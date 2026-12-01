@@ -1,0 +1,38 @@
+{
+  "passphrase": "correct horse battery staple",
+  "kdf": {
+    "opslimit": 2,
+    "memlimit": 8388608
+  },
+  "salt_hex": "0102030405060708090a0b0c0d0e0f10",
+  "master_key_hex": "3119dd22fca1a87543cd92aaef9554055663c9a17eb6f4cf328a7b4be67d0b30",
+  "content_key_hex": "3045284c8065af89d377780f117a4a8bdf9e1c9f00e36466f361ffd5ab087e53",
+  "path_key_key_hex": "ea2cd6506d20668a99a7bd481add3d8c039ff003cade6aa2be94276c0c0ed388",
+  "nonce_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7",
+  "seals": [
+    {
+      "kind": "update",
+      "id": "0123456789abcdef0123456789abcdef",
+      "plaintext_hex": "68656c6c6f20757064617465",
+      "envelope_hex": "01a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b77443a222e11cb2f7e930e02654d2be1096aa4e9b6f35496799bb4439"
+    },
+    {
+      "kind": "meta",
+      "id": "key_check",
+      "plaintext_hex": "6f6273696469616e2d73796e632d6b65792d636865636b",
+      "envelope_hex": "01a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b77344bd27ea55a6e9a022ed2d27cded746a36240941588e9551e16f077ca8d588c074f054af4f33"
+    }
+  ],
+  "path_keys": [
+    {
+      "path": "Notes/A.md",
+      "fold": "notes/a.md",
+      "key_hex": "02bd47a914a708c16ceb4d65d4249482a72f33e641fcdcbee1b63eb9ea0ec82d"
+    },
+    {
+      "path": "Café.md",
+      "fold": "café.md",
+      "key_hex": "00ec87a4ef1e99c782fcca6b695ec42d6e5eb8e7a3765a710e9b2abc14501913"
+    }
+  ]
+}

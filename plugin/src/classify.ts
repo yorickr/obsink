@@ -20,7 +20,7 @@ const PER_DEVICE = new Set([
   ".obsidian/cache",
 ]);
 
-const SUPPORTED: Set<FileType> = new Set<FileType>(["note"]);
+const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);
 
 export function enableTypes(...t: FileType[]): void {
   for (const x of t) SUPPORTED.add(x);
