@@ -1,0 +1,115 @@
+import { TFile, requestUrl, type App } from "obsidian";
+import type { VaultFS } from "./fs";
+import type { Http } from "./http";
+import { dirOf } from "./paths";
+
+export class ObsidianFS implements VaultFS {
+  constructor(private app: App) {}
+
+  private get vault() {
+    return this.app.vault;
+  }
+
+  private file(path: string): TFile | null {
+    const f = this.vault.getAbstractFileByPath(path);
+    return f instanceof TFile ? f : null;
+  }
+
+  private isDot(path: string): boolean {
+    return path.startsWith(".obsidian/");
+  }
+
+  async list(): Promise<string[]> {
+    const out = this.vault.getFiles().map((f) => f.path);
+    const walk = async (dir: string, depth: number) => {
+      let l;
+      try {
+        l = await this.vault.adapter.list(dir);
+      } catch {
+        return;
+      }
+      out.push(...l.files);
+      if (depth > 0) for (const d of l.folders) await walk(d, depth - 1);
+    };
+    await walk(".obsidian", 3);
+    return out;
+  }
+
+  async stat(path: string) {
+    const s = await this.vault.adapter.stat(path);
+    return s && s.type === "file" ? { mtime: s.mtime, size: s.size } : null;
+  }
+
+  async read(path: string): Promise<string> {
+    const f = this.file(path);
+    return f ? this.vault.read(f) : this.vault.adapter.read(path);
+  }
+
+  async readBinary(path: string): Promise<Uint8Array> {
+    const f = this.file(path);
+    return new Uint8Array(f ? await this.vault.readBinary(f) : await this.vault.adapter.readBinary(path));
+  }
+
+  private async ensureDir(path: string): Promise<void> {
+    const dir = dirOf(path);
+    if (!dir || (await this.vault.adapter.exists(dir))) return;
+    await this.ensureDir(dir);
+    if (this.isDot(path)) await this.vault.adapter.mkdir(dir);
+    else await this.vault.createFolder(dir).catch(() => {});
+  }
+
+  async write(path: string, content: string): Promise<void> {
+    if (this.isDot(path)) {
+      await this.ensureDir(path);
+      return this.vault.adapter.write(path, content);
+    }
+    const f = this.file(path);
+    if (f) {
+      await this.vault.process(f, () => content);
+      return;
+    }
+    await this.ensureDir(path);
+    await this.vault.create(path, content);
+  }
+
+  async writeBinary(path: string, data: Uint8Array): Promise<void> {
+    const buf = new Uint8Array(data).buffer as ArrayBuffer;
+    if (this.isDot(path)) {
+      await this.ensureDir(path);
+      return this.vault.adapter.writeBinary(path, buf);
+    }
+    const f = this.file(path);
+    if (f) return this.vault.modifyBinary(f, buf);
+    await this.ensureDir(path);
+    await this.vault.createBinary(path, buf);
+  }
+
+  async rename(from: string, to: string): Promise<void> {
+    await this.ensureDir(to);
+    const f = this.file(from);
+    if (f) return this.vault.rename(f, to);
+    return this.vault.adapter.rename(from, to);
+  }
+
+  async remove(path: string): Promise<void> {
+    const f = this.file(path);
+    if (f) return this.app.fileManager.trashFile(f);
+    return this.vault.adapter.remove(path);
+  }
+}
+
+export const obsidianHttp: Http = {
+  async request(method, url, opts) {
+    const body = opts?.body;
+    const r = await requestUrl({
+      url,
+      method,
+      headers: opts?.headers,
+      body: typeof body === "string" ? body : body ? (new Uint8Array(body).buffer as ArrayBuffer) : undefined,
+      contentType: typeof body === "string" ? "application/json" : body ? "application/octet-stream" : undefined,
+      throw: false,
+    });
+    const bytes = new Uint8Array(r.arrayBuffer);
+    return { status: r.status, bytes, json: () => JSON.parse(new TextDecoder().decode(bytes)) };
+  },
+};
