@@ -216,6 +216,26 @@ export default class LiveVaultSync extends Plugin {
     this.setStatus("offline");
   }
 
+  /** Drops all local sync state but keeps the pairing and the passphrase. The next start uploads the whole vault again. */
+  async resetSyncState(): Promise<void> {
+    await this.stopEngine();
+    const old = this.settings.vaultId;
+    const oldKv = await this.keyStore();
+    const key = await oldKv.get<CryptoKey>("auth:key");
+    oldKv.close();
+    this.settings.vaultId = toHex(crypto.getRandomValues(new Uint8Array(8)));
+    await this.saveSettings();
+    if (key) {
+      const kv = await this.keyStore();
+      await kv.set("auth:key", key);
+      kv.close();
+    }
+    for (const db of await indexedDB.databases()) {
+      if (db.name === `live-vault-sync:${old}` || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
+    }
+    await this.startEngine();
+  }
+
   async pauseSync(): Promise<void> {
     this.settings.paused = true;
     await this.saveSettings();
@@ -466,6 +486,21 @@ class SyncSettingTab extends PluginSettingTab {
         this.display();
       }),
     );
+    new Setting(el)
+      .setName("Reset sync state")
+      .setDesc("Deletes the local sync state and uploads the whole vault again. Use this after the server data was deleted. Keeps the pairing and the passphrase.")
+      .addButton((b) =>
+        b.setButtonText("Reset sync state").setWarning().onClick(async () => {
+          if (!confirm("Delete the local sync state and upload the whole vault again?")) return;
+          try {
+            await p.resetSyncState();
+            new Notice("Sync state reset");
+          } catch (e) {
+            new Notice((e as Error).message);
+          }
+          this.display();
+        }),
+      );
   }
 
   private renderRest(el: HTMLElement): void {
