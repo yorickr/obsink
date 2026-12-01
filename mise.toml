@@ -20,6 +20,9 @@ run = [
 [tasks."backend:down"]
 run = "docker compose down"
 
+[tasks."backend:pair"]
+run = "docker compose exec obsync /obsync-server pairing-code"
+
 [tasks."build:plugin"]
 dir = "plugin"
 run = ["npm install", "npm run build"]
