@@ -1,0 +1,16 @@
+{
+  "normalize": [
+    {"in": "Notes/a.md", "out": "Notes/a.md"},
+    {"in": "Notes\\sub\\a.md", "out": "Notes/sub/a.md"},
+    {"in": "./Notes//a.md", "out": "Notes/a.md"},
+    {"in": "/Notes/a.md/", "out": "Notes/a.md"},
+    {"in": "Café.md", "out": "Café.md"},
+    {"in": "Café.md", "out": "Café.md"}
+  ],
+  "invalid": ["", "../a.md", "a/../b.md", "a//..", "."],
+  "fold": [
+    {"in": "Notes/A.MD", "out": "notes/a.md"},
+    {"in": "Café.md", "out": "café.md"},
+    {"in": "NOTES\\Sub\\X.md", "out": "notes/sub/x.md"}
+  ]
+}

@@ -1,0 +1,80 @@
+# Protocol v1
+
+One server hosts one vault. All payload bytes (updates, snapshots, blobs, index metadata, awareness) are opaque ciphertext to the server. Binary fields are base64 (standard alphabet, padded) inside JSON text frames.
+
+## Identifiers
+
+- file ID: 32 lowercase hex chars (128 random bits), assigned by the creating client.
+- doc ID: equals the file ID of the file it belongs to. Docs exist for types `note`, `canvas`, `data`, `config`.
+- blob hash: 64 lowercase hex chars, SHA-256 of the stored bytes (ciphertext).
+- path key: 64 lowercase hex chars, `HMAC-SHA256(pathKeyKey, foldPath(path))`.
+
+## Path normalisation (client side, vectors in `vectors/paths.json`)
+
+`normalizePath`: convert `\` to `/`, apply Unicode NFC, drop leading `./` and `/`, collapse repeated `/`, drop a trailing `/`. Paths containing a `..` or empty segment after this are invalid.
+`foldPath`: `normalizePath`, then `toLowerCase`, then NFC again.
+The server never sees paths. It enforces uniqueness of the path key among non-deleted files, which gives case-insensitive uniqueness on every OS.
+
+## HTTP
+
+All requests except `POST /pair` and `GET /health` need `Authorization: Bearer <device token>`.
+
+- `GET /health` -> `200 ok`.
+- `POST /pair` body `{"code": string, "name": string}` -> `{"device_id", "token"}`. The code is one-time. The server prints a fresh code at start and via `--print-pairing-code`.
+- `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
+- `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
+- `PUT /blob/<hash>` -> `204`. `400` if SHA-256 of the body differs from `<hash>`. Body limit is configurable.
+- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` or `404`.
+- `GET /index?after=<rev>` -> `{"rev": n, "entries": [Entry]}`.
+
+## Index entry
+
+```
+Entry {
+  file: string,
+  type: "note" | "canvas" | "data" | "blob" | "config",
+  path_key: string,
+  meta: b64,
+  blob: string | null,
+  deleted: bool,
+  rev: number          // assigned by the server, strictly increasing
+}
+```
+
+`meta` is encrypted client data (path, name, mtime). `blob` is set only for `type = blob`. Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
+
+## WebSocket `/ws`
+
+First client frame must be `auth`. The server closes the socket on a bad token.
+
+Client to server:
+
+| `t` | fields | reply |
+|---|---|---|
+| `auth` | `token` | `ready {rev}` |
+| `pull` | `doc`, `after` | optional `snapshot`, then `update`* then `synced` |
+| `push` | `id`, `doc`, `data` | `ack {id, doc, seq}` |
+| `snapshot` | `id`, `doc`, `upto`, `data` | `ack {id, doc, seq: upto}` |
+| `versions` | `id`, `doc` | `versions {id, doc, list: [{upto, created, size}]}` |
+| `get_snapshot` | `id`, `doc`, `upto` | `snapshot_data {id, doc, upto, data}` or `error` |
+| `index_pull` | `after` | `index {entries, rev}` |
+| `index_put` | `id`, `entry` | `ack {id, rev}` or `reject {id, reason, file}` |
+| `awareness` | `data` | none |
+
+Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`.
+
+`seq` is per doc, starts at 1, strictly increasing, assigned by the server. A client persists the highest `seq` it has applied per doc and sends it as `after` on reconnect. The server answers `pull` with the latest snapshot when `after < snapshot.upto`, followed by every update with `seq > max(after, snapshot.upto)`.
+
+## State vectors with encrypted updates
+
+The server cannot read state vectors. Each client keeps, per doc, the Yjs state vector it had when everything local was acknowledged by the server and everything from the server was applied (`ackedSV`). On reconnect it sends `Y.encodeStateAsUpdate(doc, ackedSV)` as one `push` and `pull`s from its cursor. Yjs updates are idempotent, so duplicates are harmless.
+
+## Compaction
+
+A client that has applied all updates up to `seq = N` encodes the full doc state and sends `snapshot {upto: N}`. The server stores it, deletes updates with `seq <= N`, and keeps the newest `snapshot_retention` snapshots (default 20) for version history. A snapshot with `upto` lower than the current latest is ignored.
+
+## Encryption envelope (`vectors/crypto.json`)
+
+`envelope = 0x01 || nonce(24) || XChaCha20-Poly1305-IETF(key, nonce, plaintext, aad)`. The AAD is the ASCII string `kind:id` where kind is `update`, `snapshot`, `blob`, `meta` or `awareness`, and id is the doc ID, file ID, or empty.
+Key: Argon2id (libsodium `crypto_pwhash`, `ALG_ARGON2ID13`) of the passphrase with the vault salt gives a 32-byte master key. Subkeys come from `crypto_kdf_derive_from_key(32, id, "obsyncv1", master)`: id 1 content key, id 2 path-key key.
+`key_check` is the envelope of the ASCII text `obsidian-sync-key-check` with AAD `meta:key_check`.
