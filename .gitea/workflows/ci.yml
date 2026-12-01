@@ -22,7 +22,8 @@ concurrency:
 
 env:
   SVU_VERSION: 3.4.4
-  REGISTRY: git.yorickrommers.nl
+  REGISTRY: ${{ vars.REGISTRY_HOST }}
+  OWNER: ${{ github.repository_owner }}
 
 jobs:
   ci:
@@ -48,7 +49,7 @@ jobs:
           else
             git log --format='- %s' > release-body.md
           fi
-          printf '\nRun: https://git.yorickrommers.nl/%s/actions/runs/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> release-body.md
+          printf '\nRun: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> release-body.md
           echo "current=$CUR next=$NEXT release=$RELEASE"
 
       - name: Stamp version
@@ -71,16 +72,26 @@ jobs:
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
           for t in server cli; do
-            img="$REGISTRY/yorickr/obsink-$t"
+            img="$REGISTRY/$OWNER/obsink-$t"
             docker build -f docker/Dockerfile --target "$t" -t "$img:$VERSION" -t "$img:latest" .
           done
           echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
-          docker push --all-tags "$REGISTRY/yorickr/obsink-server"
-          docker push --all-tags "$REGISTRY/yorickr/obsink-cli"
+          docker push --all-tags "$REGISTRY/$OWNER/obsink-server"
+          docker push --all-tags "$REGISTRY/$OWNER/obsink-cli"
 
-      - name: Deploy release
-        if: env.RELEASE == 'true'
+      - name: Deploy release (Gitea)
+        if: env.RELEASE == 'true' && github.server_url != 'https://github.com'
         uses: https://gitea.com/actions/gitea-release-action@v1
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
+          target_commitish: main
+          body_path: release-body.md
+          files: dist/*
+
+      - name: Deploy release (GitHub)
+        if: env.RELEASE == 'true' && github.server_url == 'https://github.com'
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION }}
           name: ${{ env.VERSION }}
