@@ -43,25 +43,66 @@ pub struct VersionInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Auth { token: String },
-    Pull { doc: String, after: i64 },
-    Push { id: String, doc: String, data: String },
-    Snapshot { id: String, doc: String, upto: i64, data: String },
-    Versions { id: String, doc: String },
-    GetSnapshot { id: String, doc: String, upto: i64 },
-    IndexPull { after: i64 },
-    IndexPut { id: String, entry: Entry },
-    Awareness { data: String },
+    Auth {
+        token: String,
+    },
+    Pull {
+        doc: String,
+        after: i64,
+    },
+    Push {
+        id: String,
+        doc: String,
+        data: String,
+    },
+    Snapshot {
+        id: String,
+        doc: String,
+        upto: i64,
+        data: String,
+    },
+    Versions {
+        id: String,
+        doc: String,
+    },
+    GetSnapshot {
+        id: String,
+        doc: String,
+        upto: i64,
+    },
+    IndexPull {
+        after: i64,
+    },
+    IndexPut {
+        id: String,
+        entry: Entry,
+    },
+    Awareness {
+        data: String,
+    },
     Ping,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
-    Ready { rev: i64 },
-    Update { doc: String, seq: i64, data: String },
-    Snapshot { doc: String, upto: i64, data: String },
-    Synced { doc: String, seq: i64 },
+    Ready {
+        rev: i64,
+    },
+    Update {
+        doc: String,
+        seq: i64,
+        data: String,
+    },
+    Snapshot {
+        doc: String,
+        upto: i64,
+        data: String,
+    },
+    Synced {
+        doc: String,
+        seq: i64,
+    },
     Ack {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,13 +112,37 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<i64>,
     },
-    Reject { id: String, reason: String, file: String },
-    Versions { id: String, doc: String, list: Vec<VersionInfo> },
-    SnapshotData { id: String, doc: String, upto: i64, data: String },
-    Index { rev: i64, entries: Vec<Entry> },
-    IndexEntry { entry: Entry },
-    Awareness { from: String, data: String },
-    Error { id: String, message: String },
+    Reject {
+        id: String,
+        reason: String,
+        file: String,
+    },
+    Versions {
+        id: String,
+        doc: String,
+        list: Vec<VersionInfo>,
+    },
+    SnapshotData {
+        id: String,
+        doc: String,
+        upto: i64,
+        data: String,
+    },
+    Index {
+        rev: i64,
+        entries: Vec<Entry>,
+    },
+    IndexEntry {
+        entry: Entry,
+    },
+    Awareness {
+        from: String,
+        data: String,
+    },
+    Error {
+        id: String,
+        message: String,
+    },
     Pong,
 }
 
@@ -111,21 +176,31 @@ pub enum Event {
     Server(ServerMsg),
 }
 
+type IndexWaiter = oneshot::Sender<(i64, Vec<Entry>)>;
+
 pub struct Conn {
     tx: mpsc::UnboundedSender<String>,
     waiters: Mutex<HashMap<String, oneshot::Sender<ServerMsg>>>,
     pulls: Mutex<HashMap<String, Collector>>,
-    index_waiter: Mutex<Option<oneshot::Sender<(i64, Vec<Entry>)>>>,
+    index_waiter: Mutex<Option<IndexWaiter>>,
     next_id: AtomicU64,
 }
 
 impl Conn {
     fn new(tx: mpsc::UnboundedSender<String>) -> Conn {
-        Conn { tx, waiters: Mutex::new(HashMap::new()), pulls: Mutex::new(HashMap::new()), index_waiter: Mutex::new(None), next_id: AtomicU64::new(1) }
+        Conn {
+            tx,
+            waiters: Mutex::new(HashMap::new()),
+            pulls: Mutex::new(HashMap::new()),
+            index_waiter: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+        }
     }
 
     fn send_raw(&self, m: &ClientMsg) -> bool {
-        self.tx.send(serde_json::to_string(m).expect("serializable")).is_ok()
+        self.tx
+            .send(serde_json::to_string(m).expect("serializable"))
+            .is_ok()
     }
 
     fn fail_all(&self) {
@@ -167,8 +242,17 @@ impl Conn {
 
     pub async fn pull(&self, doc: &str, after: i64) -> Result<PullResult> {
         let (tx, rx) = oneshot::channel();
-        self.pulls.lock().unwrap().insert(doc.to_string(), Collector { res: PullResult::default(), done: Some(tx) });
-        if !self.send_raw(&ClientMsg::Pull { doc: doc.to_string(), after }) {
+        self.pulls.lock().unwrap().insert(
+            doc.to_string(),
+            Collector {
+                res: PullResult::default(),
+                done: Some(tx),
+            },
+        );
+        if !self.send_raw(&ClientMsg::Pull {
+            doc: doc.to_string(),
+            after,
+        }) {
             self.pulls.lock().unwrap().remove(doc);
             bail!("offline");
         }
@@ -257,7 +341,12 @@ pub const PING_EVERY: Duration = Duration::from_secs(25);
 pub const PONG_WITHIN: Duration = Duration::from_secs(10);
 
 /// Keeps one authenticated WebSocket open. Reports what happens as events. Stops when `stop` fires.
-pub async fn run_connection(base: String, token: String, events: mpsc::UnboundedSender<Event>, mut stop: tokio::sync::watch::Receiver<bool>) {
+pub async fn run_connection(
+    base: String,
+    token: String,
+    events: mpsc::UnboundedSender<Event>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
     let url = ws_url(&base);
     let mut attempt: u32 = 0;
     loop {
@@ -274,7 +363,8 @@ pub async fn run_connection(base: String, token: String, events: mpsc::Unbounded
                 let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
                 let conn = Arc::new(Conn::new(out_tx));
                 let _ = events.send(Event::Connected(conn.clone(), rev));
-                let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+                let mut ping =
+                    tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
                 let mut pong_deadline: Option<tokio::time::Instant> = None;
                 let reason = loop {
                     let deadline = async {
@@ -332,13 +422,20 @@ pub async fn run_connection(base: String, token: String, events: mpsc::Unbounded
     }
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_and_auth(url: &str, token: &str) -> Result<(Ws, i64)> {
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url))
-        .await
-        .map_err(|_| anyhow!("connect timed out"))??;
-    ws.send(Message::text(serde_json::to_string(&ClientMsg::Auth { token: token.to_string() })?)).await?;
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(url),
+    )
+    .await
+    .map_err(|_| anyhow!("connect timed out"))??;
+    ws.send(Message::text(serde_json::to_string(&ClientMsg::Auth {
+        token: token.to_string(),
+    })?))
+    .await?;
     let first = tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(m) = ws.next().await {
             if let Message::Text(t) = m? {
@@ -380,8 +477,16 @@ pub struct Api {
 
 impl Api {
     pub fn new(base: &str, token: Option<&str>) -> Api {
-        let http = reqwest::Client::builder().user_agent("obsync").connect_timeout(Duration::from_secs(10)).build().expect("http client");
-        Api { http, base: base.trim_end_matches('/').to_string(), token: token.map(String::from) }
+        let http = reqwest::Client::builder()
+            .user_agent("obsync")
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .expect("http client");
+        Api {
+            http,
+            base: base.trim_end_matches('/').to_string(),
+            token: token.map(String::from),
+        }
     }
 
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -393,7 +498,11 @@ impl Api {
     }
 
     pub async fn pair(&self, code: &str, name: &str) -> Result<PairResult> {
-        let r = self.req(reqwest::Method::POST, "/pair").json(&serde_json::json!({"code": code, "name": name})).send().await?;
+        let r = self
+            .req(reqwest::Method::POST, "/pair")
+            .json(&serde_json::json!({"code": code, "name": name}))
+            .send()
+            .await?;
         if r.status() != 200 {
             bail!("pairing failed ({})", r.status());
         }
@@ -408,8 +517,17 @@ impl Api {
         Ok(r.json().await?)
     }
 
-    pub async fn put_vault(&self, salt: &str, kdf: crate::crypto::KdfParams, key_check: &str) -> Result<bool> {
-        let r = self.req(reqwest::Method::PUT, "/vault").json(&serde_json::json!({"salt": salt, "kdf": kdf, "key_check": key_check})).send().await?;
+    pub async fn put_vault(
+        &self,
+        salt: &str,
+        kdf: crate::crypto::KdfParams,
+        key_check: &str,
+    ) -> Result<bool> {
+        let r = self
+            .req(reqwest::Method::PUT, "/vault")
+            .json(&serde_json::json!({"salt": salt, "kdf": kdf, "key_check": key_check}))
+            .send()
+            .await?;
         match r.status().as_u16() {
             204 => Ok(true),
             409 => Ok(false),
@@ -418,14 +536,23 @@ impl Api {
     }
 
     pub async fn blob_exists(&self, hash: &str) -> Result<bool> {
-        Ok(self.req(reqwest::Method::HEAD, &format!("/blob/{hash}")).send().await?.status() == 200)
+        Ok(self
+            .req(reqwest::Method::HEAD, &format!("/blob/{hash}"))
+            .send()
+            .await?
+            .status()
+            == 200)
     }
 
     pub async fn put_blob(&self, hash: &str, data: bytes::Bytes) -> Result<()> {
         if self.blob_exists(hash).await? {
             return Ok(());
         }
-        let r = self.req(reqwest::Method::PUT, &format!("/blob/{hash}")).body(data).send().await?;
+        let r = self
+            .req(reqwest::Method::PUT, &format!("/blob/{hash}"))
+            .body(data)
+            .send()
+            .await?;
         if r.status() != 204 {
             bail!("blob upload failed ({})", r.status());
         }
@@ -433,8 +560,16 @@ impl Api {
     }
 
     /// Downloads into one buffer. Waits for memory budget (in KiB) before it reads the body.
-    pub async fn get_blob_budgeted(&self, hash: &str, budget: &Arc<tokio::sync::Semaphore>, max_kb: usize) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
-        let mut r = self.req(reqwest::Method::GET, &format!("/blob/{hash}")).send().await?;
+    pub async fn get_blob_budgeted(
+        &self,
+        hash: &str,
+        budget: &Arc<tokio::sync::Semaphore>,
+        max_kb: usize,
+    ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
+        let mut r = self
+            .req(reqwest::Method::GET, &format!("/blob/{hash}"))
+            .send()
+            .await?;
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
         }
@@ -449,11 +584,15 @@ impl Api {
     }
 
     pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
-        let mut r = self.req(reqwest::Method::GET, &format!("/blob/{hash}")).send().await?;
+        let mut r = self
+            .req(reqwest::Method::GET, &format!("/blob/{hash}"))
+            .send()
+            .await?;
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
         }
-        let mut out = Vec::with_capacity(r.content_length().unwrap_or(0) as usize + crate::crypto::OVERHEAD);
+        let mut out =
+            Vec::with_capacity(r.content_length().unwrap_or(0) as usize + crate::crypto::OVERHEAD);
         while let Some(chunk) = r.chunk().await? {
             out.extend_from_slice(&chunk);
         }
@@ -467,7 +606,10 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/vectors/frames.json");
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../protocol/vectors/frames.json"
+        );
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
@@ -493,7 +635,10 @@ mod tests {
         assert_eq!(ws_url("https://h"), "wss://h/ws");
         for a in 0..10 {
             let d = backoff(a);
-            assert!(d >= Duration::from_millis(800) && d <= Duration::from_millis(37_500), "{d:?}");
+            assert!(
+                d >= Duration::from_millis(800) && d <= Duration::from_millis(37_500),
+                "{d:?}"
+            );
         }
         assert!(backoff(0) < Duration::from_millis(1600));
     }
@@ -506,10 +651,37 @@ mod tests {
         let h = tokio::spawn(async move { c2.pull("d1", 0).await.unwrap() });
         let sent = rx.recv().await.unwrap();
         assert!(sent.contains("\"pull\""));
-        assert!(conn.route(ServerMsg::Snapshot { doc: "d1".into(), upto: 3, data: "s".into() }).is_none());
-        assert!(conn.route(ServerMsg::Update { doc: "d1".into(), seq: 4, data: "u".into() }).is_none());
-        assert!(conn.route(ServerMsg::Update { doc: "other".into(), seq: 1, data: "u".into() }).is_some());
-        assert!(conn.route(ServerMsg::Synced { doc: "d1".into(), seq: 4 }).is_none());
+        assert!(
+            conn.route(ServerMsg::Snapshot {
+                doc: "d1".into(),
+                upto: 3,
+                data: "s".into()
+            })
+            .is_none()
+        );
+        assert!(
+            conn.route(ServerMsg::Update {
+                doc: "d1".into(),
+                seq: 4,
+                data: "u".into()
+            })
+            .is_none()
+        );
+        assert!(
+            conn.route(ServerMsg::Update {
+                doc: "other".into(),
+                seq: 1,
+                data: "u".into()
+            })
+            .is_some()
+        );
+        assert!(
+            conn.route(ServerMsg::Synced {
+                doc: "d1".into(),
+                seq: 4
+            })
+            .is_none()
+        );
         let r = h.await.unwrap();
         assert_eq!(r.snapshot, Some((3, "s".into())));
         assert_eq!(r.updates, vec![(4, "u".into())]);

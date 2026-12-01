@@ -33,8 +33,8 @@ impl std::fmt::Display for PathError {
 impl std::error::Error for PathError {}
 
 const WIN_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-    "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Names that Windows cannot hold. Checked on every OS for names that come from the server, so a vault that
@@ -49,7 +49,10 @@ pub fn os_name_problem(name: &str, windows: bool) -> Option<&'static str> {
     if name.ends_with('.') || name.ends_with(' ') {
         return Some("trailing dot or space");
     }
-    if name.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 32) {
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 32)
+    {
         return Some("invalid character");
     }
     let stem = name.split('.').next().unwrap_or("").to_uppercase();
@@ -88,7 +91,9 @@ impl Root {
         if is_editor_temp(name) {
             return true;
         }
-        self.ignore.matched_path_or_any_parents(rel, is_dir).is_ignore()
+        self.ignore
+            .matched_path_or_any_parents(rel, is_dir)
+            .is_ignore()
     }
 
     /// Resolves a relative path from the server or from a watch event. Rejects anything that leaves the root.
@@ -106,10 +111,10 @@ impl Root {
                         return Err(PathError(format!("name not allowed on this OS: {why}")));
                     }
                     cur.push(c);
-                    if let Ok(m) = std::fs::symlink_metadata(&cur) {
-                        if m.file_type().is_symlink() {
-                            return Err(PathError("path goes through a symlink".into()));
-                        }
+                    if let Ok(m) = std::fs::symlink_metadata(&cur)
+                        && m.file_type().is_symlink()
+                    {
+                        return Err(PathError("path goes through a symlink".into()));
                     }
                 }
                 _ => return Err(PathError("bad path component".into())),
@@ -121,8 +126,15 @@ impl Root {
     /// Relative path with `/` separators for an absolute path inside the root.
     pub fn rel(&self, abs: &Path) -> Option<String> {
         let r = abs.strip_prefix(&self.path).ok()?;
-        let s: Vec<String> = r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        if s.is_empty() { None } else { normalize_path(&s.join("/")).ok() }
+        let s: Vec<String> = r
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if s.is_empty() {
+            None
+        } else {
+            normalize_path(&s.join("/")).ok()
+        }
     }
 
     pub fn stat(&self, rel: &str) -> Option<Stat> {
@@ -135,7 +147,9 @@ impl Root {
     }
 
     pub fn read(&self, rel: &str) -> std::io::Result<Vec<u8>> {
-        let p = self.resolve(rel).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let p = self
+            .resolve(rel)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         std::fs::read(p)
     }
 
@@ -153,7 +167,9 @@ impl Root {
     }
 
     fn walk(&self, dir: &Path, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
@@ -176,8 +192,13 @@ impl Root {
     /// Writes through a temp file in the same directory, then renames. Keeps the file mode.
     /// Returns the list of directories that this call created.
     pub fn write_atomic(&self, rel: &str, data: &[u8]) -> std::io::Result<Vec<String>> {
-        let target = self.resolve(rel).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = target.parent().ok_or_else(|| std::io::Error::other("no parent"))?.to_path_buf();
+        let target = self
+            .resolve(rel)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let dir = target
+            .parent()
+            .ok_or_else(|| std::io::Error::other("no parent"))?
+            .to_path_buf();
         let created = self.mkdirs(&dir)?;
         let mode = std::fs::metadata(&target).ok().map(|m| m.permissions());
         let tmp = dir.join(format!(".obsync-{:08x}.tmp", rand::random::<u32>()));
@@ -200,16 +221,26 @@ impl Root {
 
     /// Writes a file from a reader-less path: the caller already has a finished temp file path.
     pub fn install_file(&self, rel: &str, tmp: &Path) -> std::io::Result<Vec<String>> {
-        let target = self.resolve(rel).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = target.parent().ok_or_else(|| std::io::Error::other("no parent"))?.to_path_buf();
+        let target = self
+            .resolve(rel)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let dir = target
+            .parent()
+            .ok_or_else(|| std::io::Error::other("no parent"))?
+            .to_path_buf();
         let created = self.mkdirs(&dir)?;
         std::fs::rename(tmp, &target)?;
         Ok(created)
     }
 
     pub fn tmp_in(&self, rel: &str) -> std::io::Result<PathBuf> {
-        let target = self.resolve(rel).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = target.parent().ok_or_else(|| std::io::Error::other("no parent"))?.to_path_buf();
+        let target = self
+            .resolve(rel)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let dir = target
+            .parent()
+            .ok_or_else(|| std::io::Error::other("no parent"))?
+            .to_path_buf();
         self.mkdirs(&dir)?;
         Ok(dir.join(format!(".obsync-{:08x}.tmp", rand::random::<u32>())))
     }
@@ -234,7 +265,9 @@ impl Root {
     }
 
     pub fn remove_file(&self, rel: &str) -> std::io::Result<()> {
-        let p = self.resolve(rel).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let p = self
+            .resolve(rel)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         match std::fs::remove_file(p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -242,9 +275,16 @@ impl Root {
     }
 
     pub fn rename(&self, from: &str, to: &str) -> std::io::Result<Vec<String>> {
-        let a = self.resolve(from).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let b = self.resolve(to).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = b.parent().ok_or_else(|| std::io::Error::other("no parent"))?.to_path_buf();
+        let a = self
+            .resolve(from)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let b = self
+            .resolve(to)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let dir = b
+            .parent()
+            .ok_or_else(|| std::io::Error::other("no parent"))?
+            .to_path_buf();
         let created = self.mkdirs(&dir)?;
         std::fs::rename(a, b)?;
         Ok(created)
@@ -270,8 +310,15 @@ impl Root {
 }
 
 pub fn stat_of(m: &std::fs::Metadata) -> Stat {
-    let mtime_ms = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-    Stat { mtime_ms, size: m.len() }
+    let mtime_ms = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    Stat {
+        mtime_ms,
+        size: m.len(),
+    }
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -304,7 +351,10 @@ mod tests {
         assert!(r.resolve("a/b.md").is_ok());
         assert!(r.resolve("../x").is_err());
         assert!(r.resolve("a/../../x").is_err());
-        assert!(r.resolve("/etc/passwd").is_ok_and(|p| p.starts_with(&r.path)));
+        assert!(
+            r.resolve("/etc/passwd")
+                .is_ok_and(|p| p.starts_with(&r.path))
+        );
     }
 
     #[cfg(unix)]
@@ -336,9 +386,20 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(r.resolve("x/y/a.md").unwrap(), std::fs::Permissions::from_mode(0o640)).unwrap();
+            std::fs::set_permissions(
+                r.resolve("x/y/a.md").unwrap(),
+                std::fs::Permissions::from_mode(0o640),
+            )
+            .unwrap();
             r.write_atomic("x/y/a.md", b"two").unwrap();
-            assert_eq!(std::fs::metadata(r.resolve("x/y/a.md").unwrap()).unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                std::fs::metadata(r.resolve("x/y/a.md").unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
         }
         assert_eq!(r.read_string("x/y/a.md").unwrap(), "two");
         r.remove_file("x/y/a.md").unwrap();

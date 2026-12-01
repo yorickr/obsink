@@ -3,3 +3,4 @@ plugin
 protocol
 server/target
 docs
+cli/target

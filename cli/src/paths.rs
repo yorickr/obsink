@@ -58,14 +58,20 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/vectors/paths.json");
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../protocol/vectors/paths.json"
+        );
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
     #[test]
     fn normalize_vectors() {
         for v in vectors()["normalize"].as_array().unwrap() {
-            assert_eq!(normalize_path(v["in"].as_str().unwrap()).unwrap(), v["out"].as_str().unwrap());
+            assert_eq!(
+                normalize_path(v["in"].as_str().unwrap()).unwrap(),
+                v["out"].as_str().unwrap()
+            );
         }
     }
 
@@ -79,7 +85,10 @@ mod tests {
     #[test]
     fn fold_vectors() {
         for v in vectors()["fold"].as_array().unwrap() {
-            assert_eq!(fold_path(v["in"].as_str().unwrap()), v["out"].as_str().unwrap());
+            assert_eq!(
+                fold_path(v["in"].as_str().unwrap()),
+                v["out"].as_str().unwrap()
+            );
         }
     }
 

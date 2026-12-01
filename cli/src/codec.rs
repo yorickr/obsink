@@ -5,7 +5,10 @@ use serde_json::{Map, Value};
 use yrs::any::Number;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Any, Doc, GetString, Map as _, MapRef, Options, Out, ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update, OffsetKind};
+use yrs::{
+    Any, Doc, GetString, Map as _, MapRef, OffsetKind, Options, Out, ReadTxn, StateVector, Text,
+    TextRef, Transact, TransactionMut, Update,
+};
 
 pub type Obj = Map<String, Value>;
 
@@ -16,18 +19,27 @@ pub const RESTORE: &str = "restore";
 const DIFF_LIMIT: usize = 400_000;
 
 pub fn new_doc() -> Doc {
-    Doc::with_options(Options { offset_kind: OffsetKind::Utf16, ..Options::default() })
+    Doc::with_options(Options {
+        offset_kind: OffsetKind::Utf16,
+        ..Options::default()
+    })
 }
 
 pub fn new_doc_for_client(client_id: u64) -> Doc {
-    Doc::with_options(Options { client_id: yrs::block::ClientID::new(client_id), offset_kind: OffsetKind::Utf16, ..Options::default() })
+    Doc::with_options(Options {
+        client_id: yrs::block::ClientID::new(client_id),
+        offset_kind: OffsetKind::Utf16,
+        ..Options::default()
+    })
 }
 
 /// Runs `f` and tells whether it changed the document.
 pub fn detect_change(doc: &Doc, f: impl FnOnce()) -> bool {
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let f2 = flag.clone();
-    let sub = doc.observe_update_v1("detect", move |_, _| f2.store(true, std::sync::atomic::Ordering::SeqCst));
+    let sub = doc.observe_update_v1("detect", move |_, _| {
+        f2.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
     f();
     drop(sub);
     flag.load(std::sync::atomic::Ordering::SeqCst)
@@ -40,7 +52,11 @@ pub fn doc_sv(doc: &Doc) -> StateVector {
 /// Client ids that have blocks in this update.
 pub fn update_clients(update: &[u8]) -> Vec<u64> {
     match Update::decode_v1(update) {
-        Ok(u) => u.state_vector_lower().iter().map(|(c, _)| c.get()).collect(),
+        Ok(u) => u
+            .state_vector_lower()
+            .iter()
+            .map(|(c, _)| c.get())
+            .collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -80,11 +96,19 @@ fn norm_f64(f: f64) -> Value {
 
 /// Makes numbers look like JS numbers: integral floats become integers.
 pub fn norm_number(n: &serde_json::Number) -> Value {
-    if n.is_i64() || n.is_u64() { Value::Number(n.clone()) } else { norm_f64(n.as_f64().unwrap_or(0.0)) }
+    if n.is_i64() || n.is_u64() {
+        Value::Number(n.clone())
+    } else {
+        norm_f64(n.as_f64().unwrap_or(0.0))
+    }
 }
 
 fn is_array_index(k: &str) -> Option<u64> {
-    if k.is_empty() || k.len() > 10 || (k.len() > 1 && k.starts_with('0')) || !k.bytes().all(|b| b.is_ascii_digit()) {
+    if k.is_empty()
+        || k.len() > 10
+        || (k.len() > 1 && k.starts_with('0'))
+        || !k.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let n: u64 = k.parse().ok()?;
@@ -132,7 +156,11 @@ pub fn any_to_json(a: &Any) -> Value {
         Any::Map(m) => {
             let mut keys: Vec<&String> = m.keys().collect();
             keys.sort_by(|a, b| cmp_utf16(a, b));
-            Value::Object(keys.into_iter().map(|k| (k.clone(), any_to_json(&m[k]))).collect())
+            Value::Object(
+                keys.into_iter()
+                    .map(|k| (k.clone(), any_to_json(&m[k])))
+                    .collect(),
+            )
         }
     }
 }
@@ -149,7 +177,8 @@ pub fn json_to_any(v: &Value) -> Any {
         Value::String(s) => Any::String(Arc::from(s.as_str())),
         Value::Array(a) => Any::Array(a.iter().map(json_to_any).collect::<Vec<_>>().into()),
         Value::Object(o) => {
-            let m: HashMap<String, Any> = o.iter().map(|(k, v)| (k.clone(), json_to_any(v))).collect();
+            let m: HashMap<String, Any> =
+                o.iter().map(|(k, v)| (k.clone(), json_to_any(v))).collect();
             Any::Map(Arc::new(m))
         }
     }
@@ -233,7 +262,9 @@ pub fn sv_merge(a: &[u8], b: &StateVector) -> Vec<u8> {
 }
 
 pub fn update_sv(update: &[u8]) -> StateVector {
-    Update::decode_v1(update).map(|u| u.state_vector()).unwrap_or_default()
+    Update::decode_v1(update)
+        .map(|u| u.state_vector())
+        .unwrap_or_default()
 }
 
 pub fn apply_update(doc: &Doc, update: &[u8], origin: &str) -> Result<(), String> {
@@ -243,7 +274,8 @@ pub fn apply_update(doc: &Doc, update: &[u8], origin: &str) -> Result<(), String
 }
 
 pub fn encode_full(doc: &Doc) -> Vec<u8> {
-    doc.transact().encode_state_as_update_v1(&StateVector::default())
+    doc.transact()
+        .encode_state_as_update_v1(&StateVector::default())
 }
 
 pub fn encode_diff(doc: &Doc, since: &[u8]) -> Vec<u8> {

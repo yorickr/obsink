@@ -13,7 +13,11 @@ pub fn server_bin() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../server");
     let bin = dir.join("target/debug/obsync-server");
     if !bin.exists() {
-        let st = Command::new("cargo").arg("build").current_dir(&dir).status().expect("cargo build server");
+        let st = Command::new("cargo")
+            .arg("build")
+            .current_dir(&dir)
+            .status()
+            .expect("cargo build server");
         assert!(st.success(), "server build failed");
     }
     bin
@@ -27,7 +31,11 @@ pub struct Server {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 impl Server {
@@ -39,14 +47,22 @@ impl Server {
         let bin = server_bin();
         let data = tempfile::tempdir().unwrap();
         let port = free_port();
-        let mut s = Server { child: None, port, data, bin };
+        let mut s = Server {
+            child: None,
+            port,
+            data,
+            bin,
+        };
         s.spawn(env);
         s
     }
 
     fn spawn(&mut self, env: &[(&str, &str)]) {
         let mut cmd = Command::new(&self.bin);
-        cmd.env("OBSYNC_DATA", self.data.path()).env("OBSYNC_BIND", format!("127.0.0.1:{}", self.port)).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.env("OBSYNC_DATA", self.data.path())
+            .env("OBSYNC_BIND", format!("127.0.0.1:{}", self.port))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -67,7 +83,11 @@ impl Server {
     }
 
     pub fn code(&self) -> String {
-        let out = Command::new(&self.bin).arg("pairing-code").env("OBSYNC_DATA", self.data.path()).output().unwrap();
+        let out = Command::new(&self.bin)
+            .arg("pairing-code")
+            .env("OBSYNC_DATA", self.data.path())
+            .output()
+            .unwrap();
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
@@ -96,7 +116,9 @@ impl Drop for Server {
 
 pub fn obsync() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_obsync"));
-    c.env("OBSYNC_NO_KEYRING", "1").env("OBSYNC_PASSPHRASE", PASS).env_remove("RUST_LOG");
+    c.env("OBSYNC_NO_KEYRING", "1")
+        .env("OBSYNC_PASSPHRASE", PASS)
+        .env_remove("RUST_LOG");
     c
 }
 
@@ -114,12 +136,26 @@ impl Dev {
     pub fn new(server: &Server, name: &str) -> Dev {
         let d = Dev::unpaired(server, name);
         let st = obsync()
-            .args(["--config-dir", d.cfg.path().to_str().unwrap(), "pair", "--server", &server.url(), "--code", &server.code(), "--name", name])
+            .args([
+                "--config-dir",
+                d.cfg.path().to_str().unwrap(),
+                "pair",
+                "--server",
+                &server.url(),
+                "--code",
+                &server.code(),
+                "--name",
+                name,
+            ])
             .stderr(Stdio::null())
             .status()
             .unwrap();
         assert!(st.success(), "pair failed");
-        let st = obsync().args(["--config-dir", d.cfg.path().to_str().unwrap(), "unlock"]).stderr(Stdio::null()).status().unwrap();
+        let st = obsync()
+            .args(["--config-dir", d.cfg.path().to_str().unwrap(), "unlock"])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
         assert!(st.success(), "unlock failed");
         d
     }
@@ -127,7 +163,15 @@ impl Dev {
     pub fn unpaired(server: &Server, name: &str) -> Dev {
         let cfg = tempfile::tempdir().unwrap();
         let log = cfg.path().join("sync.log");
-        Dev { name: name.into(), cfg, folder: tempfile::tempdir().unwrap(), child: None, log, url: server.url(), env: Vec::new() }
+        Dev {
+            name: name.into(),
+            cfg,
+            folder: tempfile::tempdir().unwrap(),
+            child: None,
+            log,
+            url: server.url(),
+            env: Vec::new(),
+        }
     }
 
     pub fn cmd(&self) -> Command {
@@ -184,13 +228,30 @@ impl Dev {
 
     pub fn once_cmd(&self, extra: &[&str]) -> Command {
         let mut c = self.cmd();
-        c.args(["sync", self.folder.path().to_str().unwrap(), "--once", "--yes"]).args(extra);
+        c.args([
+            "sync",
+            self.folder.path().to_str().unwrap(),
+            "--once",
+            "--yes",
+        ])
+        .args(extra);
         c
     }
 
     pub fn once(&self) {
-        let out = self.once_cmd(&[]).stderr(Stdio::piped()).stdout(Stdio::null()).output().unwrap();
-        assert!(out.status.success(), "{}: sync --once failed: {:?}\n{}", self.name, out.status, String::from_utf8_lossy(&out.stderr));
+        let out = self
+            .once_cmd(&[])
+            .stderr(Stdio::piped())
+            .stdout(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}: sync --once failed: {:?}\n{}",
+            self.name,
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     pub fn start(&mut self) {
@@ -200,7 +261,11 @@ impl Dev {
     pub fn start_with(&mut self, extra: &[&str]) {
         assert!(self.child.is_none());
         let offset = self.log_text().len();
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).unwrap();
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .unwrap();
         let child = self
             .cmd()
             .args(["sync", self.folder.path().to_str().unwrap(), "--yes"])
@@ -215,7 +280,11 @@ impl Dev {
     }
 
     pub fn start_offline_ok(&mut self) {
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).unwrap();
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .unwrap();
         let child = self
             .cmd()
             .args(["sync", self.folder.path().to_str().unwrap(), "--yes"])
@@ -242,12 +311,20 @@ impl Dev {
     pub fn wait_log_after(&self, needle: &str, offset: usize, timeout: Duration) {
         let start = Instant::now();
         while start.elapsed() < timeout {
-            if self.log_text().get(offset..).is_some_and(|t| t.contains(needle)) {
+            if self
+                .log_text()
+                .get(offset..)
+                .is_some_and(|t| t.contains(needle))
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("{}: log never showed {needle:?}:\n{}", self.name, self.log_text());
+        panic!(
+            "{}: log never showed {needle:?}:\n{}",
+            self.name,
+            self.log_text()
+        );
     }
 
     pub fn count_log(&self, needle: &str) -> usize {
