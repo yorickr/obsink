@@ -875,7 +875,11 @@ async fn compaction_with_a_lower_upto_is_ignored() {
     )
     .await;
     assert_eq!(recv(&mut a).await["t"], "error");
-    send(&mut a, json!({"t": "get_snapshot", "id": "g", "doc": DOC, "upto": 4})).await;
+    send(
+        &mut a,
+        json!({"t": "get_snapshot", "id": "g", "doc": DOC, "upto": 4}),
+    )
+    .await;
     let g = recv(&mut a).await;
     let db = Doc::new();
     apply(&db, g["data"].as_str().unwrap());
@@ -999,5 +1003,8 @@ async fn a_client_that_never_reads_is_closed_when_it_lags() {
             Ok(Some(Ok(_))) => {}
         }
     };
-    assert!(closed_early && got < total, "received {got} of {total} frames");
+    assert!(
+        closed_early && got < total,
+        "received {got} of {total} frames"
+    );
 }

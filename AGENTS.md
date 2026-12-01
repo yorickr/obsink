@@ -48,7 +48,7 @@ cd plugin && npm install && npm test
 
 - `protocol/`: round trip of the frame vectors, index entry checks, and the `auth.json` signature vectors.
 
-- `server/`: unit tests for the database. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer.
+- `server/`: unit tests for the database. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer. Raw-frame tests cover orphan docs, compaction with different `upto`, and the frame size limit. Tests marked `#[ignore]` show known bugs and run with `cargo test -- --ignored`.
 - `server/examples/mock_issuer.rs`: a mock OIDC issuer for the tests of all three parts. `cargo build --examples` builds it.
 - `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
 - `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
@@ -57,6 +57,9 @@ cd plugin && npm install && npm test
 - `plugin/test/diff.test.ts`: the line diff module.
 - `plugin/test/observability.test.ts`: the activity log, the status summary, and the per-file info against the real server.
 - `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
+- `plugin/test/offline.test.ts`: long-offline devices. Stale disk with fresh client state, delete against offline edits, offline attachment edit, a log of 2,000 updates without a snapshot, blob GC, and OIDC login expiry.
+- `plugin/test/recovery.test.ts`: server restored from an old backup, an undecryptable update, lost per-doc IndexedDB databases, a kill around `fs.write`, and suspend and resume during `resync`.
+- `plugin/test/fuzz.test.ts`: concurrent edits. Plain tests for large rewrites, same-path creation, rename cycles, a folder rename with 1,000 files, case-only rename, and array frontmatter. One `fast-check` test runs random operation lists with a fixed seed.
 
 - `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsink` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
 - `plugin/test/rust-vectors.test.ts`: reads the updates that the CLI wrote (`protocol/vectors/rust-models.json`).
