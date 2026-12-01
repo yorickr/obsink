@@ -1,11 +1,10 @@
 import { FuzzySuggestModal, MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
-import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { SyncEngine, type Status } from "./engine";
 import { SodiumCodec, defaultKdf, deriveMasterKey, randomSalt } from "./crypto";
 import { Api } from "./http";
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
-import { bindingHost } from "./editor";
+import { bindingHost, editorHost } from "./editor";
 import { b64dec, b64enc, fromHex, toHex } from "./util";
 
 interface Settings {
@@ -59,7 +58,14 @@ export default class LiveVaultSync extends Plugin {
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
     this.addCommand({ id: "pause-sync", name: "Pause sync", callback: () => void this.pauseSync() });
     this.addCommand({ id: "resume-sync", name: "Resume sync", callback: () => void this.resumeSync() });
-    this.registerEditorExtension([bindingHost, this.editorHost()]);
+    this.registerEditorExtension([
+      bindingHost,
+      editorHost(
+        () => this.engine,
+        (v) => v.state.field(editorInfoField, false)?.file?.path ?? null,
+        () => ({ name: this.settings.deviceName, color: colorFor(this.settings.deviceName) }),
+      ),
+    ]);
 
     const v = this.app.vault;
     this.registerEvent(v.on("modify", (f) => this.engine?.notifyModified(f.path)));
@@ -204,49 +210,6 @@ export default class LiveVaultSync extends Plugin {
         await e.fetchBlobByLink(link).catch(() => false);
       }
     }
-  }
-
-  private editorHost() {
-    const plugin = this;
-    return ViewPlugin.fromClass(
-      class {
-        path: string | null = null;
-        detach: (() => void) | null = null;
-        token = 0;
-        constructor(view: EditorView) {
-          this.sync(view);
-        }
-        update(u: ViewUpdate) {
-          this.sync(u.view);
-        }
-        sync(view: EditorView) {
-          const engine = plugin.engine;
-          const path = view.state.field(editorInfoField, false)?.file?.path ?? null;
-          if (path === this.path && (this.detach || !engine)) return;
-          if (path === this.path && this.path === null) return;
-          this.teardown();
-          this.path = path;
-          if (!engine || !path || !path.endsWith(".md")) return;
-          const t = ++this.token;
-          const stillValid = () => t === this.token && view.state.field(editorInfoField, false)?.file?.path === path;
-          void engine
-            .attachEditor(path, view, { name: plugin.settings.deviceName, color: colorFor(plugin.settings.deviceName) }, stillValid)
-            .then((d) => {
-              if (t !== this.token || !d) return d?.();
-              this.detach = d;
-            })
-            .catch(() => {});
-        }
-        teardown() {
-          this.token++;
-          this.detach?.();
-          this.detach = null;
-        }
-        destroy() {
-          this.teardown();
-        }
-      },
-    );
   }
 
   private async restoreCommand(): Promise<void> {
