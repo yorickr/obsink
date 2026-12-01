@@ -9,7 +9,7 @@ use axum::routing::{get, post, put};
 use db::Db;
 use obsync_protocol::frames::Entry;
 use obsync_protocol::ids::sha256_hex;
-use obsync_protocol::time::now_secs;
+use obsync_protocol::time::{fmt_utc, now_secs};
 use obsync_protocol::{routes, stdout};
 use rand::random;
 use std::path::PathBuf;
@@ -91,24 +91,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(routes::WS, get(ws::handler))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
-}
-
-fn fmt_utc(secs: i64) -> String {
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    let z = days + 719468;
-    let (era, doe) = (z.div_euclid(146097), z.rem_euclid(146097));
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
 }
 
 pub fn gc_once(state: &AppState) -> usize {
