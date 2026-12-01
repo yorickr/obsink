@@ -1,8 +1,12 @@
+import { LoginRequired, type Auth } from "./auth";
+
 export type ConnState = "connecting" | "open" | "closed";
 
 export interface TransportOptions {
   url: string;
-  token: string;
+  auth: Auth;
+  /** The device must log in again. The transport stops retrying until reconnectNow. */
+  onLoginRequired?: (e: Error) => void;
   WebSocketCtor?: typeof WebSocket;
   onMessage: (m: any) => void;
   onOpen: () => void;
@@ -22,6 +26,9 @@ export class Transport {
   private timer: ReturnType<typeof setInterval> | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private failsBeforeReady = 0;
+  private reauthTimer: ReturnType<typeof setTimeout> | null = null;
+  private needFresh = false;
+  private gen = 0;
 
   constructor(private o: TransportOptions) {}
 
@@ -31,7 +38,7 @@ export class Transport {
 
   start(): void {
     this.stopped = false;
-    this.open();
+    void this.open();
   }
 
   stop(): void {
@@ -45,12 +52,15 @@ export class Transport {
     if (this.retry) clearTimeout(this.retry);
     this.teardown();
     this.attempt = 0;
-    this.open();
+    void this.open();
   }
 
   private teardown(): void {
+    this.gen++;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.reauthTimer) clearTimeout(this.reauthTimer);
+    this.reauthTimer = null;
     const ws = this.ws;
     this.ws = null;
     const wasReady = this.ready;
@@ -66,20 +76,45 @@ export class Transport {
     if (wasReady || ws) this.o.onClose(this.failsBeforeReady >= 3);
   }
 
-  private open(): void {
+  private retryLater(): void {
+    if (this.stopped) return;
+    const delay = Math.min(30000, 500 * 2 ** this.attempt++);
+    this.retry = setTimeout(() => void this.open(), delay);
+  }
+
+  private authFailed(e: unknown): boolean {
+    if (!(e instanceof LoginRequired)) return false;
+    this.o.onLoginRequired?.(e);
+    return true;
+  }
+
+  private async open(): Promise<void> {
+    const gen = ++this.gen;
+    let session: string;
+    try {
+      session = await this.o.auth.session(this.needFresh);
+    } catch (e) {
+      if (gen !== this.gen || this.stopped) return;
+      if (!this.authFailed(e)) this.retryLater();
+      return;
+    }
+    if (gen !== this.gen || this.stopped) return;
     const Ctor = this.o.WebSocketCtor ?? WebSocket;
     const ws = new Ctor(this.o.url);
     this.ws = ws;
-    ws.onopen = () => ws.send(JSON.stringify({ t: "auth", token: this.o.token }));
+    ws.onopen = () => ws.send(JSON.stringify({ t: "auth", session }));
     ws.onmessage = (ev) => {
       this.lastSeen = Date.now();
       const m = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer));
       if (m.t === "pong") return;
+      if (m.t === "reauthed") return this.scheduleReauth();
       if (m.t === "ready" && !this.ready) {
         this.ready = true;
         this.attempt = 0;
         this.failsBeforeReady = 0;
+        this.needFresh = false;
         this.startPing();
+        this.scheduleReauth();
         this.o.onMessage(m);
         this.o.onOpen();
         return;
@@ -94,15 +129,30 @@ export class Transport {
     };
     const lost = () => {
       if (this.ws !== ws) return;
-      if (!this.ready) this.failsBeforeReady++;
-      this.teardown();
-      if (!this.stopped) {
-        const delay = Math.min(30000, 500 * 2 ** this.attempt++);
-        this.retry = setTimeout(() => this.open(), delay);
+      if (!this.ready) {
+        this.failsBeforeReady++;
+        this.needFresh = true;
       }
+      this.teardown();
+      this.retryLater();
     };
     ws.onclose = lost;
     ws.onerror = lost;
+  }
+
+  /** Logs in again about 60 s before the session ends and sends `reauth` on the open socket. */
+  private scheduleReauth(): void {
+    if (this.reauthTimer) clearTimeout(this.reauthTimer);
+    const gen = this.gen;
+    const run = async () => {
+      try {
+        const session = await this.o.auth.session(true);
+        if (gen === this.gen) this.send({ t: "reauth", session });
+      } catch (e) {
+        if (gen === this.gen && !this.authFailed(e)) this.reauthTimer = setTimeout(() => void run(), 5000);
+      }
+    };
+    this.reauthTimer = setTimeout(() => void run(), Math.max(500, this.o.auth.refreshAt - Date.now()));
   }
 
   private startPing(): void {

@@ -1,3 +1,5 @@
+import type { Auth } from "./auth";
+
 export interface HttpResponse {
   status: number;
   bytes: Uint8Array;
@@ -13,7 +15,7 @@ export const fetchHttp: Http = {
     const headers = { ...(opts?.headers ?? {}) };
     let body: BodyInit | undefined;
     if (typeof opts?.body === "string") {
-      headers["content-type"] = "application/json";
+      headers["content-type"] ??= "application/json";
       body = opts.body;
     } else if (opts?.body) {
       body = new Uint8Array(opts.body).buffer as ArrayBuffer;
@@ -29,44 +31,43 @@ export const fetchHttp: Http = {
 };
 
 export class Api {
-  constructor(private http: Http, private base: string, private token: string | null) {}
+  constructor(private http: Http, private base: string, private auth: Auth | null) {}
 
   private url(p: string): string {
     return this.base.replace(/\/+$/, "") + p;
   }
 
-  private auth(): Record<string, string> {
-    return this.token ? { authorization: `Bearer ${this.token}` } : {};
-  }
-
-  async pair(code: string, name: string): Promise<{ device_id: string; token: string }> {
-    const r = await this.http.request("POST", this.url("/pair"), { body: JSON.stringify({ code, name }) });
-    if (r.status !== 200) throw new Error(`pairing failed (${r.status})`);
-    return r.json();
+  /** Sends with the current session. On 401 it logs in again and retries one time. */
+  private async call(method: string, p: string, body?: Uint8Array | string): Promise<HttpResponse> {
+    for (let fresh = false; ; fresh = true) {
+      const headers: Record<string, string> = this.auth ? { authorization: `Bearer ${await this.auth.session(fresh)}` } : {};
+      const r = await this.http.request(method, this.url(p), { headers, body });
+      if (r.status !== 401 || !this.auth || fresh) return r;
+    }
   }
 
   async getVault(): Promise<{ initialized: boolean; salt: string | null; kdf: { opslimit: number; memlimit: number } | null; key_check: string | null }> {
-    const r = await this.http.request("GET", this.url("/vault"), { headers: this.auth() });
+    const r = await this.call("GET", "/vault");
     if (r.status !== 200) throw new Error(`vault request failed (${r.status})`);
     return r.json();
   }
 
   async putVault(v: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
-    const r = await this.http.request("PUT", this.url("/vault"), { headers: this.auth(), body: JSON.stringify(v) });
+    const r = await this.call("PUT", "/vault", JSON.stringify(v));
     if (r.status === 409) return false;
     if (r.status !== 204) throw new Error(`vault init failed (${r.status})`);
     return true;
   }
 
   async putBlob(hash: string, data: Uint8Array): Promise<void> {
-    const head = await this.http.request("HEAD", this.url(`/blob/${hash}`), { headers: this.auth() });
+    const head = await this.call("HEAD", `/blob/${hash}`);
     if (head.status === 200) return;
-    const r = await this.http.request("PUT", this.url(`/blob/${hash}`), { headers: this.auth(), body: data });
+    const r = await this.call("PUT", `/blob/${hash}`, data);
     if (r.status !== 204) throw new Error(`blob upload failed (${r.status})`);
   }
 
   async getBlob(hash: string): Promise<Uint8Array> {
-    const r = await this.http.request("GET", this.url(`/blob/${hash}`), { headers: this.auth() });
+    const r = await this.call("GET", `/blob/${hash}`);
     if (r.status !== 200) throw new Error(`blob download failed (${r.status})`);
     return r.bytes;
   }

@@ -11,6 +11,7 @@ import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
+import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
@@ -32,7 +33,7 @@ export interface EngineOptions {
   codec: Codec;
   http: Http;
   baseUrl: string;
-  token: string;
+  auth: Auth;
   deviceName: string;
   vaultId: string;
   settings: () => ClassifyOptions;
@@ -129,11 +130,12 @@ export class SyncEngine {
 
   constructor(opts: EngineOptions) {
     this.o = opts;
-    this.api = new Api(opts.http, opts.baseUrl, opts.token);
+    this.api = new Api(opts.http, opts.baseUrl, opts.auth);
     const url = opts.baseUrl.replace(/\/+$/, "").replace(/^http/, "ws") + "/ws";
     this.tr = new Transport({
       url,
-      token: opts.token,
+      auth: opts.auth,
+      onLoginRequired: () => this.setStatus("error", "log in again"),
       WebSocketCtor: opts.WebSocketCtor,
       onMessage: (m) => this.enqueue(m),
       onOpen: () => void this.resync(),
