@@ -34,6 +34,12 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 - The server keeps the newest 20 snapshots per doc (`OBSINK_SNAPSHOT_RETENTION`).
 - A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
+- The restore dialog shows a line diff of the chosen version against the current text of the open document before it restores. The diff module is `plugin/src/linediff.ts`.
+
+## Plugin activity log
+
+- The engine keeps the last 500 sync events in memory: `push`, `pull`, `create`, `delete`, `rename`, `conflict`, `snapshot`, `restore`, `error`, `connect`, `disconnect`. The log holds no file content and resets on restart.
+- "Show sync activity" and a click on the status bar item open the list. "Sync info for this file" shows the state, the server sequence, the snapshot sequence, the server versions, and the last 20 events of one file.
 
 ## CLI mass-delete guard
 

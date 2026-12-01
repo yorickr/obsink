@@ -16,6 +16,48 @@ import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
 
+export type ActivityKind = "push" | "pull" | "create" | "delete" | "rename" | "conflict" | "snapshot" | "restore" | "error" | "connect" | "disconnect";
+
+export interface ActivityEvent {
+  time: number;
+  kind: ActivityKind;
+  path?: string;
+  size?: number;
+  seq?: number;
+  message?: string;
+}
+
+export interface VersionInfo {
+  upto: number;
+  created: number;
+  size: number;
+}
+
+export type FileState = "synced" | "unpushed edits" | "not loaded";
+
+export interface FileInfo {
+  path: string;
+  type: FileType;
+  state: FileState;
+  cursor: number | null;
+  snapshot: number | null;
+  versions: VersionInfo[];
+  versionsError: string | null;
+  events: ActivityEvent[];
+}
+
+export interface EngineSummary {
+  status: Status;
+  working: number;
+  unsynced: number;
+  known: number;
+  lastSync: number | null;
+  lastError: { time: number; message: string } | null;
+}
+
+const ACTIVITY_LIMIT = 500;
+const FILE_EVENTS = 20;
+
 export interface FileRec {
   file: string;
   type: FileType;
@@ -38,6 +80,7 @@ export interface EngineOptions {
   vaultId: string;
   settings: () => ClassifyOptions;
   onStatus?: (s: Status, detail?: string) => void;
+  onActivity?: (e: ActivityEvent) => void;
   WebSocketCtor?: typeof WebSocket;
   compactAfter?: number;
   quietMs?: number;
@@ -120,6 +163,10 @@ export class SyncEngine {
   private epoch = 0;
   private ready = false;
   private busy = 0;
+  private working = new Map<string, number>();
+  private events: ActivityEvent[] = [];
+  private lastSync: number | null = null;
+  private lastError: { time: number; message: string } | null = null;
   private status: Status = "offline";
   private evictTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = true;
@@ -138,7 +185,10 @@ export class SyncEngine {
       onLoginRequired: () => this.setStatus("error", "log in again"),
       WebSocketCtor: opts.WebSocketCtor,
       onMessage: (m) => this.enqueue(m),
-      onOpen: () => void this.resync(),
+      onOpen: () => {
+        this.emit("connect");
+        void this.resync();
+      },
       onClose: (authFailed) => this.onClose(authFailed),
     });
   }
@@ -161,14 +211,77 @@ export class SyncEngine {
     this.o.onStatus?.(s, detail);
   }
 
-  private begin(): void {
+  private begin(id?: string): void {
     this.busy++;
+    if (id) this.working.set(id, (this.working.get(id) ?? 0) + 1);
     this.setStatus("syncing");
   }
 
-  private end(): void {
+  private end(id?: string): void {
     this.busy = Math.max(0, this.busy - 1);
-    if (this.busy === 0 && this.tr.connected) this.setStatus("connected");
+    if (id) {
+      const n = (this.working.get(id) ?? 0) - 1;
+      if (n > 0) this.working.set(id, n);
+      else this.working.delete(id);
+    }
+    if (this.busy === 0 && this.tr.connected) {
+      this.lastSync = Date.now();
+      this.setStatus("connected");
+    }
+  }
+
+  private emit(kind: ActivityKind, o: { path?: string; size?: number; seq?: number; message?: string } = {}): void {
+    const e: ActivityEvent = { time: Date.now(), kind, ...o };
+    this.events.push(e);
+    if (this.events.length > ACTIVITY_LIMIT) this.events.splice(0, this.events.length - ACTIVITY_LIMIT);
+    if (kind === "error") this.lastError = { time: e.time, message: o.message ?? "" };
+    this.o.onActivity?.(e);
+  }
+
+  private pathOf(id: string): string {
+    return this.files.get(id)?.path ?? id;
+  }
+
+  activity(): ActivityEvent[] {
+    return [...this.events].reverse();
+  }
+
+  summary(): EngineSummary {
+    const unsynced = new Set<string>();
+    for (const set of [this.dirty, this.pendingIdx, this.blobPending]) for (const id of set) if (this.files.has(id)) unsynced.add(id);
+    let known = 0;
+    for (const r of this.files.values()) if (!r.deleted) known++;
+    return { status: this.status, working: this.working.size, unsynced: unsynced.size, known, lastSync: this.lastSync, lastError: this.lastError };
+  }
+
+  async fileInfo(path: string): Promise<FileInfo | null> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted) return null;
+    const id = rec.file;
+    let state: FileState;
+    if (this.dirty.has(id) || this.pendingIdx.has(id) || this.blobPending.has(id) || rec.rev === 0) state = "unpushed edits";
+    else if (isDocType(rec.type) && !this.docs.has(id)) state = "not loaded";
+    else state = "synced";
+    let versions: VersionInfo[] = [];
+    let versionsError: string | null = null;
+    if (isDocType(rec.type)) {
+      try {
+        versions = await this.listVersions(path);
+      } catch (e) {
+        versionsError = (e as Error).message;
+      }
+    }
+    const events = this.activity()
+      .filter((e) => e.path === rec.path)
+      .slice(0, FILE_EVENTS);
+    return { path: rec.path, type: rec.type, state, cursor: this.cursors.get(id) ?? null, snapshot: this.snapUpto.get(id) ?? null, versions, versionsError, events };
+  }
+
+  async currentText(path: string): Promise<string> {
+    const rec = this.recByPath(path);
+    if (!rec || !rec.format || rec.deleted) throw new Error("unknown file");
+    const st = await this.load(rec.file);
+    return renderFile(st.ydoc, rec.format, null);
   }
 
   async start(): Promise<void> {
@@ -230,6 +343,9 @@ export class SyncEngine {
     this.pullWaiters.clear();
     this.pulling.clear();
     this.busy = 0;
+    this.working.clear();
+    if (authFailed) this.emit("error", { message: "authentication failed" });
+    this.emit("disconnect");
     if (!this.stopped) this.setStatus(authFailed ? "error" : "offline", authFailed ? "authentication failed" : undefined);
   }
 
@@ -370,7 +486,7 @@ export class SyncEngine {
     const ver = st.ver;
     this.log("push", this.files.get(st.id)?.path, u.length);
     const data = b64enc(this.o.codec.seal("update", st.id, u));
-    this.begin();
+    this.begin(st.id);
     try {
       const r = await this.tr.request({ t: "push", doc: st.id, data });
       if (r.t !== "ack") throw new Error(r.message ?? "push failed");
@@ -380,10 +496,12 @@ export class SyncEngine {
         this.dirty.delete(st.id);
         void this.o.kv.del("dirty:" + st.id);
       }
+      this.emit("push", { path: this.pathOf(st.id), size: u.length, seq: r.seq });
       this.noteSeq(st.id, r.seq);
-    } catch {
+    } catch (e) {
+      this.emit("error", { path: this.pathOf(st.id), message: (e as Error).message });
     } finally {
-      this.end();
+      this.end(st.id);
     }
   }
 
@@ -435,6 +553,7 @@ export class SyncEngine {
         break;
       case "error":
         this.log("server error", m.message);
+        this.emit("error", { message: m.message });
         break;
     }
   }
@@ -453,6 +572,7 @@ export class SyncEngine {
     }
     Y.applyUpdate(st.ydoc, bytes, REMOTE);
     this.log("remote", rec.path, m.t, m.seq ?? m.upto);
+    this.emit("pull", { path: rec.path, size: bytes.length, seq: m.seq ?? m.upto, message: m.t === "snapshot" ? "snapshot" : undefined });
     this.pullDirty.add(m.doc);
     const cur = this.cursors.get(m.doc) ?? 0;
     if (m.t === "snapshot") {
@@ -537,6 +657,7 @@ export class SyncEngine {
       await this.downloadMissingBlobs(alive);
     } catch (e) {
       this.log("resync failed", e);
+      this.emit("error", { message: "resync failed: " + (e as Error).message });
     } finally {
       this.end();
     }
@@ -570,7 +691,7 @@ export class SyncEngine {
   }
 
   private async sendIndexPut(rec: FileRec, ver: number): Promise<void> {
-    this.begin();
+    this.begin(rec.file);
     try {
       const r = await this.tr.request({
         t: "index_put",
@@ -598,8 +719,9 @@ export class SyncEngine {
       }
     } catch (e) {
       this.log("index put failed", e);
+      this.emit("error", { path: rec.path, message: "index put failed: " + (e as Error).message });
     } finally {
-      this.end();
+      this.end(rec.file);
     }
   }
 
@@ -625,6 +747,7 @@ export class SyncEngine {
       return;
     }
     const newPath = this.uniquePath(cur.path);
+    this.emit("conflict", { path: newPath, message: `renamed from ${cur.path}` });
     await this.renameLocal(cur.path, newPath);
     if (this.byPathKey.get(cur.pathKey) === cur.file) this.byPathKey.delete(cur.pathKey);
     cur.path = newPath;
@@ -649,6 +772,7 @@ export class SyncEngine {
   }
 
   private async adopt(mine: FileRec, otherId: string): Promise<void> {
+    this.emit("conflict", { path: mine.path, message: "adopted the remote file" });
     this.pendingIdx.delete(mine.file);
     this.pendingIdxVer.delete(mine.file);
     await this.o.kv.del("pidx:" + mine.file);
@@ -700,8 +824,13 @@ export class SyncEngine {
       rev: e.rev,
     };
     if (old && !old.deleted) {
-      if (rec.deleted) await this.removeLocal(old);
-      else if (old.path !== rec.path) await this.renameLocal(old.path, rec.path);
+      if (rec.deleted) {
+        this.emit("delete", { path: old.path, message: "remote" });
+        await this.removeLocal(old);
+      } else if (old.path !== rec.path) {
+        this.emit("rename", { path: rec.path, message: `from ${old.path}` });
+        await this.renameLocal(old.path, rec.path);
+      }
     }
     if (old && !old.deleted && this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);
     const holderId = rec.deleted ? undefined : this.byPathKey.get(rec.pathKey);
@@ -714,6 +843,7 @@ export class SyncEngine {
       if (holder.type === "note" || holder.type === "canvas") await job;
     }
     if (rec.deleted) return;
+    if (!old || old.deleted) this.emit("create", { path: rec.path, message: "remote" });
     if (isDocType(rec.type)) {
       if (!old || old.deleted) {
         if (this.tr.connected) void this.pull(rec.file);
@@ -784,6 +914,7 @@ export class SyncEngine {
           await this.localDeleted(rec);
           return this.debounceLocal(to);
         }
+        this.emit("rename", { path: to, message: `from ${rec.path}` });
         this.byPathKey.delete(rec.pathKey);
         rec.path = to;
         rec.pathKey = this.o.codec.pathKey(to);
@@ -818,6 +949,7 @@ export class SyncEngine {
   }
 
   private async localDeleted(rec: FileRec): Promise<void> {
+    this.emit("delete", { path: rec.path, message: "local" });
     rec.deleted = true;
     this.byPathKey.delete(rec.pathKey);
     this.setLastHash(rec.file, undefined);
@@ -845,7 +977,10 @@ export class SyncEngine {
         ok = await this.uploadBlob(rec);
       }
     });
-    if (ok) await this.putIndex(rec);
+    if (ok) {
+      this.emit("create", { path, size: (await this.o.fs.stat(path))?.size, message: "local" });
+      await this.putIndex(rec);
+    }
   }
 
   async scan(): Promise<void> {
@@ -1111,6 +1246,7 @@ export class SyncEngine {
         return;
       }
       const alt = this.uniquePath(rec.path);
+      this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
       await this.renameLocal(rec.path, alt);
       this.debounceLocal(alt);
       await this.writeBlobLocal(rec, remote);
@@ -1206,11 +1342,15 @@ export class SyncEngine {
     this.compacting.add(id);
     void (async () => {
       try {
-        const data = b64enc(this.o.codec.seal("snapshot", id, Y.encodeStateAsUpdate(st.ydoc)));
-        const r = await this.tr.request({ t: "snapshot", doc: id, upto: cur, data });
-        if (r.t === "ack") this.setSnap(id, cur);
+        const sealed = this.o.codec.seal("snapshot", id, Y.encodeStateAsUpdate(st.ydoc));
+        const r = await this.tr.request({ t: "snapshot", doc: id, upto: cur, data: b64enc(sealed) });
+        if (r.t === "ack") {
+          this.setSnap(id, cur);
+          this.emit("snapshot", { path: this.pathOf(id), size: sealed.length, seq: cur });
+        }
       } catch (e) {
         this.log("compaction failed", id, e);
+        this.emit("error", { path: this.pathOf(id), message: "compaction failed: " + (e as Error).message });
       } finally {
         this.compacting.delete(id);
       }
@@ -1230,7 +1370,7 @@ export class SyncEngine {
     return true;
   }
 
-  async listVersions(path: string): Promise<{ upto: number; created: number; size: number }[]> {
+  async listVersions(path: string): Promise<VersionInfo[]> {
     const rec = this.recByPath(path);
     if (!rec || rec.deleted || !isDocType(rec.type)) return [];
     const r = await this.tr.request({ t: "versions", doc: rec.file });
@@ -1258,6 +1398,7 @@ export class SyncEngine {
       const st = await this.load(rec.file);
       applyFile(st.ydoc, rec.format!, text, "restore");
     });
+    this.emit("restore", { path: rec.path, size: enc.encode(text).length, seq: upto });
     if (!this.docs.get(rec.file)?.bound) await this.reconcile(rec.file);
   }
 }

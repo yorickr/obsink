@@ -54,6 +54,8 @@ cd plugin && npm install && npm test
 - `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
 - `plugin/test/auth.test.ts`: the `auth.json` signature vectors with WebCrypto.
 - `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
+- `plugin/test/diff.test.ts`: the line diff module.
+- `plugin/test/observability.test.ts`: the activity log, the status summary, and the per-file info against the real server.
 - `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
 
 - `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsink` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
