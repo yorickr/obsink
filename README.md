@@ -254,6 +254,28 @@ The status bar shows: connected, syncing, offline, or error. "error: log in agai
 5. Run `obsync-server devices list`. It shows three devices: one `device_key`, two `oidc`.
 6. Edit a note on each device. The change shows on the two other devices.
 
+## Local OIDC test with Pocket ID
+
+`mise run backend` starts the server with Pocket ID as a local IdP (`docker/compose.oidc.yaml`).
+
+1. Start the backend:
+   ```
+   mise run backend
+   ```
+   `docker/oidc-seed.sh` makes the public client `obsync` and the user `dev` in Pocket ID. It writes the `sub` of `dev` to `docker/oidc.env`. It prints a one-time login link for `dev`, valid for 1 hour.
+2. Open the link to log in to Pocket ID as `dev`. For a new link, run `docker/oidc-seed.sh`.
+3. CLI:
+   ```
+   mise run cli login --server http://127.0.0.1:8787 --name laptop
+   mise run cli unlock
+   mise run cli sync ./vault
+   ```
+   `login` prints a URL and a code. Open the URL in the browser where `dev` is logged in, and approve the code.
+4. Plugin: enter the server URL `http://127.0.0.1:8787` and press "Log in with localhost".
+5. Stop the backend: `mise run backend:down`. The Pocket ID data stays in the `pocket-id-data` volume.
+
+The server shares the network of Pocket ID, so the issuer URL `http://localhost:1411` is the same in the container and in the browser. Caddy cannot reach `obsync` in this setup.
+
 ## Tests
 
 ```
