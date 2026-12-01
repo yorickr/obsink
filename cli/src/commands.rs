@@ -364,6 +364,13 @@ pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
         Some(o) => println!("login:   oidc ({})", o.issuer),
         None => println!("login:   {}", pairing.method),
     }
+    match cfg.master_key() {
+        Ok(k) => {
+            use sha2::Digest;
+            println!("key:     {}", &hex::encode(sha2::Sha256::digest(k))[..16]);
+        }
+        Err(_) => println!("key:     not unlocked"),
+    }
     if profiles.is_empty() {
         println!("no synced folders");
         return Ok(());
