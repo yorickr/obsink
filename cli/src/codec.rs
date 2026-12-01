@@ -171,6 +171,10 @@ pub fn apply_text_diff(txn: &mut TransactionMut, text: &TextRef, next: &str) -> 
     true
 }
 
+pub fn sv_bytes(doc: &Doc) -> Vec<u8> {
+    doc.transact().state_vector().encode_v1()
+}
+
 pub fn empty_sv() -> Vec<u8> {
     StateVector::default().encode_v1()
 }
