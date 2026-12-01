@@ -21,8 +21,8 @@ pub fn try_spawn_server(
     env: &[(&str, &str)],
 ) -> Option<(Child, Option<String>)> {
     let mut child = Command::new(bin)
-        .env("OBSYNC_DATA", data_dir)
-        .env("OBSYNC_BIND", format!("127.0.0.1:{port}"))
+        .env("OBSINK_DATA", data_dir)
+        .env("OBSINK_BIND", format!("127.0.0.1:{port}"))
         .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -19,9 +19,9 @@ export async function getAuthConfig(http: Http, base: string): Promise<AuthConfi
   return r.json();
 }
 
-/** "obsync-auth-v1" || 0x00 || device_id || 0x00 || nonce */
+/** "obsink-auth-v1" || 0x00 || device_id || 0x00 || nonce */
 export function signedMessage(deviceId: string, nonce: Uint8Array): Uint8Array {
-  const head = new TextEncoder().encode(`obsync-auth-v1\0${deviceId}\0`);
+  const head = new TextEncoder().encode(`obsink-auth-v1\0${deviceId}\0`);
   const out = new Uint8Array(head.length + nonce.length);
   out.set(head);
   out.set(nonce, head.length);

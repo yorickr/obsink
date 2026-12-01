@@ -8,9 +8,9 @@ use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use obsync_protocol::auth::{discovery_url, new_signing_key};
-use obsync_protocol::stdout::ISSUER;
-use obsync_protocol::time::now_secs;
+use obsink_protocol::auth::{discovery_url, new_signing_key};
+use obsink_protocol::stdout::ISSUER;
+use obsink_protocol::time::now_secs;
 use p256::pkcs8::EncodePrivateKey;
 use rand::random;
 use serde::Deserialize;
@@ -223,7 +223,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let st = Arc::new(St {
-        aud: std::env::var("MOCK_AUD").unwrap_or_else(|_| "obsync".into()),
+        aud: std::env::var("MOCK_AUD").unwrap_or_else(|_| "obsink".into()),
         sub: std::env::var("MOCK_SUB").unwrap_or_else(|_| "user-1".into()),
         issuer: issuer.clone(),
         keys: [make_key("k1"), make_key("k2")],

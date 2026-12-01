@@ -4,10 +4,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 
-/// The bytes a device signs: "obsync-auth-v1" || 0x00 || device_id || 0x00 || nonce.
+/// The bytes a device signs: "obsink-auth-v1" || 0x00 || device_id || 0x00 || nonce.
 pub fn signed_message(device_id: &str, nonce: &[u8]) -> Vec<u8> {
     [
-        b"obsync-auth-v1\0".as_slice(),
+        b"obsink-auth-v1\0".as_slice(),
         device_id.as_bytes(),
         b"\0",
         nonce,

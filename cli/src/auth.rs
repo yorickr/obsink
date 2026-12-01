@@ -6,10 +6,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
-use obsync_protocol::auth::{discovery_url, sign};
-use obsync_protocol::http::{ChallengeReq, ChallengeResp, LoginReq, LoginResp};
-use obsync_protocol::routes;
-use obsync_protocol::time::now_secs;
+use obsink_protocol::auth::{discovery_url, sign};
+use obsink_protocol::http::{ChallengeReq, ChallengeResp, LoginReq, LoginResp};
+use obsink_protocol::routes;
+use obsink_protocol::time::now_secs;
 use p256::ecdsa::SigningKey;
 use serde::Deserialize;
 use serde_json::Value;
@@ -30,7 +30,7 @@ pub struct Session {
 
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent("obsync")
+        .user_agent("obsink")
         .connect_timeout(Duration::from_secs(10))
         .build()
         .expect("http client")
@@ -119,7 +119,7 @@ impl Auth {
         let body = match &p.oidc {
             None => {
                 let Some(hexkey) = self.cfg.secret(DEVICE_KEY) else {
-                    return relogin("no device key. Run `obsync pair` first.");
+                    return relogin("no device key. Run `obsink pair` first.");
                 };
                 let key = SigningKey::from_slice(&hex::decode(hexkey)?)
                     .map_err(|_| anyhow!("stored device key is damaged"))?;
@@ -156,7 +156,7 @@ impl Auth {
     /// Trades the stored refresh token for a new access token. Keeps a rotated refresh token.
     async fn refresh(&self, o: &OidcCfg) -> Result<String> {
         let Some(rt) = self.cfg.secret(REFRESH_TOKEN) else {
-            return relogin("no refresh token. Run `obsync login` again.");
+            return relogin("no refresh token. Run `obsink login` again.");
         };
         let r = self
             .http
@@ -170,7 +170,7 @@ impl Auth {
             .await?;
         if r.status().is_client_error() {
             return relogin(
-                "the identity provider refused the refresh token. Run `obsync login` again.",
+                "the identity provider refused the refresh token. Run `obsink login` again.",
             );
         }
         if !r.status().is_success() {
@@ -184,7 +184,7 @@ impl Auth {
     }
 }
 
-// ---------- obsync login ----------
+// ---------- obsink login ----------
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value> {
     let r = http.get(url).send().await?;

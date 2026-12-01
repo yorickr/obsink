@@ -34,8 +34,8 @@ sequenceDiagram
     else code valid (one use only)
         S->>DB: add_device(id, name, pubkey, "device_key")
         S-->>P: {device_id}
-        P->>P: IndexedDB "live-vault-sync:<vaultId>" auth:key = CryptoKey
-        P->>P: saveLocalStorage("live-vault-sync:device-id", device_id)
+        P->>P: IndexedDB "obsink:<vaultId>" auth:key = CryptoKey
+        P->>P: saveLocalStorage("obsink:device-id", device_id)
     end
 ```
 
@@ -54,7 +54,7 @@ sequenceDiagram
     P->>P: state, code_verifier = getRandomValues (memory only)
     P->>B: window.open(authorize URL, code_challenge = S256(code_verifier))
     B->>I: user logs in
-    I-->>B: redirect obsidian://live-vault-sync/oauth?code&state
+    I-->>B: redirect obsidian://obsink/oauth?code&state
     B->>P: protocol handler
     alt state does not match
         P->>P: reject
@@ -81,7 +81,7 @@ sequenceDiagram
         A->>S: POST /auth/challenge {device_id}
         S->>S: nonce = 32 random bytes, valid 30 s, also for an unknown id
         S-->>A: {nonce}
-        A->>A: sig = ECDSA-P256-SHA256("obsync-auth-v1" 0 device_id 0 nonce)
+        A->>A: sig = ECDSA-P256-SHA256("obsink-auth-v1" 0 device_id 0 nonce)
         A->>S: POST /auth/login {method: "device_key", device_id, nonce, sig}
         S->>S: remove nonce, then check expiry, device_id, signature against pubkey
     else oidc
@@ -113,7 +113,7 @@ sequenceDiagram
     alt not initialized (first device)
         P->>P: salt = random, kdf = Argon2id interactive limits
         P->>P: master = Argon2id(passphrase, salt, kdf)
-        P->>P: key_check = seal("meta", "key_check", "obsidian-sync-key-check")
+        P->>P: key_check = seal("meta", "key_check", "obsink-key-check")
         P->>S: PUT /vault {salt, kdf, key_check}
         alt 409 (other device was first)
             P->>P: run unlock again (initialized path)
@@ -122,10 +122,10 @@ sequenceDiagram
         end
     else initialized
         P->>P: master = Argon2id(passphrase, salt, kdf)
-        P->>P: open(key_check) == "obsidian-sync-key-check"?
+        P->>P: open(key_check) == "obsink-key-check"?
         Note over P: decrypt fails: "wrong passphrase"
     end
-    P->>P: saveLocalStorage("live-vault-sync:key", hex(master))
+    P->>P: saveLocalStorage("obsink:key", hex(master))
 ```
 
 - `LiveVaultSync.unlock` is in `plugin/src/main.ts:113`.

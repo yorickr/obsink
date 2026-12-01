@@ -8,9 +8,9 @@ use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
-use obsync_protocol::frames::{ClientMsg, Entry, ServerMsg};
-use obsync_protocol::http::{AuthConfig, KdfParams, PairReq, PairResp, VaultInfo, VaultInit};
-use obsync_protocol::routes;
+use obsink_protocol::frames::{ClientMsg, Entry, ServerMsg};
+use obsink_protocol::http::{AuthConfig, KdfParams, PairReq, PairResp, VaultInfo, VaultInit};
+use obsink_protocol::routes;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 

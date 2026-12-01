@@ -20,7 +20,7 @@ The server never sees paths. It enforces uniqueness of the path key among non-de
 A device logs in with one of two methods and gets a session. A server enables one method or both.
 
 - Session: 32 random bytes, lowercase hex. The server keeps sessions in memory only: `session -> {device, method, expires}`. A restart drops all sessions. Clients then log in again.
-- Lifetime: `OBSYNC_SESSION_TTL_SECS` (default 3600). `expires` is a Unix time in seconds.
+- Lifetime: `OBSINK_SESSION_TTL_SECS` (default 3600). `expires` is a Unix time in seconds.
 - A session is valid only while its device row exists. A revoked device loses its sessions at its next request.
 - There is no long-lived device token.
 
@@ -31,7 +31,7 @@ Each device has its own P-256 key. The private key never leaves the device.
 - Algorithm: ECDSA P-256 with SHA-256.
 - Public key: uncompressed SEC1 point (65 bytes, first byte `0x04`), base64.
 - Signature: raw `r || s` (64 bytes, IEEE P1363), base64. This is the WebCrypto format.
-- Signed message: `"obsync-auth-v1" || 0x00 || device_id || 0x00 || nonce`. `device_id` is ASCII. `nonce` is the decoded 32 bytes. Vectors: `vectors/auth.json`.
+- Signed message: `"obsink-auth-v1" || 0x00 || device_id || 0x00 || nonce`. `device_id` is ASCII. `nonce` is the decoded 32 bytes. Vectors: `vectors/auth.json`.
 - A nonce is one-time and valid for 30 s. The server removes it before it checks it. The server keeps at most 10 000 open nonces and drops the oldest when full.
 - The server returns a nonce for an unknown `device_id` too. A caller cannot learn which device IDs exist.
 - Every failed login gives `401` with the same empty body.
@@ -43,7 +43,7 @@ The device logs in at an OpenID Connect identity provider (IdP). The server acce
 - The server reads `<issuer>/.well-known/openid-configuration` and the `jwks_uri` at start. It fetches the JWKS again for an unknown `kid`, at most one time per minute.
 - Checks: the signature (`RS256`, `ES256` or `EdDSA` only), `iss` equals the issuer, `aud` contains the audience, `exp` and `nbf` with 60 s skew, `sub` is in the allowlist. Any failure, or an opaque token, gives `401`.
 - `device_id` is 16 random bytes, hex, made once by the client. The session device is `oidc:<device_id>`. The server stores the device row on each login.
-- Plugin: authorization code with PKCE S256, redirect `obsidian://live-vault-sync/oauth`. CLI: device grant (RFC 8628), or PKCE with a loopback redirect `http://127.0.0.1:<port>/callback`.
+- Plugin: authorization code with PKCE S256, redirect `obsidian://obsink/oauth`. CLI: device grant (RFC 8628), or PKCE with a loopback redirect `http://127.0.0.1:<port>/callback`.
 - The client keeps the refresh token and gets a new access token before each session login.
 
 ## HTTP
@@ -52,7 +52,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 
 - `GET /health` -> `200 ok`.
 - `GET /auth/config` -> `{"methods": ["device_key", "oidc"], "oidc": {"issuer", "client_id", "scopes"} | null}`. Only enabled methods are listed.
-- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `404` when `device_key` is off. The code is one-time and valid for 15 minutes. After 10 wrong codes the server clears all codes (`429`). The server prints a fresh code at start and via `obsync-server pairing-code`.
+- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `404` when `device_key` is off. The code is one-time and valid for 15 minutes. After 10 wrong codes the server clears all codes (`429`). The server prints a fresh code at start and via `obsink-server pairing-code`.
 - `POST /auth/challenge` body `{"device_id"}` -> `{"nonce": b64}`. `404` when `device_key` is off.
 - `POST /auth/login` body `{"method": "device_key", "device_id", "nonce", "sig"}` or `{"method": "oidc", "access_token", "device_id", "name"}` -> `{"session", "expires"}`, or `401`.
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
@@ -114,5 +114,5 @@ A client that has applied all updates up to `seq = N` encodes the full doc state
 ## Encryption envelope (`vectors/crypto.json`)
 
 `envelope = 0x01 || nonce(24) || XChaCha20-Poly1305-IETF(key, nonce, plaintext, aad)`. The AAD is the ASCII string `kind:id` where kind is `update`, `snapshot`, `blob`, `meta` or `awareness`, and id is the doc ID, file ID, or empty.
-Key: Argon2id (libsodium `crypto_pwhash`, `ALG_ARGON2ID13`) of the passphrase with the vault salt gives a 32-byte master key. Subkeys come from `crypto_kdf_derive_from_key(32, id, "obsyncv1", master)`: id 1 content key, id 2 path-key key.
-`key_check` is the envelope of the ASCII text `obsidian-sync-key-check` with AAD `meta:key_check`.
+Key: Argon2id (libsodium `crypto_pwhash`, `ALG_ARGON2ID13`) of the passphrase with the vault salt gives a 32-byte master key. Subkeys come from `crypto_kdf_derive_from_key(32, id, "obsinkv1", master)`: id 1 content key, id 2 path-key key.
+`key_check` is the envelope of the ASCII text `obsink-key-check` with AAD `meta:key_check`.

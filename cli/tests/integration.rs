@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::*;
-use obsync_protocol::testkit::issuer;
+use obsink_protocol::testkit::issuer;
 use serde_json::Value;
 
 fn json_eq(a: &str, b: &str) -> bool {
@@ -373,7 +373,7 @@ fn wrong_passphrase_exits_3_and_stores_nothing() {
     let st = c
         .cmd()
         .arg("unlock")
-        .env("OBSYNC_PASSPHRASE", "not the passphrase")
+        .env("OBSINK_PASSPHRASE", "not the passphrase")
         .stderr(Stdio::null())
         .status()
         .unwrap();
@@ -518,13 +518,13 @@ fn run_measured(mut cmd: std::process::Command) -> (std::process::ExitStatus, u6
 
 #[cfg(target_os = "linux")]
 fn file_hash(p: &std::path::Path) -> String {
-    obsync::fs::sha256_file(p).unwrap()
+    obsink::fs::sha256_file(p).unwrap()
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn large_attachment_syncs_with_bounded_memory() {
-    let s = Server::start_with(&[("OBSYNC_MAX_BLOB_MB", "512")]);
+    let s = Server::start_with(&[("OBSINK_MAX_BLOB_MB", "512")]);
     let a = Dev::new(&s, "A");
     let b = Dev::new(&s, "B");
     {
@@ -559,7 +559,7 @@ fn large_attachment_syncs_with_bounded_memory() {
 fn history_and_restore() {
     let s = Server::start();
     let mut a = Dev::new(&s, "A");
-    a.env.push(("OBSYNC_COMPACT_AFTER".into(), "1".into()));
+    a.env.push(("OBSINK_COMPACT_AFTER".into(), "1".into()));
     let b = Dev::new(&s, "B");
     a.write("h.md", "version one\n");
     a.once();
@@ -640,7 +640,7 @@ fn remote_path_traversal_is_rejected_and_nothing_escapes() {
 #[test]
 fn ignore_file_and_junk_are_not_synced() {
     let (_s, a, b) = pair();
-    a.write(".obsyncignore", "private/\n*.log\n");
+    a.write(".obsinkignore", "private/\n*.log\n");
     a.write("private/s.md", "secret\n");
     a.write("run.log", "log\n");
     a.write("swap.md.swp", "x");
@@ -655,9 +655,9 @@ fn ignore_file_and_junk_are_not_synced() {
 fn oidc_login_with_device_grant_syncs_with_a_paired_device() {
     let iss = issuer(std::path::Path::new(SERVER_DIR));
     let s = Server::start_with(&[
-        ("OBSYNC_OIDC_ISSUER", &iss.url),
-        ("OBSYNC_OIDC_CLIENT_ID", "obsync"),
-        ("OBSYNC_OIDC_ALLOWED_SUBS", "user-1"),
+        ("OBSINK_OIDC_ISSUER", &iss.url),
+        ("OBSINK_OIDC_CLIENT_ID", "obsink"),
+        ("OBSINK_OIDC_ALLOWED_SUBS", "user-1"),
     ]);
     let a = Dev::new(&s, "A");
     let o = Dev::unpaired(&s, "O");
@@ -704,7 +704,7 @@ fn oidc_login_with_device_grant_syncs_with_a_paired_device() {
     assert_eq!(a.read("from-o.md").as_deref(), Some("hello from o\n"));
     let list = std::process::Command::new(server_bin())
         .args(["devices", "list"])
-        .env("OBSYNC_DATA", s.data.path())
+        .env("OBSINK_DATA", s.data.path())
         .output()
         .unwrap();
     let list = String::from_utf8_lossy(&list.stdout);
@@ -713,7 +713,7 @@ fn oidc_login_with_device_grant_syncs_with_a_paired_device() {
 
 #[test]
 fn live_socket_refreshes_its_session() {
-    let s = Server::start_with(&[("OBSYNC_SESSION_TTL_SECS", "3")]);
+    let s = Server::start_with(&[("OBSINK_SESSION_TTL_SECS", "3")]);
     let mut a = Dev::new(&s, "A");
     let b = Dev::new(&s, "B");
     a.start();

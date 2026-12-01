@@ -5,7 +5,7 @@ import { SodiumCodec } from "../src/crypto";
 import { b64enc } from "../src/util";
 import { cases } from "./model-cases";
 
-const VEC = process.env.OBSYNC_VECTORS!;
+const VEC = process.env.OBSINK_VECTORS!;
 const hexOf = (u: Uint8Array) => Buffer.from(u).toString("hex");
 const crypto = JSON.parse(readFileSync(`${VEC}/crypto.json`, "utf8"));
 const master = Uint8Array.from(Buffer.from(crypto.master_key_hex, "hex"));

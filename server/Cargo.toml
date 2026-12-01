@@ -1,10 +1,10 @@
 [package]
-name = "obsync-server"
+name = "obsink-server"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-obsync-protocol = { path = "../protocol" }
+obsink-protocol = { path = "../protocol" }
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
@@ -21,7 +21,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 
 [dev-dependencies]
-obsync-protocol = { path = "../protocol", features = ["testkit"] }
+obsink-protocol = { path = "../protocol", features = ["testkit"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 yrs = "0.28.2"

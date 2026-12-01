@@ -1,9 +1,9 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsync::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
-use obsync::crypto::{Codec, Kind, derive_master_key};
-use obsync::models::{Format, apply_file, content_equal, render_file};
-use obsync_protocol::http::KdfParams;
+use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
+use obsink::crypto::{Codec, Kind, derive_master_key};
+use obsink::models::{Format, apply_file, content_equal, render_file};
+use obsink_protocol::http::KdfParams;
 use serde_json::Value;
 use yrs::Doc;
 
@@ -180,7 +180,7 @@ fn sealed_snapshots_open_and_apply() {
 
 #[test]
 fn write_rust_vectors() {
-    if std::env::var("OBSYNC_WRITE_VECTORS").is_err() {
+    if std::env::var("OBSINK_WRITE_VECTORS").is_err() {
         return;
     }
     let v = load();

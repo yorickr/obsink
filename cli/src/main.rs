@@ -1,6 +1,6 @@
 use clap::Parser;
-use obsync::commands::{Cli, dispatch};
-use obsync::engine::Fatal;
+use obsink::commands::{Cli, dispatch};
+use obsink::engine::Fatal;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]

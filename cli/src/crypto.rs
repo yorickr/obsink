@@ -8,10 +8,10 @@ use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 
 use crate::paths::fold_path;
-use obsync_protocol::http::KdfParams;
+use obsink_protocol::http::KdfParams;
 
-const CTX: &[u8; 8] = b"obsyncv1";
-const KEY_CHECK_TEXT: &str = "obsidian-sync-key-check";
+const CTX: &[u8; 8] = b"obsinkv1";
+const KEY_CHECK_TEXT: &str = "obsink-key-check";
 const VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;

@@ -60,7 +60,7 @@ impl Store {
                 let v: i64 = v.parse().unwrap_or(0);
                 if v > SCHEMA_VERSION {
                     bail!(
-                        "state database has schema version {v}, this obsync knows version {SCHEMA_VERSION}. Update obsync."
+                        "state database has schema version {v}, this obsink knows version {SCHEMA_VERSION}. Update obsink."
                     );
                 }
             }

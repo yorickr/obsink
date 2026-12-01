@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 import { startServer, startIssuer, oidcEnv, oidcLogin, makeClient, makeMaster, waitFor, settle, type TestServer, type TestClient, type TestIssuer } from "./harness";
 
 const cliDir = new URL("../../cli/", import.meta.url).pathname;
-const cliBin = process.env.OBSYNC_CLI_BIN ?? join(cliDir, "target/debug/obsync");
-const serverBin = process.env.OBSYNC_SERVER_BIN ?? new URL("../../server/target/debug/obsync-server", import.meta.url).pathname;
+const cliBin = process.env.OBSINK_CLI_BIN ?? join(cliDir, "target/debug/obsink");
+const serverBin = process.env.OBSINK_SERVER_BIN ?? new URL("../../server/target/debug/obsink-server", import.meta.url).pathname;
 
 function ensureCli(): void {
   if (existsSync(cliBin)) return;
@@ -30,13 +30,13 @@ const cleanup: (() => Promise<void> | void)[] = [];
 
 async function startCli(method: "device_key" | "oidc" = "device_key"): Promise<Cli> {
   ensureCli();
-  const cfg = mkdtempSync(join(tmpdir(), "obsync-cli-cfg-"));
-  const folder = mkdtempSync(join(tmpdir(), "obsync-cli-vault-"));
-  const env = { ...process.env, OBSYNC_NO_KEYRING: "1", RUST_LOG: "obsync=info" };
+  const cfg = mkdtempSync(join(tmpdir(), "obsink-cli-cfg-"));
+  const folder = mkdtempSync(join(tmpdir(), "obsink-cli-vault-"));
+  const env = { ...process.env, OBSINK_NO_KEYRING: "1", RUST_LOG: "obsink=info" };
   if (method === "oidc") {
     execFileSync(cliBin, ["--config-dir", cfg, "login", "--server", server.url, "--name", "cli"], { env, stdio: "ignore" });
   } else {
-    const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSYNC_DATA: server.dir } }).toString().trim();
+    const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSINK_DATA: server.dir } }).toString().trim();
     execFileSync(cliBin, ["--config-dir", cfg, "pair", "--server", server.url, "--code", code, "--name", "cli"], { env, stdio: "ignore" });
   }
   writeFileSync(join(cfg, "master.key"), Buffer.from(master).toString("hex"), { mode: 0o600 });

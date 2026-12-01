@@ -32,7 +32,7 @@ pub const REFRESH_TOKEN: &str = "refresh.token";
 pub fn default_config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("obsync")
+        .join("obsink")
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
@@ -94,14 +94,14 @@ impl Config {
     pub fn pairing(&self) -> Result<Pairing> {
         match std::fs::read_to_string(self.pairing_path()) {
             Ok(s) => Ok(serde_json::from_str(&s).context("pairing file is damaged")?),
-            Err(_) => not_ready("not paired. Run `obsync pair` or `obsync login` first."),
+            Err(_) => not_ready("not paired. Run `obsink pair` or `obsink login` first."),
         }
     }
 
     // ---------- secrets: OS keyring, or a 0600 file ----------
 
     fn keyring_entry(&self, name: &str) -> Option<keyring::Entry> {
-        if std::env::var_os("OBSYNC_NO_KEYRING").is_some() {
+        if std::env::var_os("OBSINK_NO_KEYRING").is_some() {
             return None;
         }
         let user = format!(
@@ -109,7 +109,7 @@ impl Config {
             name.replace('.', "-"),
             &hex::encode(Sha256::digest(self.dir.to_string_lossy().as_bytes()))[..16]
         );
-        keyring::Entry::new("obsync", &user).ok()
+        keyring::Entry::new("obsink", &user).ok()
     }
 
     /// Stores a secret (`MASTER_KEY`, `DEVICE_KEY`, `REFRESH_TOKEN`) in the keyring,
@@ -142,7 +142,7 @@ impl Config {
 
     pub fn master_key(&self) -> Result<[u8; 32]> {
         let Some(h) = self.secret(MASTER_KEY) else {
-            return not_ready("not unlocked. Run `obsync unlock` first.");
+            return not_ready("not unlocked. Run `obsink unlock` first.");
         };
         let bytes = hex::decode(h).context("stored key is damaged")?;
         bytes

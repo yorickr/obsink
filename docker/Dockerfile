@@ -9,10 +9,10 @@ WORKDIR /src/server
 RUN cargo build --release
 
 FROM scratch
-COPY --from=build /src/server/target/release/obsync-server /obsync-server
+COPY --from=build /src/server/target/release/obsink-server /obsink-server
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-ENV OBSYNC_BIND=0.0.0.0:8787
-ENV OBSYNC_DATA=/data
+ENV OBSINK_BIND=0.0.0.0:8787
+ENV OBSINK_DATA=/data
 VOLUME /data
 EXPOSE 8787
-ENTRYPOINT ["/obsync-server"]
+ENTRYPOINT ["/obsink-server"]

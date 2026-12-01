@@ -1,7 +1,7 @@
 import { extOf, normalizePath } from "./paths";
 import type { FileType, Format } from "./models";
 
-export const PLUGIN_ID = "live-vault-sync";
+export const PLUGIN_ID = "obsink";
 
 export interface ClassifyOptions {
   syncPluginCode: boolean;

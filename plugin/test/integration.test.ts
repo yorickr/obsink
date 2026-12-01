@@ -367,7 +367,7 @@ describe("login methods", () => {
   });
 
   it("keeps the socket open past the session expiry with reauth", async () => {
-    await restart({ OBSYNC_SESSION_TTL_SECS: "3" });
+    await restart({ OBSINK_SESSION_TTL_SECS: "3" });
     const [a, b] = await pairOf();
     const before = a.statuses.filter((s) => s === "offline").length;
     await settle(4500);
@@ -379,7 +379,7 @@ describe("login methods", () => {
 
   it("asks to log in again when the refresh token stops working", async () => {
     issuer = await startIssuer();
-    await restart({ ...oidcEnv(issuer), OBSYNC_SESSION_TTL_SECS: "3" });
+    await restart({ ...oidcEnv(issuer), OBSINK_SESSION_TTL_SECS: "3" });
     const auth = await oidcLogin(server, "B");
     const b = await makeClient(server, "B", master, { auth });
     clients.push(b);

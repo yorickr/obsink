@@ -1,4 +1,4 @@
-use obsync_protocol::frames::{Entry, VersionInfo};
+use obsink_protocol::frames::{Entry, VersionInfo};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;

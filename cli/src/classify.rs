@@ -1,8 +1,8 @@
 use crate::models::Format;
 use crate::paths::{ext_of, normalize_path};
-use obsync_protocol::ids::FileType;
+use obsink_protocol::ids::FileType;
 
-pub const PLUGIN_ID: &str = "live-vault-sync";
+pub const PLUGIN_ID: &str = "obsink";
 pub const MAX_DOC_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +172,7 @@ mod tests {
         assert!(classify(".obsidian/plugins/foo/main.js").is_none());
         assert!(classify(".obsidian/plugins/foo/manifest.json").is_none());
         assert!(classify(".obsidian/plugins/foo/styles.css").is_none());
-        assert!(classify(".obsidian/plugins/live-vault-sync/data.json").is_none());
+        assert!(classify(".obsidian/plugins/obsink/data.json").is_none());
         assert!(classify(".obsidian/workspace.json").is_none());
         assert!(classify(".obsidian/workspace-mobile.json").is_none());
         assert!(classify(".obsidian/workspaces.json").is_none());
