@@ -29,7 +29,7 @@ The server cannot read your vault. All content is encrypted on the device first.
 
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
-- Attachments download on demand. A new attachment is fetched when a note links to it. An attachment that already exists on the device updates at once.
+- Every device downloads every attachment. A new or changed attachment downloads at once.
 
 ### `.obsidian`
 

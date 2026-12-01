@@ -197,6 +197,7 @@ flowchart TD
     F --> G["push encodeStateAsUpdate(doc, ackedSV) for each dirty doc"]
     G --> H["pull {doc, after: cursor} for all docs, 24 at a time"]
     H --> I[server sends snapshot?, update*, synced]
+    I --> J[download missing blobs, one at a time]
 ```
 
 - `resync` is in `plugin/src/engine.ts:510`.

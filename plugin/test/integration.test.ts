@@ -166,13 +166,11 @@ describe("two clients and the real server", () => {
     await waitFor(() => parse(a) === '{"a":2,"b":3}' && parse(b) === parse(a), "json merged");
   });
 
-  it("syncs attachments as blobs and downloads them on demand", async () => {
+  it("syncs attachments as blobs", async () => {
     const [a, b] = await pairOf();
     const bytes = new Uint8Array(5000).map((_, i) => (i * 7) % 256);
     a.fs.userWrite("img/pic.png", bytes);
-    await waitFor(() => [...b.engine.files.values()].some((r) => r.path === "img/pic.png"), "index entry on B");
-    expect(b.fs.files.has("img/pic.png")).toBe(false);
-    expect(await b.engine.fetchBlobByLink("pic.png")).toBe(true);
+    await waitFor(() => b.fs.files.has("img/pic.png"), "blob on B");
     expect([...(await b.fs.readBinary("img/pic.png"))]).toEqual([...bytes]);
     const bytes2 = bytes.map((x) => 255 - x);
     a.fs.userWrite("img/pic.png", bytes2);
@@ -241,6 +239,43 @@ describe("reconnect and recovery", () => {
     const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
     clients.push(b2);
     await waitFor(() => fsB.text("p.md") === "persist more" && a.fs.text("q.md") === "written while B app closed", "caught up");
+  });
+
+  it("downloads a blob that no note links to after a restart", async () => {
+    const fsB = new FakeFS();
+    const a = await makeClient(server, "A", master);
+    const b1 = await makeClient(server, "B", master, { fs: fsB });
+    clients.push(a, b1);
+    await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
+    await b1.stop();
+    const bytes = new Uint8Array(4000).map((_, i) => (i * 3) % 256);
+    a.fs.userWrite("files/lonely.bin", bytes);
+    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "files/lonely.bin" && r.rev > 0 && !!r.blob), "A indexed");
+    const auth = (b1.engine as any).o.auth;
+    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
+    clients.push(b2);
+    await waitFor(() => fsB.files.has("files/lonely.bin"), "blob on B");
+    expect([...(await fsB.readBinary("files/lonely.bin"))]).toEqual([...bytes]);
+  });
+
+  it("does not download a blob again that was deleted locally", async () => {
+    const fsB = new FakeFS();
+    const a = await makeClient(server, "A", master);
+    const b1 = await makeClient(server, "B", master, { fs: fsB });
+    clients.push(a, b1);
+    await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
+    a.fs.userWrite("gone.png", new Uint8Array(2000).fill(9));
+    await waitFor(() => fsB.files.has("gone.png"), "blob on B");
+    await settle(300);
+    await b1.stop();
+    fsB.files.delete("gone.png");
+    const auth = (b1.engine as any).o.auth;
+    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
+    clients.push(b2);
+    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "gone.png" && r.deleted), "deleted in index");
+    await waitFor(() => !a.fs.files.has("gone.png"), "delete on A");
+    await settle(500);
+    expect(fsB.files.has("gone.png")).toBe(false);
   });
 
   it("adopts a file created on two devices at the same path while offline", async () => {

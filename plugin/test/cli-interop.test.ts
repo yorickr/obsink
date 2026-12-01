@@ -121,8 +121,7 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => p.fs.text("n.md") === "---\ntitle: From CLI\n---\nbody\n", "note on plugin");
     await waitFor(() => p.fs.files.has("b.canvas") && p.fs.files.has("j.json"), "files on plugin");
     expect(JSON.parse(p.fs.text("j.json")!)).toEqual({ x: 1, y: [1, 2] });
-    await waitFor(() => [...p.engine.files.values()].some((r) => r.path === "img/q.png" && r.type === "blob"), "attachment known to plugin");
-    expect(await p.engine.fetchBlobByLink("q.png")).toBe(true);
+    await waitFor(() => p.fs.files.has("img/q.png"), "attachment on plugin");
     expect(p.fs.files.get("img/q.png")!.data.length).toBe(3000);
     cli.write("n.md", "---\ntitle: From CLI\n---\nbody changed\n");
     await waitFor(() => p.fs.text("n.md")?.includes("body changed") === true, "edit on plugin");
