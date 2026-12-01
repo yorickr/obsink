@@ -10,22 +10,42 @@ use obsink_protocol::frames::{ClientMsg, ServerMsg};
 use obsink_protocol::ids::{FILE_ID_HEX, is_hex, valid_entry};
 use obsink_protocol::time::now_secs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
+const MAX_QUEUED_EVENTS: usize = 1000;
+
+#[derive(Clone)]
+struct Tx {
+    inner: mpsc::UnboundedSender<(Message, bool)>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Tx {
+    fn send(&self, m: Message) {
+        let _ = self.inner.send((m, false));
+    }
+
+    fn send_event(&self, m: Message) {
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        let _ = self.inner.send((m, true));
+    }
+}
+
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
-    ws.max_message_size(64 * 1024 * 1024)
+    ws.max_frame_size(64 * 1024 * 1024)
+        .max_message_size(64 * 1024 * 1024)
         .on_upgrade(move |sock| run(sock, state))
 }
 
-fn send(tx: &mpsc::UnboundedSender<Message>, m: &ServerMsg) {
-    let _ = tx.send(Message::text(serde_json::to_string(m).unwrap()));
+fn send(tx: &Tx, m: &ServerMsg) {
+    tx.send(Message::text(serde_json::to_string(m).unwrap()));
 }
 
-fn err(tx: &mpsc::UnboundedSender<Message>, id: &str, msg: &str) {
+fn err(tx: &Tx, id: &str, msg: &str) {
     send(
         tx,
         &ServerMsg::Error {
@@ -55,11 +75,20 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
     let device = sess.device.clone();
     let conn = CONN_IDS.fetch_add(1, Ordering::Relaxed);
     let mut events = state.tx.subscribe();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+    let (itx, mut rx) = mpsc::unbounded_channel::<(Message, bool)>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let tx = Tx {
+        inner: itx,
+        queued: queued.clone(),
+    };
 
     let writer = tokio::spawn(async move {
-        while let Some(m) = rx.recv().await {
-            if sink.send(m).await.is_err() {
+        while let Some((m, counted)) = rx.recv().await {
+            let sent = sink.send(m).await;
+            if counted {
+                queued.fetch_sub(1, Ordering::Relaxed);
+            }
+            if sent.is_err() {
                 break;
             }
         }
@@ -95,10 +124,14 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
                         }
                         _ => continue,
                     };
-                    send(&fwd_tx, &msg);
+                    if fwd_tx.queued.load(Ordering::Relaxed) >= MAX_QUEUED_EVENTS {
+                        fwd_tx.send(Message::Close(None));
+                        break;
+                    }
+                    fwd_tx.send_event(Message::text(serde_json::to_string(&msg).unwrap()));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let _ = fwd_tx.send(Message::Close(None));
+                    fwd_tx.send(Message::Close(None));
                     break;
                 }
                 Err(_) => break,
@@ -146,7 +179,7 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
     let _ = writer.await;
 }
 
-fn decode(tx: &mpsc::UnboundedSender<Message>, id: &str, data: &str) -> Option<Vec<u8>> {
+fn decode(tx: &Tx, id: &str, data: &str) -> Option<Vec<u8>> {
     match B64.decode(data) {
         Ok(d) => Some(d),
         Err(_) => {
@@ -160,7 +193,7 @@ fn handle(
     state: &AppState,
     conn: u64,
     device: &str,
-    tx: &mpsc::UnboundedSender<Message>,
+    tx: &Tx,
     msg: ClientMsg,
 ) {
     match msg {

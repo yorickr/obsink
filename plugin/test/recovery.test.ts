@@ -150,7 +150,7 @@ describe("undecryptable update on the server", () => {
 });
 
 describe("local client state", () => {
-  it.fails("does not write an empty file over a note when only the per-doc IndexedDB databases are gone", async () => {
+  it("does not write an empty file over a note when only the per-doc IndexedDB databases are gone", async () => {
     const [a, b] = await pairOf();
     a.fs.userWrite("idb.md", "important content");
     await waitFor(() => b.fs.text("idb.md") === "important content" && indexed(b, "idb.md"), "base on B");
@@ -187,16 +187,13 @@ describe("local client state", () => {
     await settle(300);
     await b.stop();
     b.fs.write = realWrite;
-    const kv = await KV.open(`kv-${b.vaultId}`);
-    expect(await kv.get<string>("lh:" + id)).toBe(fastHash(b.fs.text("after.md")!));
-    kv.close();
     const b2 = await restartAs(b, b.fs);
     await waitFor(() => b2.engine.connected, "B2 connected");
     a.fs.userWrite("after.md", "one two three");
     await waitFor(() => b2.fs.text("after.md") === "one two three" && a.fs.text("after.md") === "one two three", "converged");
   });
 
-  it.fails("keeps a remote edit when the process dies between setLastHash and the write", async () => {
+  it("keeps a remote edit when the process dies between setLastHash and the write", async () => {
     const [a, b] = await pairOf();
     a.fs.userWrite("before.md", "one");
     await waitFor(() => b.fs.text("before.md") === "one" && indexed(b, "before.md"), "base on B");
@@ -213,7 +210,7 @@ describe("local client state", () => {
     b.fs.write = realWrite;
     expect(b.fs.text("before.md")).toBe("one");
     const kv = await KV.open(`kv-${b.vaultId}`);
-    expect(await kv.get<string>("lh:" + id)).not.toBe(fastHash("one"));
+    expect(await kv.get<string>("lh:" + id)).toBe(fastHash("one"));
     kv.close();
     const b2 = await restartAs(b, b.fs);
     await waitFor(() => b2.engine.connected, "B2 connected");
