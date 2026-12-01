@@ -7,7 +7,7 @@ export interface HttpResponse {
 }
 
 export interface Http {
-  request(method: string, url: string, opts?: { headers?: Record<string, string>; body?: Uint8Array | string }): Promise<HttpResponse>;
+  request(method: string, url: string, opts?: { headers?: Record<string, string>; body?: Uint8Array | string; maxBytes?: number }): Promise<HttpResponse>;
 }
 
 export const fetchHttp: Http = {
@@ -21,7 +21,35 @@ export const fetchHttp: Http = {
       body = new Uint8Array(opts.body).buffer as ArrayBuffer;
     }
     const r = await fetch(url, { method, headers, body });
-    const bytes = new Uint8Array(await r.arrayBuffer());
+    const max = opts?.maxBytes;
+    let bytes: Uint8Array;
+    if (max === undefined || !r.body) {
+      bytes = new Uint8Array(await r.arrayBuffer());
+    } else {
+      if (Number(r.headers.get("content-length") ?? 0) > max) {
+        await r.body.cancel();
+        throw new Error(`response is larger than ${max} bytes`);
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > max) {
+          await reader.cancel();
+          throw new Error(`response is larger than ${max} bytes`);
+        }
+        chunks.push(value);
+      }
+      bytes = new Uint8Array(size);
+      let at = 0;
+      for (const c of chunks) {
+        bytes.set(c, at);
+        at += c.length;
+      }
+    }
     return {
       status: r.status,
       bytes,
@@ -29,6 +57,9 @@ export const fetchHttp: Http = {
     };
   },
 };
+
+export const MAX_BLOB_BYTES = 256 * 1024 * 1024;
+const SEAL_OVERHEAD = 1 + 24 + 16;
 
 export class Api {
   constructor(private http: Http, private base: string, private auth: Auth | null) {}
@@ -38,10 +69,10 @@ export class Api {
   }
 
   /** Sends with the current session. On 401 it logs in again and retries one time. */
-  private async call(method: string, p: string, body?: Uint8Array | string): Promise<HttpResponse> {
+  private async call(method: string, p: string, body?: Uint8Array | string, maxBytes?: number): Promise<HttpResponse> {
     for (let fresh = false; ; fresh = true) {
       const headers: Record<string, string> = this.auth ? { authorization: `Bearer ${await this.auth.session(fresh)}` } : {};
-      const r = await this.http.request(method, this.url(p), { headers, body });
+      const r = await this.http.request(method, this.url(p), { headers, body, maxBytes });
       if (r.status !== 401 || !this.auth || fresh) return r;
     }
   }
@@ -66,8 +97,8 @@ export class Api {
     if (r.status !== 204) throw new Error(`blob upload failed (${r.status})`);
   }
 
-  async getBlob(hash: string): Promise<Uint8Array> {
-    const r = await this.call("GET", `/blob/${hash}`);
+  async getBlob(hash: string, maxBytes = MAX_BLOB_BYTES): Promise<Uint8Array> {
+    const r = await this.call("GET", `/blob/${hash}`, undefined, maxBytes + SEAL_OVERHEAD);
     if (r.status !== 200) throw new Error(`blob download failed (${r.status})`);
     return r.bytes;
   }

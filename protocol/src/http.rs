@@ -26,6 +26,42 @@ impl KdfParams {
         opslimit: 2,
         memlimit: 64 * 1024 * 1024,
     };
+    pub const MIN_OPSLIMIT: u32 = 1;
+    pub const MAX_OPSLIMIT: u32 = 16;
+    pub const MIN_MEMLIMIT: u64 = 8 * 1024;
+    pub const MAX_MEMLIMIT: u64 = 1024 * 1024 * 1024;
+    pub const SALT_LEN: usize = 16;
+
+    /// Checks values that the server sent before they go to the key derivation.
+    pub fn validate(&self, salt_len: usize) -> Result<(), &'static str> {
+        if salt_len != Self::SALT_LEN {
+            return Err("server sent a salt of the wrong length");
+        }
+        if !(Self::MIN_OPSLIMIT..=Self::MAX_OPSLIMIT).contains(&self.opslimit) {
+            return Err("server sent kdf opslimit out of range");
+        }
+        if !(Self::MIN_MEMLIMIT..=Self::MAX_MEMLIMIT).contains(&self.memlimit) {
+            return Err("server sent kdf memlimit out of range");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_bounds() {
+        let ok = KdfParams::INTERACTIVE;
+        assert!(ok.validate(16).is_ok());
+        assert!(ok.validate(15).is_err());
+        assert!(KdfParams { opslimit: 0, ..ok }.validate(16).is_err());
+        assert!(KdfParams { opslimit: 17, ..ok }.validate(16).is_err());
+        assert!(KdfParams { memlimit: 1024, ..ok }.validate(16).is_err());
+        assert!(KdfParams { memlimit: u64::MAX, ..ok }.validate(16).is_err());
+        assert!(KdfParams { memlimit: 1 << 30, opslimit: 16 }.validate(16).is_ok());
+    }
 }
 
 /// `GET /vault`.

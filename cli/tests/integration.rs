@@ -1,5 +1,6 @@
 mod common;
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -726,4 +727,73 @@ fn live_socket_refreshes_its_session() {
     wait_for("late.md on A", T, || {
         a.read("late.md").as_deref() == Some("after expiry\n")
     });
+}
+
+fn wipe_vault(s: &Server) {
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    db.execute("DELETE FROM vault", []).unwrap();
+}
+
+#[test]
+fn unlock_refuses_wiped_vault() {
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    wipe_vault(&s);
+    let st = a.cmd().arg("unlock").stderr(Stdio::null()).status().unwrap();
+    assert_eq!(st.code(), Some(3));
+    assert!(a.cfg.path().join("master.key").exists());
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    let n: i64 = db
+        .query_row("SELECT count(*) FROM vault", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0, "no vault was created");
+}
+
+#[test]
+fn unlock_refuses_swapped_vault() {
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    wipe_vault(&s);
+    let _b = Dev::new(&s, "B");
+    let st = a.cmd().arg("unlock").stderr(Stdio::null()).status().unwrap();
+    assert_eq!(st.code(), Some(3));
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &p);
+        } else {
+            std::fs::copy(e.path(), p).unwrap();
+        }
+    }
+}
+
+#[test]
+fn server_restored_from_old_backup_pulls_new_entries() {
+    let (mut s, a, b) = pair();
+    s.stop();
+    let backup = tempfile::tempdir().unwrap();
+    copy_dir(s.data.path(), backup.path());
+    s.restart();
+
+    a.write("old.png", "written before the data loss\n");
+    a.once();
+    b.once();
+    assert_eq!(b.read("old.png").as_deref(), Some("written before the data loss\n"));
+
+    s.stop();
+    for e in std::fs::read_dir(s.data.path()).unwrap().flatten() {
+        let _ = std::fs::remove_dir_all(e.path()).or_else(|_| std::fs::remove_file(e.path()));
+    }
+    copy_dir(backup.path(), s.data.path());
+    s.restart();
+
+    b.once();
+    a.write("after.md", "created after the restore\n");
+    a.once();
+    b.once();
+    assert_eq!(b.read("after.md").as_deref(), Some("created after the restore\n"));
 }

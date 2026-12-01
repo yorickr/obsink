@@ -148,6 +148,11 @@ impl Store {
         Ok(rows)
     }
 
+    pub fn reset_file_revs(&self) -> Result<()> {
+        self.db.execute("UPDATE files SET rev = 0", [])?;
+        Ok(())
+    }
+
     pub fn put_file(&self, f: &FileRow) -> Result<()> {
         self.db.execute(
             "INSERT INTO files(file,path,path_key,ftype,blob,deleted,rev,last_hash,mtime_ms,size,synced_blob,blob_pending)

@@ -110,7 +110,9 @@ sequenceDiagram
     participant S as Server
     P->>S: GET /vault (Bearer session)
     S-->>P: {initialized, salt, kdf, key_check}
-    alt not initialized (first device)
+    alt not initialized and a pin is stored
+        Note over P: error: refuse to create a new vault
+    else not initialized (first device)
         P->>P: salt = random, kdf = Argon2id interactive limits
         P->>P: master = Argon2id(passphrase, salt, kdf)
         P->>P: key_check = seal("meta", "key_check", "obsink-key-check")
@@ -121,14 +123,17 @@ sequenceDiagram
             S-->>P: 204
         end
     else initialized
+        P->>P: pin stored and SHA-256(salt, key_check) differs? error
+        P->>P: validate kdf and salt length
         P->>P: master = Argon2id(passphrase, salt, kdf)
         P->>P: open(key_check) == "obsink-key-check"?
         Note over P: decrypt fails: "wrong passphrase"
     end
+    P->>P: saveLocalStorage("obsink:vault-pin", pin)
     P->>P: saveLocalStorage("obsink:key", hex(master))
 ```
 
-- `LiveVaultSync.unlock` is in `plugin/src/main.ts`.
+- `LiveVaultSync.unlock` is in `plugin/src/main.ts`. It calls `unlockVault` in `plugin/src/vault.ts`. The CLI does the same in `unlock` in `cli/src/commands.rs` and stores the pin next to the master key.
 - The passphrase never goes to the server.
 - `SodiumCodec` (`plugin/src/crypto.ts`) derives two subkeys from the master key: id 1 is the content key, and id 2 is the path-key key.
 

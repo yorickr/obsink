@@ -161,6 +161,7 @@ export class SyncEngine {
   private indexWaiter: ((ok: boolean) => void) | null = null;
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
+  private readyRev: number | null = null;
   private epoch = 0;
   private ready = false;
   private busy = 0;
@@ -185,7 +186,10 @@ export class SyncEngine {
       auth: opts.auth,
       onLoginRequired: () => this.setStatus("error", "log in again"),
       WebSocketCtor: opts.WebSocketCtor,
-      onMessage: (m) => this.enqueue(m),
+      onMessage: (m) => {
+        if (m.t === "ready" && typeof m.rev === "number") this.readyRev = m.rev;
+        this.enqueue(m);
+      },
       onOpen: () => {
         this.emit("connect");
         void this.resync();
@@ -640,11 +644,23 @@ export class SyncEngine {
 
   // ---------- resync ----------
 
+  /** The server index is older than this device (restored backup): pull the whole index again. */
+  private async resetIndexRev(): Promise<void> {
+    this.log("server index is older than this device, pulling the whole index again", this.readyRev, this.indexRev);
+    this.indexRev = 0;
+    await this.o.kv.set("meta:indexRev", 0);
+    for (const rec of this.files.values()) {
+      rec.rev = 0;
+      await this.persistRec(rec);
+    }
+  }
+
   private async resync(): Promise<void> {
     const epoch = ++this.epoch;
     const alive = () => epoch === this.epoch && !this.stopped;
     this.begin();
     try {
+      if (this.readyRev !== null && this.readyRev < this.indexRev) await this.resetIndexRev();
       const gotIndex = await new Promise<boolean>((resolve) => {
         this.indexWaiter = resolve;
         if (!this.tr.send({ t: "index_pull", after: this.indexRev })) resolve(false);

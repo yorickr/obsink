@@ -144,6 +144,8 @@ export const obsidianHttp: Http = {
       contentType: type ?? (typeof body === "string" ? "application/json" : body ? "application/octet-stream" : undefined),
       throw: false,
     });
+    const max = opts?.maxBytes;
+    if (max !== undefined && (Number(r.headers["content-length"] ?? 0) > max || r.arrayBuffer.byteLength > max)) throw new Error(`response is larger than ${max} bytes`);
     const bytes = new Uint8Array(r.arrayBuffer);
     return { status: r.status, bytes, json: () => JSON.parse(new TextDecoder().decode(bytes)) };
   },

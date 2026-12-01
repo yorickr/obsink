@@ -12,7 +12,8 @@ Does not protect against:
 - Traffic analysis. The server sees when a file changes and how large the change is.
 - A stolen unlocked device. The master key is in the device's local storage.
 - A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
-- A malicious server that sends weak Argon2id parameters. The clients take `kdf` and `salt` from `GET /vault` and do not check them. The server can then guess the passphrase offline from the key check value.
+- A malicious server that sends weak Argon2id parameters. The clients refuse a `salt` that is not 16 bytes, `opslimit` outside 1 to 16, and `memlimit` outside 8 KiB to 1 GiB (`KdfParams::validate`, `validateKdf`). A value inside the range can still be weaker than the default.
+- A malicious server that answers `initialized: false` or a different vault. Each device stores a pin (SHA-256 of `salt` and `key_check`) at its first unlock, and refuses a changed or missing vault.
 - A lost passphrase. There is no recovery.
 - A stolen device key or refresh token. Revoke the device (`obsink-server devices revoke <id>`), or remove the user at the IdP or from `OBSINK_OIDC_ALLOWED_SUBS`.
 - A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.

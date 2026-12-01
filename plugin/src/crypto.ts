@@ -12,6 +12,20 @@ const CTX = "obsinkv1";
 const KEY_CHECK_TEXT = "obsink-key-check";
 const VERSION = 1;
 
+export const KDF_MIN_OPS = 1;
+export const KDF_MAX_OPS = 16;
+export const KDF_MIN_MEM = 8 * 1024;
+export const KDF_MAX_MEM = 1024 * 1024 * 1024;
+export const SALT_LEN = 16;
+
+/** Checks values that the server sent before they go to the key derivation. */
+export function validateKdf(kdf: KdfParams | null, saltLen: number): void {
+  if (!kdf || !Number.isInteger(kdf.opslimit) || !Number.isInteger(kdf.memlimit)) throw new Error("server sent no kdf parameters");
+  if (saltLen !== SALT_LEN) throw new Error("server sent a salt of the wrong length");
+  if (kdf.opslimit < KDF_MIN_OPS || kdf.opslimit > KDF_MAX_OPS) throw new Error("server sent kdf opslimit out of range");
+  if (kdf.memlimit < KDF_MIN_MEM || kdf.memlimit > KDF_MAX_MEM) throw new Error("server sent kdf memlimit out of range");
+}
+
 export async function defaultKdf(): Promise<KdfParams> {
   await sodium.ready;
   return { opslimit: sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE, memlimit: sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE };
