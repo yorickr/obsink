@@ -13,11 +13,14 @@ use crate::codec::{
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
 };
 use crate::crypto::{Codec, Kind};
-use crate::fs::{Root, Stat, sha256_file, sha256_hex};
-use crate::models::{FileType, Format, apply_file, content_equal, render_file};
+use crate::fs::{Root, Stat, sha256_file};
+use crate::models::{Format, apply_file, content_equal, render_file};
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
-use crate::transport::{ClientMsg, Conn, Entry, Event, ServerMsg, b64d, b64e, run_connection};
+use crate::transport::{Conn, Event, b64d, b64e, run_connection};
+use obsync_protocol::frames::{ClientMsg, Entry, ServerMsg, VersionInfo};
+use obsync_protocol::ids::{FileType, new_file_id, sha256_hex};
+use obsync_protocol::time::now_ms;
 
 #[derive(Debug)]
 pub struct Fatal {
@@ -179,16 +182,6 @@ const NEW_DOC_DELAY: Duration = Duration::from_millis(1500);
 const TAG_TTL: Duration = Duration::from_secs(5);
 const RENAME_WINDOW: Duration = Duration::from_millis(1500);
 const BLOB_BUDGET_KB: usize = 256 * 1024;
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-fn new_file_id() -> String {
-    hex::encode(rand::random::<[u8; 16]>())
-}
 
 pub fn confirm(msg: &str, interactive: bool) -> bool {
     if !interactive {
@@ -2253,7 +2246,7 @@ impl Engine {
     }
 }
 
-pub async fn list_versions(conn: &Conn, doc: &str) -> Result<Vec<crate::transport::VersionInfo>> {
+pub async fn list_versions(conn: &Conn, doc: &str) -> Result<Vec<VersionInfo>> {
     match conn
         .request(|rid| ClientMsg::Versions {
             id: rid,

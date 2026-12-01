@@ -8,6 +8,7 @@ use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 
 use crate::paths::fold_path;
+use obsync_protocol::http::KdfParams;
 
 const CTX: &[u8; 8] = b"obsyncv1";
 const KEY_CHECK_TEXT: &str = "obsidian-sync-key-check";
@@ -15,19 +16,6 @@ const VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 pub const OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct KdfParams {
-    pub opslimit: u32,
-    pub memlimit: u64,
-}
-
-impl KdfParams {
-    pub const INTERACTIVE: KdfParams = KdfParams {
-        opslimit: 2,
-        memlimit: 64 * 1024 * 1024,
-    };
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

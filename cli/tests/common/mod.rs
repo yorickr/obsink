@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use std::io::{BufRead, BufReader};
+use obsync_protocol::testkit::{spawn_server, try_spawn_server};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -10,12 +10,12 @@ pub fn server_bin() -> PathBuf {
     if let Ok(p) = std::env::var("OBSYNC_SERVER_BIN") {
         return PathBuf::from(p);
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../server");
+    let dir = Path::new(SERVER_DIR);
     let bin = dir.join("target/debug/obsync-server");
     if !bin.exists() {
         let st = Command::new("cargo")
             .arg("build")
-            .current_dir(&dir)
+            .current_dir(dir)
             .status()
             .expect("cargo build server");
         assert!(st.success(), "server build failed");
@@ -23,56 +23,13 @@ pub fn server_bin() -> PathBuf {
     bin
 }
 
-pub struct Issuer {
-    child: Child,
-    pub url: String,
-}
-
-impl Drop for Issuer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Starts the mock OpenID Connect issuer from `server/examples/mock_issuer.rs`.
-pub fn issuer() -> Issuer {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../server");
-    let bin = dir.join("target/debug/examples/mock_issuer");
-    if !bin.exists() {
-        let st = Command::new("cargo")
-            .args(["build", "--example", "mock_issuer"])
-            .current_dir(&dir)
-            .status()
-            .expect("cargo build mock issuer");
-        assert!(st.success(), "mock issuer build failed");
-    }
-    let mut child = Command::new(bin).stdout(Stdio::piped()).spawn().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let url = lines
-        .next()
-        .unwrap()
-        .unwrap()
-        .strip_prefix("issuer ")
-        .unwrap()
-        .to_string();
-    std::mem::forget(lines);
-    Issuer { child, url }
-}
+pub const SERVER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../server");
 
 pub struct Server {
     child: Option<Child>,
     pub port: u16,
     pub data: tempfile::TempDir,
     bin: PathBuf,
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 impl Server {
@@ -83,47 +40,13 @@ impl Server {
     pub fn start_with(env: &[(&str, &str)]) -> Server {
         let bin = server_bin();
         let data = tempfile::tempdir().unwrap();
-        let port = free_port();
-        let mut s = Server {
-            child: None,
+        let (child, port, _) = spawn_server(&bin, data.path(), env);
+        Server {
+            child: Some(child),
             port,
             data,
             bin,
-        };
-        // The free port can be taken before the server binds it. Then try another one.
-        for _ in 0..5 {
-            if s.try_spawn(env) {
-                return s;
-            }
-            s.port = free_port();
         }
-        panic!("server did not start");
-    }
-
-    fn spawn(&mut self, env: &[(&str, &str)]) {
-        assert!(self.try_spawn(env), "server exited");
-    }
-
-    fn try_spawn(&mut self, env: &[(&str, &str)]) -> bool {
-        let mut cmd = Command::new(&self.bin);
-        cmd.env("OBSYNC_DATA", self.data.path())
-            .env("OBSYNC_BIND", format!("127.0.0.1:{}", self.port))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let mut child = cmd.spawn().unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        while let Some(Ok(l)) = lines.next() {
-            if l.starts_with("listening") {
-                std::mem::forget(lines);
-                self.child = Some(child);
-                return true;
-            }
-        }
-        let _ = child.wait();
-        false
     }
 
     pub fn url(&self) -> String {
@@ -146,9 +69,12 @@ impl Server {
         }
     }
 
+    /// Starts the server again on the same port.
     pub fn restart(&mut self) {
         self.stop();
-        self.spawn(&[]);
+        let (child, _) =
+            try_spawn_server(&self.bin, self.data.path(), self.port, &[]).expect("server exited");
+        self.child = Some(child);
     }
 
     pub fn db_path(&self) -> PathBuf {

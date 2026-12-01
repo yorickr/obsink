@@ -8,7 +8,9 @@ use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use obsync_protocol::frames::{ClientMsg, Entry, ServerMsg};
+use obsync_protocol::http::{AuthConfig, KdfParams, PairReq, PairResp, VaultInfo, VaultInit};
+use obsync_protocol::routes;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -18,138 +20,6 @@ pub fn b64e(d: &[u8]) -> String {
 
 pub fn b64d(s: &str) -> Result<Vec<u8>> {
     Ok(B64.decode(s)?)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Entry {
-    pub file: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub path_key: String,
-    pub meta: String,
-    pub blob: Option<String>,
-    pub deleted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rev: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct VersionInfo {
-    pub upto: i64,
-    pub created: i64,
-    pub size: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "t", rename_all = "snake_case")]
-pub enum ClientMsg {
-    Auth {
-        session: String,
-    },
-    Reauth {
-        session: String,
-    },
-    Pull {
-        doc: String,
-        after: i64,
-    },
-    Push {
-        id: String,
-        doc: String,
-        data: String,
-    },
-    Snapshot {
-        id: String,
-        doc: String,
-        upto: i64,
-        data: String,
-    },
-    Versions {
-        id: String,
-        doc: String,
-    },
-    GetSnapshot {
-        id: String,
-        doc: String,
-        upto: i64,
-    },
-    IndexPull {
-        after: i64,
-    },
-    IndexPut {
-        id: String,
-        entry: Entry,
-    },
-    Awareness {
-        data: String,
-    },
-    Ping,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "t", rename_all = "snake_case")]
-pub enum ServerMsg {
-    Ready {
-        rev: i64,
-    },
-    Reauthed {
-        expires: i64,
-    },
-    Update {
-        doc: String,
-        seq: i64,
-        data: String,
-    },
-    Snapshot {
-        doc: String,
-        upto: i64,
-        data: String,
-    },
-    Synced {
-        doc: String,
-        seq: i64,
-    },
-    Ack {
-        id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        doc: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        seq: Option<i64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        rev: Option<i64>,
-    },
-    Reject {
-        id: String,
-        reason: String,
-        file: String,
-    },
-    Versions {
-        id: String,
-        doc: String,
-        list: Vec<VersionInfo>,
-    },
-    SnapshotData {
-        id: String,
-        doc: String,
-        upto: i64,
-        data: String,
-    },
-    Index {
-        rev: i64,
-        entries: Vec<Entry>,
-    },
-    IndexEntry {
-        entry: Entry,
-    },
-    Awareness {
-        from: String,
-        data: String,
-    },
-    Error {
-        id: String,
-        message: String,
-    },
-    Pong,
 }
 
 fn msg_id(m: &ServerMsg) -> Option<&str> {
@@ -334,7 +204,7 @@ pub fn ws_url(base: &str) -> String {
     } else {
         b.to_string()
     };
-    format!("{b}/ws")
+    format!("{b}{}", routes::WS)
 }
 
 pub fn backoff(attempt: u32) -> Duration {
@@ -486,19 +356,6 @@ async fn connect_and_auth(
 
 // ---------- HTTP ----------
 
-#[derive(Debug, Deserialize)]
-pub struct VaultInfo {
-    pub initialized: bool,
-    pub salt: Option<String>,
-    pub kdf: Option<crate::crypto::KdfParams>,
-    pub key_check: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct PairResult {
-    pub device_id: String,
-}
-
 #[derive(Clone)]
 pub struct Api {
     http: reqwest::Client,
@@ -549,18 +406,22 @@ impl Api {
         self.call(m, path, |r| r).await
     }
 
-    pub async fn auth_config(&self) -> Result<serde_json::Value> {
-        let r = self.req(reqwest::Method::GET, "/auth/config").await?;
+    pub async fn auth_config(&self) -> Result<AuthConfig> {
+        let r = self.req(reqwest::Method::GET, routes::AUTH_CONFIG).await?;
         if r.status() != 200 {
             bail!("auth config request failed ({})", r.status());
         }
         Ok(r.json().await?)
     }
 
-    pub async fn pair(&self, code: &str, name: &str, pubkey: &str) -> Result<PairResult> {
-        let body = serde_json::json!({"code": code, "name": name, "pubkey": pubkey});
+    pub async fn pair(&self, code: &str, name: &str, pubkey: &str) -> Result<PairResp> {
+        let body = PairReq {
+            code: code.to_string(),
+            name: name.to_string(),
+            pubkey: pubkey.to_string(),
+        };
         let r = self
-            .call(reqwest::Method::POST, "/pair", |r| r.json(&body))
+            .call(reqwest::Method::POST, routes::PAIR, |r| r.json(&body))
             .await?;
         if r.status() != 200 {
             bail!("pairing failed ({})", r.status());
@@ -569,22 +430,21 @@ impl Api {
     }
 
     pub async fn get_vault(&self) -> Result<VaultInfo> {
-        let r = self.req(reqwest::Method::GET, "/vault").await?;
+        let r = self.req(reqwest::Method::GET, routes::VAULT).await?;
         if r.status() != 200 {
             bail!("vault request failed ({})", r.status());
         }
         Ok(r.json().await?)
     }
 
-    pub async fn put_vault(
-        &self,
-        salt: &str,
-        kdf: crate::crypto::KdfParams,
-        key_check: &str,
-    ) -> Result<bool> {
-        let body = serde_json::json!({"salt": salt, "kdf": kdf, "key_check": key_check});
+    pub async fn put_vault(&self, salt: &str, kdf: KdfParams, key_check: &str) -> Result<bool> {
+        let body = VaultInit {
+            salt: salt.to_string(),
+            kdf,
+            key_check: key_check.to_string(),
+        };
         let r = self
-            .call(reqwest::Method::PUT, "/vault", |r| r.json(&body))
+            .call(reqwest::Method::PUT, routes::VAULT, |r| r.json(&body))
             .await?;
         match r.status().as_u16() {
             204 => Ok(true),
@@ -595,7 +455,7 @@ impl Api {
 
     pub async fn blob_exists(&self, hash: &str) -> Result<bool> {
         Ok(self
-            .req(reqwest::Method::HEAD, &format!("/blob/{hash}"))
+            .req(reqwest::Method::HEAD, &routes::blob(hash))
             .await?
             .status()
             == 200)
@@ -606,7 +466,7 @@ impl Api {
             return Ok(());
         }
         let r = self
-            .call(reqwest::Method::PUT, &format!("/blob/{hash}"), |r| {
+            .call(reqwest::Method::PUT, &routes::blob(hash), |r| {
                 r.body(data.clone())
             })
             .await?;
@@ -623,9 +483,7 @@ impl Api {
         budget: &Arc<tokio::sync::Semaphore>,
         max_kb: usize,
     ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
-        let mut r = self
-            .req(reqwest::Method::GET, &format!("/blob/{hash}"))
-            .await?;
+        let mut r = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
         }
@@ -640,9 +498,7 @@ impl Api {
     }
 
     pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
-        let mut r = self
-            .req(reqwest::Method::GET, &format!("/blob/{hash}"))
-            .await?;
+        let mut r = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
         }
@@ -658,31 +514,6 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
-
-    fn vectors() -> Value {
-        let p = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../protocol/vectors/frames.json"
-        );
-        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn client_frames_roundtrip() {
-        for v in vectors()["client"].as_array().unwrap() {
-            let m: ClientMsg = serde_json::from_value(v.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(&m).unwrap(), v);
-        }
-    }
-
-    #[test]
-    fn server_frames_roundtrip() {
-        for v in vectors()["server"].as_array().unwrap() {
-            let m: ServerMsg = serde_json::from_value(v.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(&m).unwrap(), v);
-        }
-    }
 
     #[test]
     fn urls_and_backoff() {

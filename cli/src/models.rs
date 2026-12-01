@@ -20,42 +20,6 @@ pub enum Format {
     Text,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileType {
-    Note,
-    Canvas,
-    Data,
-    Blob,
-    Config,
-}
-
-impl FileType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FileType::Note => "note",
-            FileType::Canvas => "canvas",
-            FileType::Data => "data",
-            FileType::Blob => "blob",
-            FileType::Config => "config",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<FileType> {
-        Some(match s {
-            "note" => FileType::Note,
-            "canvas" => FileType::Canvas,
-            "data" => FileType::Data,
-            "blob" => FileType::Blob,
-            "config" => FileType::Config,
-            _ => return None,
-        })
-    }
-
-    pub fn is_doc(self) -> bool {
-        self != FileType::Blob
-    }
-}
-
 fn is_obj(v: &Value) -> bool {
     v.is_object()
 }
