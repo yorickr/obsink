@@ -432,6 +432,22 @@ impl Api {
         Ok(())
     }
 
+    /// Downloads into one buffer. Waits for memory budget (in KiB) before it reads the body.
+    pub async fn get_blob_budgeted(&self, hash: &str, budget: &Arc<tokio::sync::Semaphore>, max_kb: usize) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
+        let mut r = self.req(reqwest::Method::GET, &format!("/blob/{hash}")).send().await?;
+        if r.status() != 200 {
+            bail!("blob download failed ({})", r.status());
+        }
+        let len = r.content_length().unwrap_or(0) as usize;
+        let kb = (len / 1024 + 1).min(max_kb) as u32;
+        let permit = budget.clone().acquire_many_owned(kb).await?;
+        let mut out = Vec::with_capacity(len);
+        while let Some(chunk) = r.chunk().await? {
+            out.extend_from_slice(&chunk);
+        }
+        Ok((out, permit))
+    }
+
     pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
         let mut r = self.req(reqwest::Method::GET, &format!("/blob/{hash}")).send().await?;
         if r.status() != 200 {
