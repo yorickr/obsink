@@ -151,6 +151,8 @@ pub enum BlobDone {
 }
 
 const MASS_DELETE_COUNT: usize = 20;
+const MASS_DELETE_MIN_PERCENT: usize = 5;
+const SAFETY_SCAN: Duration = Duration::from_secs(30);
 const NEW_DOC_DELAY: Duration = Duration::from_millis(1500);
 const TAG_TTL: Duration = Duration::from_secs(5);
 const RENAME_WINDOW: Duration = Duration::from_millis(1500);
@@ -204,6 +206,7 @@ pub struct Engine {
     action_done: bool,
     retry_at: Instant,
     last_scan_ver: u64,
+    next_scan: Instant,
 }
 
 impl Engine {
@@ -261,6 +264,7 @@ impl Engine {
             action_done: false,
             retry_at: Instant::now(),
             last_scan_ver: 0,
+            next_scan: Instant::now() + SAFETY_SCAN,
             cfg,
         })
     }
@@ -441,7 +445,7 @@ impl Engine {
 
     fn mass_guard(&self, count: usize, what: &str) -> Result<()> {
         let total = self.all_known_live().max(1);
-        if count > MASS_DELETE_COUNT || count * 4 > total {
+        if count > MASS_DELETE_COUNT || (count > MASS_DELETE_MIN_PERCENT && count * 4 > total) {
             if self.cfg.allow_mass_delete {
                 tracing::warn!("mass delete of {count} files ({what}) allowed by --allow-mass-delete");
                 return Ok(());
@@ -1167,6 +1171,9 @@ impl Engine {
         if self.try_rename_from_parked(path, &c).await? {
             return Ok(());
         }
+        if let Some(id) = self.vanished_match(path, &c, &stat) {
+            return self.rename_rec(&id, path).await;
+        }
         self.create_local(path, c, stat).await
     }
 
@@ -1183,6 +1190,24 @@ impl Engine {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// A tracked file of the same type and size that is gone from disk, with the same content as `path`.
+    fn vanished_match(&self, path: &str, c: &Classified, stat: &Stat) -> Option<String> {
+        let mut hash: Option<Option<String>> = None;
+        for r in self.files.values() {
+            if r.deleted || r.ftype != c.ftype || r.size != stat.size || r.path == path || r.last_hash.is_none() {
+                continue;
+            }
+            if self.root.stat(&r.path).is_some() {
+                continue;
+            }
+            let h = hash.get_or_insert_with(|| self.root.resolve(path).ok().and_then(|a| sha256_file(&a).ok()));
+            if h.as_ref().is_some_and(|h| Some(h) == r.last_hash.as_ref()) {
+                return Some(r.file.clone());
+            }
+        }
+        None
     }
 
     async fn local_deleted(&mut self, id: &str) -> Result<()> {
@@ -1707,6 +1732,10 @@ impl Engine {
             }
         }
         self.tags.retain(|_, t| t.until > now);
+        if !self.cfg.once && self.ready && now >= self.next_scan {
+            self.next_scan = now + SAFETY_SCAN;
+            self.scan().await?;
+        }
         let idle: Vec<String> = self
             .docs
             .iter()
