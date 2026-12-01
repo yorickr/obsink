@@ -6,3 +6,4 @@ plugin/main.js
 *.db-wal
 *.db-shm
 data/
+/vault/
