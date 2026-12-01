@@ -53,7 +53,7 @@ afterEach(async () => {
 });
 
 describe("long-offline device", () => {
-  it("applies an old disk copy with fresh client state as a local edit that reverts newer remote edits", async () => {
+  it.fails("does not revert newer remote edits when an old disk copy meets fresh client state", async () => {
     const [a, b] = await pairOf();
     a.fs.userWrite("stale.md", "version one");
     await waitFor(() => b.fs.text("stale.md") === "version one", "v1 on B");
@@ -66,7 +66,9 @@ describe("long-offline device", () => {
     const auth = (b.engine as any).o.auth;
     const c = await makeClient(server, "C", master, { fs: old, auth });
     clients.push(c);
-    await waitFor(() => a.fs.text("stale.md") === "version one" && c.fs.text("stale.md") === "version one", "old text everywhere");
+    await settle(2500);
+    expect(a.fs.text("stale.md")).toContain("two, newer");
+    expect(c.fs.text("stale.md")).toContain("two, newer");
   });
 
   it("removes a file on A that B deleted while A edited it offline, and keeps A's edits only in IndexedDB", async () => {
@@ -183,7 +185,7 @@ describe("long-offline device", () => {
     await waitFor(async () => (await a.engine.listVersions("young.md")).length === 1, "first snapshot", 10000);
   });
 
-  it("removes the blob of a file deleted elsewhere and drops a local edit made after the return", async () => {
+  it.fails("keeps an attachment edit made offline on a device when the file was deleted elsewhere and its blob collected", async () => {
     server.stop();
     server = await startServer({ OBSINK_BLOB_RETENTION_DAYS: "0", OBSINK_GC_INTERVAL_SECS: "1" });
     const [a, b] = await pairOf();
@@ -194,13 +196,14 @@ describe("long-offline device", () => {
     await offline(b);
     a.fs.userRemove("gc/pic.png");
     await waitFor(() => readdirSync(join(server.dir, "blobs")).length === 0, "blob collected", 10000);
-    b.fs.userWrite("gc/pic.png", new Uint8Array(2000).fill(8));
+    const edit = new Uint8Array(2000).fill(8);
+    b.fs.userWrite("gc/pic.png", edit);
     await settle(300);
     b.engine.resume();
-    await waitFor(() => !b.fs.files.has("gc/pic.png"), "file removed on B");
-    await settle(500);
-    expect(a.fs.files.has("gc/pic.png")).toBe(false);
-    await waitFor(() => readdirSync(join(server.dir, "blobs")).length === 0, "orphan blob of the edit collected", 10000);
+    await waitFor(() => b.engine.connected, "B connected");
+    await settle(1500);
+    const kept = [...b.fs.files.values()].some((f) => f.data.length === 2000 && f.data[0] === 8);
+    expect(kept).toBe(true);
   });
 });
 
