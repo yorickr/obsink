@@ -1,7 +1,8 @@
 .git
-plugin
-protocol/target
-protocol/vectors
-server/target
+**/target
+plugin/node_modules
+plugin/main.js
 docs
-cli/target
+vault
+data
+.claude
