@@ -1,14 +1,23 @@
 # Architecture
 
-```
- device A                         relay server                        device B
- --------                         ------------                        --------
- Obsidian vault                   axum + tokio                        Obsidian vault
-   |  vault API                     |                                   |  vault API
- engine  --encrypt-->  WebSocket  per-doc update log (SQLite)  <-- WebSocket --  engine
- Y.Doc per file        /ws        snapshots                    /ws          Y.Doc per file
- y-indexeddb           HTTP       file index (ids, types)      HTTP         y-indexeddb
- CM6 binding           /blob      blobs/<sha256>               /blob        CM6 binding
+```mermaid
+flowchart LR
+  subgraph A["device A"]
+    VA["Obsidian vault"] <-->|vault API| EA["engine<br/>Y.Doc per file<br/>y-indexeddb<br/>CM6 binding"]
+  end
+  subgraph S["relay server (axum + tokio)"]
+    LOG[("per-doc update log<br/>SQLite")]
+    SNAP["snapshots"]
+    IDX["file index<br/>(ids, types)"]
+    BLOB["blobs/&lt;sha256&gt;"]
+  end
+  subgraph B["device B"]
+    VB["Obsidian vault"] <-->|vault API| EB["engine<br/>Y.Doc per file<br/>y-indexeddb<br/>CM6 binding"]
+  end
+  EA <-->|"encrypted, WebSocket /ws"| S
+  EA <-->|"HTTP /blob"| S
+  EB <-->|"encrypted, WebSocket /ws"| S
+  EB <-->|"HTTP /blob"| S
 ```
 
 - The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode.
@@ -16,7 +25,32 @@
 - State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
 - Client state: the plugin keeps it in IndexedDB. The CLI keeps it in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made).
 - Sessions: about 60 s before a session ends, the client logs in again over HTTP and sends `reauth` with the new session on the open WebSocket. The connection stays open.
+
+```mermaid
+sequenceDiagram
+  participant C as client
+  participant S as server
+  Note over C,S: WebSocket open
+  C->>S: HTTP login (about 60 s before the session ends)
+  S-->>C: new session
+  C->>S: reauth (new session, on the open WebSocket)
+```
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
+
+```mermaid
+sequenceDiagram
+  participant A as client A
+  participant S as server
+  participant B as client B
+  Note over A,S: reconnect
+  A->>S: pull from cursor (seq)
+  S-->>A: updates after seq
+  A->>S: push encodeStateAsUpdate(doc, ackedSV)
+  S-->>B: broadcast of the accepted update
+  Note over A,S: compaction
+  A->>S: encrypted snapshot, upto = seq
+  S->>S: delete updates up to seq
+```
 - Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
 - Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 
@@ -67,6 +101,23 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 - Turn plugin sync on, or change the shared list or an override: `pluginToggled` (`plugin/src/engine.ts`) runs `scan` and then `applyBundle` for each plugin that now syncs. The settings tab then runs `loadManifests` and redraws the list.
 - Send: `uploadBundle` (`plugin/src/engine.ts`) uploads the files of one plugin after they have not changed for 3 s, `manifest.json` last. It uploads only when the local `manifest.json` parses and has a `version`, and the server has no `manifest.json` for the plugin or an older `version` (`cmpVersion`). The same version with other bytes does not upload. `serverManifestVersion` keeps the server version per blob hash in the kv store (`mv:<blob>`).
 - Receive: `applyBundle` (`plugin/src/engine.ts`) downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
+```mermaid
+flowchart TD
+  subgraph Send["Send: uploadBundle"]
+    S1["files of one plugin unchanged for 3 s"] --> S2{"local manifest.json parses<br/>and has a version?"}
+    S2 -- no --> S5["no upload"]
+    S2 -- yes --> S3{"server has no manifest.json<br/>or an older version?"}
+    S3 -- no --> S5
+    S3 -- yes --> S4["upload the files, manifest.json last"]
+  end
+  subgraph Receive["Receive: applyBundle"]
+    R1["download all changed files of one plugin"] --> R2{"all downloads ok?"}
+    R2 -- no --> R5["bundle stops until the next resync"]
+    R2 -- yes --> R3["write the other files"]
+    R3 --> R4["write manifest.json last"]
+  end
+```
+
 - Rollback check: a bundle with a lower `version` than the installed one is applied only when the `rev` of its `manifest.json` entry is higher than the last applied `rev` (`prev:<id>`).
 - `PluginReloader` (`plugin/src/plugins.ts`) applies the changes to the running Obsidian with the internal `app.plugins` calls:
   - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or `syncEnabled`.
