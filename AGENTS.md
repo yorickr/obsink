@@ -1,0 +1,71 @@
+# Obsink development
+
+The toolchain versions are pinned in `mise.toml`.
+
+## Manual check of both login methods
+
+1. Start the server with device keys and OIDC on:
+   ```
+   OBSINK_DATA=./data OBSINK_OIDC_ISSUER=<issuer> OBSINK_OIDC_CLIENT_ID=<client id> \
+   OBSINK_OIDC_ALLOWED_SUBS=<your sub> ./target/release/obsink-server
+   ```
+2. Plugin device 1: enter the server URL, enter the pairing code, press "Pair with code", then unlock.
+3. Plugin device 2: enter the server URL, press "Log in with <IdP host>", log in in the browser, then unlock.
+4. CLI device: `obsink login --server <url>`, follow the printed steps, then `obsink unlock` and `obsink sync ./vault`.
+5. Run `obsink-server devices list`. It shows three devices: one `device_key`, two `oidc`.
+6. Edit a note on each device. The change shows on the two other devices.
+
+## Local OIDC test with Pocket ID
+
+`mise run backend` starts the server with Pocket ID as a local IdP (`docker/compose.oidc.yaml`).
+
+1. Start the backend:
+   ```
+   mise run backend
+   ```
+   `docker/oidc-seed.sh` makes the public client `obsink` and the user `dev` in Pocket ID. It writes the `sub` of `dev` to `docker/oidc.env`. It prints a one-time login link for `dev`, valid for 1 hour.
+2. Open the link to log in to Pocket ID as `dev`. For a new link, run `docker/oidc-seed.sh`.
+3. CLI:
+   ```
+   mise run cli login --server http://127.0.0.1:8787 --name laptop
+   mise run cli unlock
+   mise run cli sync ./vault
+   ```
+   `login` prints a URL and a code. Open the URL in the browser where `dev` is logged in, and approve the code.
+4. Plugin: enter the server URL `http://127.0.0.1:8787` and press "Log in with localhost".
+5. Stop the backend: `mise run backend:down`. The Pocket ID data stays in the `pocket-id-data` volume.
+
+The server shares the network of Pocket ID, so the issuer URL `http://localhost:1411` is the same in the container and in the browser. Caddy cannot reach `obsink` in this setup.
+
+## Tests
+
+```
+cd protocol && cargo test --features testkit
+cd server && cargo test
+cd cli && cargo test
+cd plugin && npm install && npm test
+```
+
+- `protocol/`: round trip of the frame vectors, index entry checks, and the `auth.json` signature vectors.
+
+- `server/`: unit tests for the database. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer.
+- `server/examples/mock_issuer.rs`: a mock OIDC issuer for the tests of all three parts. `cargo build --examples` builds it.
+- `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
+- `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
+- `plugin/test/auth.test.ts`: the `auth.json` signature vectors with WebCrypto.
+- `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
+- `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
+
+- `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsink` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
+- `plugin/test/rust-vectors.test.ts`: reads the updates that the CLI wrote (`protocol/vectors/rust-models.json`).
+- `plugin/test/cli-interop.test.ts`: the plugin engine and the real `obsink` binary sync both ways against one server.
+
+Regenerate the cross-implementation vectors:
+
+```
+cd plugin && node scripts/gen-model-vectors.mjs
+cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
+cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
+```
+
+The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary.

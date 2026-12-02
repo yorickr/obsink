@@ -1,14 +1,14 @@
 # Obsink
 
-Live sync for Obsidian vaults. It has two parts:
+Live sync for Obsidian vaults. The server cannot read your vault. All content is encrypted on the device first.
 
-- `plugin/` is the Obsidian plugin (TypeScript, Yjs, CodeMirror 6).
-- `server/` is the relay server (Rust, one static binary).
-- `cli/` is the command-line client (Rust, one static binary). It syncs a folder without Obsidian.
-- `protocol/` holds the shared message spec and test vectors. It also holds the shared Rust crate (`obsink-protocol`) that the server and the CLI use.
-- `docker/` holds the Dockerfile and a compose example with Caddy. It also has an example that runs the CLI.
+- `plugin/`: the Obsidian plugin (TypeScript, Yjs, CodeMirror 6). It syncs a vault while Obsidian runs. Remote edits show in the open editor.
+- `server/`: the relay server (Rust, one static binary). It stores encrypted updates, snapshots, and blobs, and sends each update to the other devices. It cannot read or merge content.
+- `cli/`: the command-line client (Rust, one static binary). It syncs a folder without Obsidian, for example on a headless machine.
+- `protocol/`: the shared message spec, the test vectors, and the shared Rust crate (`obsink-protocol`) that the server and the CLI use.
+- `docker/`: Dockerfile and compose examples for the server and the CLI.
 
-The server cannot read your vault. All content is encrypted on the device first.
+Architecture: `docs/architecture.md`. Threat model: `docs/threat-model.md`.
 
 ## What it does
 
@@ -36,75 +36,6 @@ The server cannot read your vault. All content is encrypted on the device first.
 - Shared, merged per key: `appearance.json`, `app.json`, `hotkeys.json`, `core-plugins.json`, `community-plugins.json`, other top-level JSON, themes, CSS snippets, plugin `data.json`.
 - Per device, never synced: `workspace.json`, `workspace-mobile.json`, `workspaces.json`, caches, and this plugin's own folder.
 - Plugin code (`main.js`, `manifest.json`, `styles.css`): off by default. When on, only plugins listed as `id@version` in the settings are synced. The sender needs a local `manifest.json` with that version. The receiver applies code only if the remote `manifest.json` has the pinned version.
-
-## Architecture
-
-```
- device A                         relay server                        device B
- --------                         ------------                        --------
- Obsidian vault                   axum + tokio                        Obsidian vault
-   |  vault API                     |                                   |  vault API
- engine  --encrypt-->  WebSocket  per-doc update log (SQLite)  <-- WebSocket --  engine
- Y.Doc per file        /ws        snapshots                    /ws          Y.Doc per file
- y-indexeddb           HTTP       file index (ids, types)      HTTP         y-indexeddb
- CM6 binding           /blob      blobs/<sha256>               /blob        CM6 binding
-```
-
-- The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode.
-- The server cannot merge encrypted updates. A client compacts: it uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
-- State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
-- Clients are told about live updates through a broadcast of every accepted update to all other connections.
-- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
-- Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
-
-### Paths on the server
-
-The server sees no paths. The index entry has an encrypted `meta` field with the path and a `path_key`. The `path_key` is a keyed BLAKE2b hash of the case-folded, NFC-normalised path. The server keeps `path_key` unique among live files. This gives the same case-insensitive path rule on Windows, macOS, and Linux without the server learning any name.
-
-### Conflicts on paths
-
-- Two devices create the same path while apart: for notes and canvases both files are kept. One gets the name `name (conflict <device>).md`. For other types the files merge by key, or the newer blob wins.
-- A rename onto a taken path gets the same conflict name.
-
-### Version history
-
-- The server keeps the newest 20 snapshots per doc (`OBSINK_SNAPSHOT_RETENTION`).
-- A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
-- Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
-
-## Threat model
-
-Protects against:
-
-- A server operator, a host, or a backup thief who reads the database or the blob folder. They see ciphertext, file IDs, file types, update sizes and times, and the number of devices.
-- A network attacker. Use HTTPS. Content is encrypted even without it.
-- A tampered update or blob. XChaCha20-Poly1305 rejects it. The AAD binds the data to its kind and ID.
-
-Does not protect against:
-
-- A malicious server that drops, delays, or replays old updates. Clients cannot prove that the log is complete.
-- Traffic analysis. The server sees when a file changes and how large the change is.
-- A stolen unlocked device. The master key is in the device's local storage.
-- A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
-- A lost passphrase. There is no recovery.
-- A stolen device key or refresh token. Revoke the device (`obsink-server devices revoke <id>`), or remove the user at the IdP or from `OBSINK_OIDC_ALLOWED_SUBS`.
-- A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.
-
-Login:
-
-- There is no long-lived token. A device logs in and gets a session. A session lasts `OBSINK_SESSION_TTL_SECS` (default 1 hour). The server keeps sessions in memory only.
-- Device key: each device makes its own P-256 key. The plugin key is a non-extractable WebCrypto key in IndexedDB. The CLI key is in the OS keyring, or in a `0600` file. The device signs a one-time server nonce to log in. The server stores only the public key.
-- OIDC: the device logs in at your identity provider. The server accepts the IdP's JWT access token with the configured issuer, audience and `sub` allowlist. The device keeps only the refresh token.
-- The server database holds no secret that can log in: no token, no session, no private key.
-- Pairing codes last 15 minutes, work once, and the server clears all codes after 10 wrong tries.
-- A revoked device loses its sessions at its next request. An OIDC user removed at the IdP or from the allowlist loses access at the next session login, so within the session lifetime.
-
-Crypto:
-
-- Key: Argon2id of the passphrase with a random vault salt. The key never goes to the server.
-- Subkeys from `crypto_kdf_derive_from_key`: one for content, one for path keys.
-- Every update, snapshot, blob, index entry meta, and awareness message is `0x01 || nonce(24) || XChaCha20-Poly1305(...)`.
-- The plugin uses `libsodium-wrappers-sumo`, because Argon2 is not in the standard build.
 
 ## Quick start
 
@@ -149,7 +80,7 @@ cargo build --release
 
 With OIDC, use `obsink login --server <url>` in place of `obsink pair`.
 
-Use the same passphrase as on your other devices. Edit a note in Obsidian and the file changes on disk in about one second. Edit the file on disk and the note changes in Obsidian. See `cli/README.md` for all commands, the headless setup, and a systemd unit.
+Use the same passphrase as on your other devices. Edit a note in Obsidian and the file changes on disk in about one second. Edit the file on disk and the note changes in Obsidian.
 
 ## Self-hosting
 
@@ -240,73 +171,3 @@ The status bar shows: connected, syncing, offline, or error. "error: log in agai
 - Updates to a note that has an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.
 - The server can see how many devices exist and the type of each file (note, canvas, data, blob, config).
 - Version history has the granularity of snapshots, not single keystrokes.
-
-## Manual check of both login methods
-
-1. Start the server with device keys and OIDC on:
-   ```
-   OBSINK_DATA=./data OBSINK_OIDC_ISSUER=<issuer> OBSINK_OIDC_CLIENT_ID=<client id> \
-   OBSINK_OIDC_ALLOWED_SUBS=<your sub> ./target/release/obsink-server
-   ```
-2. Plugin device 1: enter the server URL, enter the pairing code, press "Pair with code", then unlock.
-3. Plugin device 2: enter the server URL, press "Log in with <IdP host>", log in in the browser, then unlock.
-4. CLI device: `obsink login --server <url>`, follow the printed steps, then `obsink unlock` and `obsink sync ./vault`.
-5. Run `obsink-server devices list`. It shows three devices: one `device_key`, two `oidc`.
-6. Edit a note on each device. The change shows on the two other devices.
-
-## Local OIDC test with Pocket ID
-
-`mise run backend` starts the server with Pocket ID as a local IdP (`docker/compose.oidc.yaml`).
-
-1. Start the backend:
-   ```
-   mise run backend
-   ```
-   `docker/oidc-seed.sh` makes the public client `obsink` and the user `dev` in Pocket ID. It writes the `sub` of `dev` to `docker/oidc.env`. It prints a one-time login link for `dev`, valid for 1 hour.
-2. Open the link to log in to Pocket ID as `dev`. For a new link, run `docker/oidc-seed.sh`.
-3. CLI:
-   ```
-   mise run cli login --server http://127.0.0.1:8787 --name laptop
-   mise run cli unlock
-   mise run cli sync ./vault
-   ```
-   `login` prints a URL and a code. Open the URL in the browser where `dev` is logged in, and approve the code.
-4. Plugin: enter the server URL `http://127.0.0.1:8787` and press "Log in with localhost".
-5. Stop the backend: `mise run backend:down`. The Pocket ID data stays in the `pocket-id-data` volume.
-
-The server shares the network of Pocket ID, so the issuer URL `http://localhost:1411` is the same in the container and in the browser. Caddy cannot reach `obsink` in this setup.
-
-## Tests
-
-```
-cd protocol && cargo test --features testkit
-cd server && cargo test
-cd cli && cargo test
-cd plugin && npm install && npm test
-```
-
-- `protocol/`: round trip of the frame vectors, index entry checks, and the `auth.json` signature vectors.
-
-- `server/`: unit tests for the database. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer.
-- `server/examples/mock_issuer.rs`: a mock OIDC issuer for the tests of all three parts. `cargo build --examples` builds it.
-- `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
-- `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
-- `plugin/test/auth.test.ts`: the `auth.json` signature vectors with WebCrypto.
-- `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
-- `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
-
-- `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsink` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
-- `plugin/test/rust-vectors.test.ts`: reads the updates that the CLI wrote (`protocol/vectors/rust-models.json`).
-- `plugin/test/cli-interop.test.ts`: the plugin engine and the real `obsink` binary sync both ways against one server.
-
-Regenerate the cross-implementation vectors:
-
-```
-cd plugin && node scripts/gen-model-vectors.mjs
-cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
-cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
-```
-
-The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary.
-
-The toolchain versions are pinned in `mise.toml`.
