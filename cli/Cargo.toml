@@ -19,7 +19,7 @@ base64 = "0.23.1"
 blake2 = "0.11.0"
 bytes = "1.12.2"
 chacha20poly1305 = "0.11.0"
-clap = { version = "=4.6.9", features = ["derive"] }
+clap = { version = "=4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 dissimilar = "1.0.11"
 futures-util = "0.3.34"
