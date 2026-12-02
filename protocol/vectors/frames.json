@@ -1,6 +1,7 @@
 {
   "client": [
-    {"t": "auth", "token": "tok"},
+    {"t": "auth", "session": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"},
+    {"t": "reauth", "session": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"},
     {"t": "pull", "doc": "0123456789abcdef0123456789abcdef", "after": 0},
     {"t": "push", "id": "1", "doc": "0123456789abcdef0123456789abcdef", "data": "AAEC"},
     {"t": "snapshot", "id": "2", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},
@@ -13,6 +14,7 @@
   ],
   "server": [
     {"t": "ready", "rev": 0},
+    {"t": "reauthed", "expires": 1700003600},
     {"t": "update", "doc": "0123456789abcdef0123456789abcdef", "seq": 1, "data": "AAEC"},
     {"t": "snapshot", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},
     {"t": "synced", "doc": "0123456789abcdef0123456789abcdef", "seq": 5},

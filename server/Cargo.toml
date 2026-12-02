@@ -8,7 +8,10 @@ axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
 hex = "0.4.3"
+jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
+p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8"] }
 rand = "0.10.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -17,7 +20,6 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", features = ["json"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 yrs = "0.28.2"

@@ -1,21 +1,22 @@
 use crate::db::PutError;
-use crate::proto::{valid_entry, is_hex, ClientMsg, ServerMsg};
-use crate::{now, sha256_hex, AppState, Event};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use crate::proto::{ClientMsg, ServerMsg, is_hex, valid_entry};
+use crate::{AppState, Event, now};
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
-    ws.max_message_size(64 * 1024 * 1024).on_upgrade(move |sock| run(sock, state))
+    ws.max_message_size(64 * 1024 * 1024)
+        .on_upgrade(move |sock| run(sock, state))
 }
 
 fn send(tx: &mpsc::UnboundedSender<Message>, m: &ServerMsg) {
@@ -23,23 +24,33 @@ fn send(tx: &mpsc::UnboundedSender<Message>, m: &ServerMsg) {
 }
 
 fn err(tx: &mpsc::UnboundedSender<Message>, id: &str, msg: &str) {
-    send(tx, &ServerMsg::Error { id: id.into(), message: msg.into() });
+    send(
+        tx,
+        &ServerMsg::Error {
+            id: id.into(),
+            message: msg.into(),
+        },
+    );
 }
 
 async fn run(sock: WebSocket, state: Arc<AppState>) {
     let (mut sink, mut stream) = sock.split();
     let first = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
-    let device = match first {
+    let auth = match first {
         Ok(Some(Ok(Message::Text(t)))) => match serde_json::from_str::<ClientMsg>(&t) {
-            Ok(ClientMsg::Auth { token }) => state.db.device_by_token(&sha256_hex(token.as_bytes())),
+            Ok(ClientMsg::Auth { session }) => state
+                .auth
+                .session(&state.db, &session)
+                .map(|s| (session, s)),
             _ => None,
         },
         _ => None,
     };
-    let Some(device) = device else {
+    let Some((mut token, mut sess)) = auth else {
         let _ = sink.close().await;
         return;
     };
+    let device = sess.device.clone();
     let conn = CONN_IDS.fetch_add(1, Ordering::Relaxed);
     let mut events = state.tx.subscribe();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
@@ -59,12 +70,26 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
             match events.recv().await {
                 Ok(ev) => {
                     let msg = match &*ev {
-                        Event::Update { origin, doc, seq, data } if *origin != conn => {
-                            ServerMsg::Update { doc: doc.clone(), seq: *seq, data: data.clone() }
+                        Event::Update {
+                            origin,
+                            doc,
+                            seq,
+                            data,
+                        } if *origin != conn => ServerMsg::Update {
+                            doc: doc.clone(),
+                            seq: *seq,
+                            data: data.clone(),
+                        },
+                        Event::Index { origin, entry } if *origin != conn => {
+                            ServerMsg::IndexEntry {
+                                entry: entry.clone(),
+                            }
                         }
-                        Event::Index { origin, entry } if *origin != conn => ServerMsg::IndexEntry { entry: entry.clone() },
                         Event::Awareness { origin, from, data } if *origin != conn => {
-                            ServerMsg::Awareness { from: from.clone(), data: data.clone() }
+                            ServerMsg::Awareness {
+                                from: from.clone(),
+                                data: data.clone(),
+                            }
                         }
                         _ => continue,
                     };
@@ -79,16 +104,38 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
         }
     });
 
-    send(&tx, &ServerMsg::Ready { rev: state.db.index_rev() });
+    send(
+        &tx,
+        &ServerMsg::Ready {
+            rev: state.db.index_rev(),
+        },
+    );
 
-    while let Some(Ok(m)) = stream.next().await {
+    loop {
+        let expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(sess.deadline));
+        let m = tokio::select! {
+            m = stream.next() => m,
+            _ = expiry => break,
+        };
         let text = match m {
-            Message::Text(t) => t,
-            Message::Close(_) => break,
-            _ => continue,
+            Some(Ok(Message::Text(t))) => t,
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+            Some(Ok(_)) => continue,
         };
         match serde_json::from_str::<ClientMsg>(&text) {
-            Ok(msg) => handle(&state, conn, &device, &tx, msg),
+            Ok(ClientMsg::Reauth { session }) => match state.auth.session(&state.db, &session) {
+                Some(s) if s.device == device && s.method == sess.method => {
+                    send(&tx, &ServerMsg::Reauthed { expires: s.expires });
+                    (token, sess) = (session, s);
+                }
+                _ => break,
+            },
+            Ok(msg) => {
+                if state.auth.session(&state.db, &token).is_none() {
+                    break;
+                }
+                handle(&state, conn, &device, &tx, msg)
+            }
             Err(_) => err(&tx, "", "bad message"),
         }
     }
@@ -107,9 +154,15 @@ fn decode(tx: &mpsc::UnboundedSender<Message>, id: &str, data: &str) -> Option<V
     }
 }
 
-fn handle(state: &AppState, conn: u64, device: &str, tx: &mpsc::UnboundedSender<Message>, msg: ClientMsg) {
+fn handle(
+    state: &AppState,
+    conn: u64,
+    device: &str,
+    tx: &mpsc::UnboundedSender<Message>,
+    msg: ClientMsg,
+) {
     match msg {
-        ClientMsg::Auth { .. } => {}
+        ClientMsg::Auth { .. } | ClientMsg::Reauth { .. } => {}
         ClientMsg::Ping => send(tx, &ServerMsg::Pong),
         ClientMsg::Pull { doc, after } => {
             if !is_hex(&doc, 32) {
@@ -117,10 +170,24 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &mpsc::UnboundedSender<
             }
             let r = state.db.pull(&doc, after);
             if let Some((upto, data)) = r.snapshot {
-                send(tx, &ServerMsg::Snapshot { doc: doc.clone(), upto, data: B64.encode(data) });
+                send(
+                    tx,
+                    &ServerMsg::Snapshot {
+                        doc: doc.clone(),
+                        upto,
+                        data: B64.encode(data),
+                    },
+                );
             }
             for (seq, data) in r.updates {
-                send(tx, &ServerMsg::Update { doc: doc.clone(), seq, data: B64.encode(data) });
+                send(
+                    tx,
+                    &ServerMsg::Update {
+                        doc: doc.clone(),
+                        seq,
+                        data: B64.encode(data),
+                    },
+                );
             }
             send(tx, &ServerMsg::Synced { doc, seq: r.seq });
         }
@@ -128,18 +195,51 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &mpsc::UnboundedSender<
             if !is_hex(&doc, 32) {
                 return err(tx, &id, "bad doc id");
             }
-            let Some(bytes) = decode(tx, &id, &data) else { return };
+            let Some(bytes) = decode(tx, &id, &data) else {
+                return;
+            };
             let seq = state.db.push_update(&doc, &bytes, now());
-            let _ = state.tx.send(Arc::new(Event::Update { origin: conn, doc: doc.clone(), seq, data }));
-            send(tx, &ServerMsg::Ack { id, doc: Some(doc), seq: Some(seq), rev: None });
+            let _ = state.tx.send(Arc::new(Event::Update {
+                origin: conn,
+                doc: doc.clone(),
+                seq,
+                data,
+            }));
+            send(
+                tx,
+                &ServerMsg::Ack {
+                    id,
+                    doc: Some(doc),
+                    seq: Some(seq),
+                    rev: None,
+                },
+            );
         }
-        ClientMsg::Snapshot { id, doc, upto, data } => {
+        ClientMsg::Snapshot {
+            id,
+            doc,
+            upto,
+            data,
+        } => {
             if !is_hex(&doc, 32) {
                 return err(tx, &id, "bad doc id");
             }
-            let Some(bytes) = decode(tx, &id, &data) else { return };
-            match state.db.put_snapshot(&doc, upto, &bytes, now(), state.cfg.snapshot_retention) {
-                Ok(()) => send(tx, &ServerMsg::Ack { id, doc: Some(doc), seq: Some(upto), rev: None }),
+            let Some(bytes) = decode(tx, &id, &data) else {
+                return;
+            };
+            match state
+                .db
+                .put_snapshot(&doc, upto, &bytes, now(), state.cfg.snapshot_retention)
+            {
+                Ok(()) => send(
+                    tx,
+                    &ServerMsg::Ack {
+                        id,
+                        doc: Some(doc),
+                        seq: Some(upto),
+                        rev: None,
+                    },
+                ),
                 Err(m) => err(tx, &id, m),
             }
         }
@@ -148,7 +248,15 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &mpsc::UnboundedSender<
             send(tx, &ServerMsg::Versions { id, doc, list });
         }
         ClientMsg::GetSnapshot { id, doc, upto } => match state.db.get_snapshot(&doc, upto) {
-            Some(d) => send(tx, &ServerMsg::SnapshotData { id, doc, upto, data: B64.encode(d) }),
+            Some(d) => send(
+                tx,
+                &ServerMsg::SnapshotData {
+                    id,
+                    doc,
+                    upto,
+                    data: B64.encode(d),
+                },
+            ),
             None => err(tx, &id, "no such snapshot"),
         },
         ClientMsg::IndexPull { after } => {
@@ -165,15 +273,37 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &mpsc::UnboundedSender<
             match state.db.index_put(&entry) {
                 Ok(e) => {
                     let rev = e.rev;
-                    let _ = state.tx.send(Arc::new(Event::Index { origin: conn, entry: e }));
-                    send(tx, &ServerMsg::Ack { id, doc: None, seq: None, rev });
+                    let _ = state.tx.send(Arc::new(Event::Index {
+                        origin: conn,
+                        entry: e,
+                    }));
+                    send(
+                        tx,
+                        &ServerMsg::Ack {
+                            id,
+                            doc: None,
+                            seq: None,
+                            rev,
+                        },
+                    );
                 }
-                Err(PutError::Conflict(file)) => send(tx, &ServerMsg::Reject { id, reason: "path_conflict".into(), file }),
+                Err(PutError::Conflict(file)) => send(
+                    tx,
+                    &ServerMsg::Reject {
+                        id,
+                        reason: "path_conflict".into(),
+                        file,
+                    },
+                ),
                 Err(PutError::Invalid(m)) => err(tx, &id, m),
             }
         }
         ClientMsg::Awareness { data } => {
-            let _ = state.tx.send(Arc::new(Event::Awareness { origin: conn, from: device.to_string(), data }));
+            let _ = state.tx.send(Arc::new(Event::Awareness {
+                origin: conn,
+                from: device.to_string(),
+                data,
+            }));
         }
     }
 }
