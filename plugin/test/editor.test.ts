@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { EditorState, EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { bindingHost, createNoteBinding, type NoteBindingHandle } from "../src/editor";
+import { bindingHost, createNoteBinding, editorHost, type NoteBindingHandle } from "../src/editor";
 import { applyFile, REMOTE, renderFile } from "../src/models";
 
 const views: EditorView[] = [];
@@ -127,5 +127,30 @@ describe("note editor binding", () => {
     vb.dispatch({ changes: { from: vb.state.doc.length, insert: "B" } });
     expect(va.state.doc.toString()).toBe("Aone twoB");
     expect(vb.state.doc.toString()).toBe("Aone twoB");
+  });
+});
+
+describe("editor host", () => {
+  it("attaches once and keeps the binding while the user types", async () => {
+    const doc = new Y.Doc();
+    applyFile(doc, "md", "hello\n");
+    let attaches = 0;
+    const engine = {
+      async attachEditor(_path: string, view: EditorView, _user: unknown, stillValid: () => boolean) {
+        attaches++;
+        await new Promise((r) => setTimeout(r, 1));
+        if (!stillValid()) return null;
+        const h = createNoteBinding(view, doc, new Awareness(doc), () => {}, stillValid);
+        return () => h.destroy();
+      },
+    };
+    const host = editorHost(() => engine, () => "note.md", () => ({ name: "a", color: "#000" }));
+    const view = new EditorView({ state: EditorState.create({ doc: "hello\n", extensions: [bindingHost, host] }), parent: document.body });
+    views.push(view);
+    await new Promise((r) => setTimeout(r, 100));
+    view.dispatch({ changes: { from: 6, insert: "world\n" } });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(attaches).toBe(1);
+    expect(doc.getText("body").toString()).toBe("hello\nworld\n");
   });
 });

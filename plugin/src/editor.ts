@@ -212,3 +212,56 @@ export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awar
   fm.observeDeep(fmObserver);
   return handle;
 }
+
+export interface EditorAttacher {
+  attachEditor(path: string, view: EditorView, user: { name: string; color: string }, stillValid: () => boolean): Promise<(() => void) | null>;
+}
+
+export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: EditorView) => string | null, user: () => { name: string; color: string }): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      path: string | null = null;
+      detach: (() => void) | null = null;
+      attaching = false;
+      token = 0;
+      constructor(view: EditorView) {
+        this.sync(view);
+      }
+      update(u: ViewUpdate) {
+        this.sync(u.view);
+      }
+      sync(view: EditorView) {
+        const e = engine();
+        const path = pathOf(view);
+        if (path === this.path && (this.detach || this.attaching || !e)) return;
+        if (path === this.path && this.path === null) return;
+        this.teardown();
+        this.path = path;
+        if (!e || !path || !path.endsWith(".md")) return;
+        const t = ++this.token;
+        const stillValid = () => t === this.token && pathOf(view) === path;
+        this.attaching = true;
+        void e
+          .attachEditor(path, view, user(), stillValid)
+          .then((d) => {
+            if (t !== this.token) return d?.();
+            this.attaching = false;
+            this.detach = d;
+          })
+          .catch(() => {
+            if (t === this.token) this.attaching = false;
+          });
+      }
+      teardown() {
+        this.token++;
+        this.attaching = false;
+        const d = this.detach;
+        this.detach = null;
+        d?.();
+      }
+      destroy() {
+        this.teardown();
+      }
+    },
+  );
+}
