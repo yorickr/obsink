@@ -39,9 +39,9 @@ sequenceDiagram
     end
 ```
 
-- `LiveVaultSync.pair` in `plugin/src/main.ts:157` and `pairDevice` in `plugin/src/auth.ts:34` send the request. `pair` in `server/src/http.rs:24` handles it.
+- `LiveVaultSync.pair` in `plugin/src/main.ts` and `pairDevice` in `plugin/src/auth.ts` send the request. `pair` in `server/src/http.rs` handles it.
 - The private key never leaves the device. The server stores only the public key.
-- CLI: `pair` in `cli/src/commands.rs:127`. The private key goes to the OS keyring, or to `device.key` with mode `0600`.
+- CLI: `pair` in `cli/src/commands.rs`. The private key goes to the OS keyring, or to `device.key` with mode `0600`.
 
 ## 1b. Log in at the IdP (method `oidc`)
 
@@ -65,9 +65,9 @@ sequenceDiagram
     end
 ```
 
-- `startOidcLogin` and `finishOidcLogin` in `plugin/src/main.ts:167`. `startCodeLogin` and `finishCodeLogin` in `plugin/src/auth.ts:137`.
+- `startOidcLogin` and `finishOidcLogin` in `plugin/src/main.ts`. `startCodeLogin` and `finishCodeLogin` in `plugin/src/auth.ts`.
 - The access token stays in memory. The refresh token is in Obsidian local storage, not in `data.json`.
-- CLI: `login` in `cli/src/commands.rs:150`. It uses the device grant (`device_grant`, `cli/src/auth.rs:280`) when the IdP has one. Else it uses PKCE with a loopback redirect (`pkce_loopback`, `cli/src/auth.rs:345`).
+- CLI: `login` in `cli/src/commands.rs`. It uses the device grant (`device_grant`, `cli/src/auth.rs`) when the IdP has one. Else it uses PKCE with a loopback redirect (`pkce_loopback`, `cli/src/auth.rs`).
 
 ## 1c. Get a session
 
@@ -88,7 +88,7 @@ sequenceDiagram
         A->>I: POST token_endpoint {grant_type: refresh_token}
         I-->>A: {access_token, refresh_token?}
         A->>S: POST /auth/login {method: "oidc", access_token, device_id, name}
-        S->>S: check JWT signature (JWKS), iss, aud, exp, nbf, sub allowlist
+        S->>S: check device_id is 32 hex chars, JWT signature (JWKS), iss, aud, exp, nbf, sub allowlist
         S->>DB: upsert device "oidc:<device_id>"
     end
     alt any check fails
@@ -98,7 +98,7 @@ sequenceDiagram
     end
 ```
 
-- `Auth.session` in `plugin/src/auth.ts:62`, `Auth::session` in `cli/src/auth.rs`. `login` in `server/src/auth.rs:351`.
+- `Auth.session` in `plugin/src/auth.ts`, `Auth::session` in `cli/src/auth.rs`. `login` in `server/src/auth.rs`.
 - An unknown `kid` makes the server fetch the JWKS again, at most one time per minute.
 - If the IdP refuses the refresh token, the plugin status is "error: log in again" and the settings tab shows the login button.
 
@@ -128,9 +128,9 @@ sequenceDiagram
     P->>P: saveLocalStorage("obsink:key", hex(master))
 ```
 
-- `LiveVaultSync.unlock` is in `plugin/src/main.ts:113`.
+- `LiveVaultSync.unlock` is in `plugin/src/main.ts`.
 - The passphrase never goes to the server.
-- `SodiumCodec` (`plugin/src/crypto.ts:35`) derives two subkeys from the master key: id 1 is the content key, and id 2 is the path-key key.
+- `SodiumCodec` (`plugin/src/crypto.ts`) derives two subkeys from the master key: id 1 is the content key, and id 2 is the path-key key.
 
 ## 3. Start the engine and connect
 
@@ -160,7 +160,7 @@ sequenceDiagram
     end
 ```
 
-- `startEngine` is in `plugin/src/main.ts:232`. `Transport.open` is in `plugin/src/transport.ts:91`. `run` is in `server/src/ws.rs:36`.
+- `startEngine` is in `plugin/src/main.ts`. `Transport.open` is in `plugin/src/transport.ts`. `run` is in `server/src/ws.rs`.
 
 ## 4. Refresh the session on the open socket
 
@@ -174,7 +174,7 @@ sequenceDiagram
     A->>S: POST /auth/login (see 1c)
     S-->>A: {session, expires}
     T->>S: {t:"reauth", session}
-    alt same device, session valid
+    alt same device and same login method, session valid
         S-->>T: {t:"reauthed", expires}
         Note over S: connection stays open, no resync
     else other device or bad session
@@ -183,7 +183,7 @@ sequenceDiagram
     Note over S: expiry without reauth, or device revoked: close
 ```
 
-- `scheduleReauth` is in `plugin/src/transport.ts:144`. The CLI does the same in `run_connection` (`cli/src/transport.rs`).
+- `scheduleReauth` is in `plugin/src/transport.ts`. The CLI does the same in `run_connection` (`cli/src/transport.rs`).
 
 ### Resync
 
@@ -200,5 +200,5 @@ flowchart TD
     I --> J[download missing blobs, one at a time]
 ```
 
-- `resync` is in `plugin/src/engine.ts:510`.
+- `resync` is in `plugin/src/engine.ts`.
 - Each reconnect starts a new `epoch`. A resync stops when its epoch is old.

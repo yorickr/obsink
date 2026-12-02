@@ -74,3 +74,7 @@ cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
 ```
 
 The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary.
+
+## Docs
+
+Never write line numbers in docs (`file.rs:123`). Name the file and the function or type.
