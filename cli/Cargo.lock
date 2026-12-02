@@ -1755,6 +1755,7 @@ dependencies = [
  "libc",
  "notify",
  "notify-debouncer-full",
+ "obsync-protocol",
  "p256",
  "rand",
  "regex",
@@ -1774,6 +1775,18 @@ dependencies = [
  "yaml-rust2",
  "yaml-splice",
  "yrs",
+]
+
+[[package]]
+name = "obsync-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hex",
+ "p256",
+ "rand",
+ "serde",
+ "sha2",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
-use crate::models::{FileType, Format};
+use crate::models::Format;
 use crate::paths::{ext_of, normalize_path};
+use obsync_protocol::ids::FileType;
 
 pub const PLUGIN_ID: &str = "live-vault-sync";
 pub const MAX_DOC_BYTES: u64 = 50 * 1024 * 1024;

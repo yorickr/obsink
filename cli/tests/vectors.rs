@@ -1,8 +1,9 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use obsync::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
-use obsync::crypto::{Codec, KdfParams, Kind, derive_master_key};
+use obsync::crypto::{Codec, Kind, derive_master_key};
 use obsync::models::{Format, apply_file, content_equal, render_file};
+use obsync_protocol::http::KdfParams;
 use serde_json::Value;
 use yrs::Doc;
 

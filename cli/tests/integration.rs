@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::*;
+use obsync_protocol::testkit::issuer;
 use serde_json::Value;
 
 fn json_eq(a: &str, b: &str) -> bool {
@@ -501,6 +502,7 @@ fn run_measured(mut cmd: std::process::Command) -> (std::process::ExitStatus, u6
     }
 }
 
+#[cfg(target_os = "linux")]
 fn file_hash(p: &std::path::Path) -> String {
     obsync::fs::sha256_file(p).unwrap()
 }
@@ -637,7 +639,7 @@ fn ignore_file_and_junk_are_not_synced() {
 
 #[test]
 fn oidc_login_with_device_grant_syncs_with_a_paired_device() {
-    let iss = issuer();
+    let iss = issuer(std::path::Path::new(SERVER_DIR));
     let s = Server::start_with(&[
         ("OBSYNC_OIDC_ISSUER", &iss.url),
         ("OBSYNC_OIDC_CLIENT_ID", "obsync"),

@@ -6,10 +6,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
-use p256::ecdsa::signature::Signer;
-use p256::ecdsa::{Signature, SigningKey};
+use obsync_protocol::auth::{discovery_url, sign};
+use obsync_protocol::http::{ChallengeReq, ChallengeResp, LoginReq, LoginResp};
+use obsync_protocol::routes;
+use obsync_protocol::time::now_secs;
+use p256::ecdsa::SigningKey;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -25,48 +28,12 @@ pub struct Session {
     pub refresh_at: tokio::time::Instant,
 }
 
-/// "obsync-auth-v1" || 0x00 || device_id || 0x00 || nonce
-pub fn signed_message(device_id: &str, nonce: &[u8]) -> Vec<u8> {
-    [
-        b"obsync-auth-v1\0".as_slice(),
-        device_id.as_bytes(),
-        b"\0",
-        nonce,
-    ]
-    .concat()
-}
-
-pub fn new_device_key() -> SigningKey {
-    loop {
-        if let Ok(k) = SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
-            return k;
-        }
-    }
-}
-
-/// Uncompressed SEC1 point, base64.
-pub fn pubkey_b64(k: &SigningKey) -> String {
-    b64e(&k.verifying_key().to_sec1_bytes())
-}
-
-pub fn sign(k: &SigningKey, device_id: &str, nonce: &[u8]) -> String {
-    let sig: Signature = k.sign(&signed_message(device_id, nonce));
-    b64e(&sig.to_bytes())
-}
-
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent("obsync")
         .connect_timeout(Duration::from_secs(10))
         .build()
         .expect("http client")
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 fn relogin<T>(msg: &str) -> Result<T> {
@@ -78,9 +45,9 @@ fn relogin<T>(msg: &str) -> Result<T> {
 }
 
 /// `POST /auth/login`. A 401 is fatal: the device must pair or log in again.
-pub async fn server_login(http: &reqwest::Client, server: &str, body: Value) -> Result<Session> {
+pub async fn server_login(http: &reqwest::Client, server: &str, body: LoginReq) -> Result<Session> {
     let r = http
-        .post(format!("{server}/auth/login"))
+        .post(format!("{server}{}", routes::AUTH_LOGIN))
         .json(&body)
         .send()
         .await?;
@@ -90,13 +57,11 @@ pub async fn server_login(http: &reqwest::Client, server: &str, body: Value) -> 
     if !r.status().is_success() {
         bail!("login failed ({})", r.status());
     }
-    let v: Value = r.json().await?;
-    let token = v["session"]
-        .as_str()
-        .ok_or_else(|| anyhow!("login reply has no session"))?
-        .to_string();
-    let expires = v["expires"].as_i64().unwrap_or(0);
-    let left = (expires - now()).max(1) as u64;
+    let LoginResp {
+        session: token,
+        expires,
+    } = r.json().await?;
+    let left = (expires - now_secs()).max(1) as u64;
     let refresh_in = left - (left / 2).min(60);
     Ok(Session {
         token,
@@ -160,23 +125,29 @@ impl Auth {
                     .map_err(|_| anyhow!("stored device key is damaged"))?;
                 let r = self
                     .http
-                    .post(format!("{}/auth/challenge", p.server))
-                    .json(&json!({"device_id": p.device_id}))
+                    .post(format!("{}{}", p.server, routes::AUTH_CHALLENGE))
+                    .json(&ChallengeReq {
+                        device_id: p.device_id.clone(),
+                    })
                     .send()
                     .await?;
                 if !r.status().is_success() {
                     bail!("challenge failed ({})", r.status());
                 }
-                let nonce = r.json::<Value>().await?["nonce"]
-                    .as_str()
-                    .map(b64d)
-                    .ok_or_else(|| anyhow!("challenge reply has no nonce"))??;
-                json!({"method": "device_key", "device_id": p.device_id, "nonce": b64e(&nonce),
-                    "sig": sign(&key, &p.device_id, &nonce)})
+                let nonce = b64d(&r.json::<ChallengeResp>().await?.nonce)?;
+                LoginReq::DeviceKey {
+                    device_id: p.device_id.clone(),
+                    nonce: b64e(&nonce),
+                    sig: sign(&key, &p.device_id, &nonce),
+                }
             }
             Some(o) => {
                 let access = self.refresh(o).await?;
-                json!({"method": "oidc", "access_token": access, "device_id": p.device_id, "name": p.device_name})
+                LoginReq::Oidc {
+                    access_token: access,
+                    device_id: p.device_id.clone(),
+                    name: p.device_name.clone(),
+                }
             }
         };
         server_login(&self.http, &p.server, body).await
@@ -247,15 +218,9 @@ pub async fn idp_login(
     client_id: &str,
     scopes: &str,
 ) -> Result<(OidcCfg, TokenResp)> {
-    let doc = get_json(
-        http,
-        &format!(
-            "{}/.well-known/openid-configuration",
-            issuer.trim_end_matches('/')
-        ),
-    )
-    .await
-    .context("cannot read the IdP discovery document")?;
+    let doc = get_json(http, &discovery_url(issuer))
+        .await
+        .context("cannot read the IdP discovery document")?;
     let token_endpoint = doc["token_endpoint"]
         .as_str()
         .ok_or_else(|| anyhow!("IdP has no token_endpoint"))?

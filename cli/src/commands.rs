@@ -7,14 +7,16 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
 
-use crate::auth::{Auth, idp_login, new_device_key, pubkey_b64, server_login};
+use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, try_lock};
-use crate::crypto::{Codec, KdfParams, derive_master_key, random_salt};
+use crate::crypto::{Codec, derive_master_key, random_salt};
 use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, list_versions};
 use crate::fs::Root;
 use crate::store::Store;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
 use crate::{paths, watcher};
+use obsync_protocol::auth::{new_signing_key, pubkey_b64};
+use obsync_protocol::http::{KdfParams, LoginReq};
 
 #[derive(Parser)]
 #[command(
@@ -127,7 +129,7 @@ fn read_passphrase(from_stdin: bool, prompt: &str) -> Result<(String, bool)> {
 pub async fn pair(cfg: &Config, server: &str, code: &str, name: Option<String>) -> Result<()> {
     let name = name.unwrap_or_else(hostname);
     let server = server.trim_end_matches('/').to_string();
-    let key = new_device_key();
+    let key = new_signing_key();
     let r = Api::new(&server, None)
         .pair(code, &name, &pubkey_b64(&key))
         .await
@@ -157,15 +159,14 @@ pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<(
             code: 4,
             msg: format!("server unreachable: {e:#}"),
         })?;
-    let Some(o) = conf["oidc"].as_object() else {
+    let Some(o) = conf.oidc else {
         return fatal(
             1,
             "this server has no OpenID Connect login. Use `obsync pair`.",
         );
     };
-    let get = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let http = crate::auth::http_client();
-    let (oidc, tokens) = idp_login(&http, &get("issuer"), &get("client_id"), &get("scopes"))
+    let (oidc, tokens) = idp_login(&http, &o.issuer, &o.client_id, &o.scopes)
         .await
         .map_err(|e| Fatal {
             code: 1,
@@ -178,7 +179,11 @@ pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<(
         );
     };
     let device_id = hex::encode(rand::random::<[u8; 16]>());
-    let body = serde_json::json!({"method": "oidc", "access_token": tokens.access_token, "device_id": device_id, "name": name});
+    let body = LoginReq::Oidc {
+        access_token: tokens.access_token,
+        device_id: device_id.clone(),
+        name: name.clone(),
+    };
     server_login(&http, &server, body).await?;
     cfg.store_secret(REFRESH_TOKEN, &refresh)?;
     cfg.save_pairing(&Pairing {
