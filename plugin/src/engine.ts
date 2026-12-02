@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, pluginFileOf, pluginSettingsOf, PLUGIN_FILE_MAX, type ClassifyOptions } from "./classify";
+import { classify, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
 import { applyFile, renderFile, contentEqual, indentOf, orderLike, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
@@ -77,6 +77,8 @@ export interface PluginHooks {
   bundleWritten(id: string, info: { version: string; from: string | null; update: boolean } | null): void;
   /** After a remote change to a config file was written. */
   configWritten(path: string): void;
+  /** After the shared plugin list changed, by a local or a remote write. */
+  sharedChanged(): void;
   /** After each full catch-up with the server. */
   caughtUp(): void;
 }
@@ -93,6 +95,8 @@ export interface EngineOptions {
   settings: () => ClassifyOptions;
   /** Key paths (`a.b`) in `.obsidian/plugins/<id>/data.json` that stay on this device. */
   localKeys?: (pluginId: string) => string[];
+  /** The per-device plugin overrides. Null when plugin code sync is off. */
+  pluginOverrides?: () => Record<string, PluginOverride> | null;
   plugins?: PluginHooks;
   pluginQuietMs?: number;
   onStatus?: (s: Status, detail?: string) => void;
@@ -192,6 +196,8 @@ export class SyncEngine {
   private blobState = new Map<string, { blob: string; plain: string }>();
   private blobPending = new Set<string>();
   private senders = new Map<string, string>();
+  private shared = new Set<string>();
+  private enabled = new Set<string>();
 
   constructor(opts: EngineOptions) {
     this.o = opts;
@@ -324,6 +330,8 @@ export class SyncEngine {
     for (const [k] of await kv.entries("bup:")) this.blobPending.add(k.slice(4));
     for (const [k, v] of await kv.entries<number>("snap:")) this.snapUpto.set(k.slice(5), v);
     this.indexRev = (await kv.get<number>("meta:indexRev")) ?? 0;
+    this.shared = (await this.readIds(SHARED_PLUGINS)) ?? new Set();
+    this.enabled = (await this.readIds(ENABLED_PLUGINS)) ?? new Set();
     if (this.indexRev > 0) this.ready = true;
     this.evictTimer = setInterval(() => void this.evictIdle(), 5000);
     this.tr.start();
@@ -700,6 +708,7 @@ export class SyncEngine {
       await this.pullAll(alive);
       if (!alive()) return;
       await this.downloadMissingBlobs(alive);
+      if (alive()) await this.ensureSharedPlugins();
       if (alive()) this.o.plugins?.caughtUp();
     } catch (e) {
       this.log("resync failed", e);
@@ -1010,7 +1019,8 @@ export class SyncEngine {
     return [...ids];
   }
 
-  /** Deletes all files of one plugin, `data.json` included, here and on the server. Each device that syncs the plugin then removes it. */
+  /** Deletes all files of one plugin, `data.json` included, here and on the server, and removes it from the shared list.
+   *  Each device that syncs the plugin then removes it. */
   async deletePlugin(id: string): Promise<void> {
     await this.o.plugins?.removing(id);
     for (const rec of [...this.files.values()]) {
@@ -1020,6 +1030,74 @@ export class SyncEngine {
         await this.localDeleted(rec);
       });
     }
+    if (this.shared.has(id)) await this.setSharedPlugins([...this.shared].filter((x) => x !== id));
+  }
+
+  /** The plugin IDs in the local `.obsidian/obsink-plugins.json`. */
+  sharedPlugins(): ReadonlySet<string> {
+    return this.shared;
+  }
+
+  /** Writes the shared plugin list. It syncs to the other devices. */
+  async setSharedPlugins(ids: Iterable<string>): Promise<void> {
+    await this.o.fs.write(SHARED_PLUGINS, JSON.stringify([...new Set(ids)].sort(), null, 2));
+    await this.sharedWritten();
+  }
+
+  /** With plugin code sync on: creates the shared list from the local `community-plugins.json`
+   *  when neither the server nor the disk has it. */
+  async ensureSharedPlugins(): Promise<void> {
+    if (!this.o.pluginOverrides?.()) return;
+    const rec = this.recByPath(SHARED_PLUGINS);
+    if ((rec && !rec.deleted) || (await this.o.fs.stat(SHARED_PLUGINS))) return;
+    const ids = (await this.readIds(ENABLED_PLUGINS)) ?? new Set<string>();
+    ids.delete(PLUGIN_ID);
+    await this.setSharedPlugins(ids);
+  }
+
+  /** Writes `community-plugins.json` as Obsink's own write, so it does not change the shared list. */
+  async writeEnabled(ids: Iterable<string>): Promise<void> {
+    const want = new Set(ids);
+    const cur = await this.readIds(ENABLED_PLUGINS);
+    this.enabled = want;
+    if (cur && cur.size === want.size && [...want].every((id) => cur.has(id))) return;
+    const text = JSON.stringify([...want], null, 2);
+    this.tag(ENABLED_PLUGINS, text);
+    await this.o.fs.write(ENABLED_PLUGINS, text);
+  }
+
+  private async readIds(path: string): Promise<Set<string> | null> {
+    try {
+      const v = JSON.parse(await this.o.fs.read(path));
+      return Array.isArray(v) ? new Set(v.filter((x): x is string => typeof x === "string")) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** After a write of the shared list: installs the bundles that now run here and tells the app. */
+  private async sharedWritten(): Promise<void> {
+    const next = await this.readIds(SHARED_PLUGINS);
+    if (!next) return;
+    const changed = [...new Set([...next, ...this.shared])].filter((id) => next.has(id) !== this.shared.has(id));
+    if (!changed.length) return;
+    this.shared = next;
+    await this.pluginToggled(changed);
+    this.o.plugins?.sharedChanged();
+  }
+
+  /** A local write of `community-plugins.json` that Obsink did not make: plugins turned on or off without an override go to the shared list. */
+  private async enabledWritten(): Promise<void> {
+    const now = await this.readIds(ENABLED_PLUGINS);
+    if (!now) return;
+    const prev = this.enabled;
+    this.enabled = now;
+    const over = this.o.pluginOverrides?.();
+    if (!over) return;
+    const next = new Set(this.shared);
+    for (const id of now) if (!prev.has(id) && !over[id] && id !== PLUGIN_ID) next.add(id);
+    for (const id of prev) if (!now.has(id) && !over[id]) next.delete(id);
+    if (next.size !== this.shared.size || [...next].some((id) => !this.shared.has(id))) await this.setSharedPlugins(next);
   }
 
   /** Call after the user turns plugin sync on or off. For each plugin that now syncs: uploads the local files and installs the server bundle. */
@@ -1067,6 +1145,7 @@ export class SyncEngine {
   }
 
   private async localChanged(path: string): Promise<void> {
+    if (path === ENABLED_PLUGINS && !this.stopped) return this.enabledWritten();
     const c = classify(path, this.o.settings());
     if (!c || this.stopped) return;
     if (!this.ready) return;
@@ -1182,6 +1261,7 @@ export class SyncEngine {
     const rec = this.files.get(id);
     if (!rec || rec.deleted || this.stopped) return;
     if (!isDocType(rec.type)) return this.reconcileBlob(rec);
+    if (!classify(rec.path, this.o.settings())) return;
     const st = await this.load(id);
     if (st.bound) return;
     const exists = !!(await this.o.fs.stat(rec.path));
@@ -1225,6 +1305,7 @@ export class SyncEngine {
     }
     const s = await this.o.fs.stat(rec.path);
     if (s) this.setStat(id, s);
+    if (rec.path === SHARED_PLUGINS) void this.sharedWritten().catch((e) => this.log("shared plugin list failed", e));
     await this.pushDiff(st);
   }
 

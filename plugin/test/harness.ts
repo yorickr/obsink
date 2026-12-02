@@ -15,6 +15,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "../src/store";
 import type { VaultFS } from "../src/fs";
 import type { Codec } from "../src/codec";
+import { runsHere, type PluginOverride } from "../src/classify";
 
 export interface TestServer {
   url: string;
@@ -317,7 +318,7 @@ export interface ClientOptions {
   vaultId?: string;
   auth?: Auth;
   syncPluginCode?: boolean;
-  excludedPlugins?: string[];
+  pluginOverrides?: Record<string, PluginOverride>;
   localKeys?: Record<string, string[]>;
   plugins?: PluginHooks;
   compactAfter?: number;
@@ -422,8 +423,9 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ pluginSync: (id) => !!o.syncPluginCode && !o.excludedPlugins?.includes(id) }),
+    settings: () => ({ pluginSync: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
     localKeys: (id) => o.localKeys?.[id] ?? [],
+    pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,
     pluginQuietMs: 100,
     onStatus: (s, d) => {
