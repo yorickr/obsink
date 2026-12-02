@@ -2,7 +2,7 @@
 
 Protects against:
 
-- A server operator, a host, or a backup thief who reads the database or the blob folder. They see ciphertext, file IDs, file types, update sizes and times, and the number of devices.
+- A server operator, a host, or a backup thief who reads the database or the blob folder. They see ciphertext, file IDs, file types, the `deleted` flag of each file, `path_key` (equal paths, and a new value after a rename), blob hashes and sizes, update sizes and times, snapshot counts, sizes and times, the number of devices, device names and login methods, and which device sent each awareness message.
 - A network attacker. Use HTTPS. Content is encrypted even without it.
 - A tampered update or blob. XChaCha20-Poly1305 rejects it. The AAD binds the data to its kind and ID.
 
@@ -12,6 +12,7 @@ Does not protect against:
 - Traffic analysis. The server sees when a file changes and how large the change is.
 - A stolen unlocked device. The master key is in the device's local storage.
 - A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
+- A malicious server that sends weak Argon2id parameters. The clients take `kdf` and `salt` from `GET /vault` and do not check them. The server can then guess the passphrase offline from the key check value.
 - A lost passphrase. There is no recovery.
 - A stolen device key or refresh token. Revoke the device (`obsink-server devices revoke <id>`), or remove the user at the IdP or from `OBSINK_OIDC_ALLOWED_SUBS`.
 - A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.
