@@ -192,16 +192,9 @@ impl Root {
     /// Writes through a temp file in the same directory, then renames. Keeps the file mode.
     /// Returns the list of directories that this call created.
     pub fn write_atomic(&self, rel: &str, data: &[u8]) -> std::io::Result<Vec<String>> {
-        let target = self
-            .resolve(rel)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = target
-            .parent()
-            .ok_or_else(|| std::io::Error::other("no parent"))?
-            .to_path_buf();
-        let created = self.mkdirs(&dir)?;
+        let (target, dir, created) = self.prepare(rel)?;
         let mode = std::fs::metadata(&target).ok().map(|m| m.permissions());
-        let tmp = dir.join(format!(".obsync-{:08x}.tmp", rand::random::<u32>()));
+        let tmp = tmp_name(&dir);
         let res = (|| {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(data)?;
@@ -221,6 +214,19 @@ impl Root {
 
     /// Writes a file from a reader-less path: the caller already has a finished temp file path.
     pub fn install_file(&self, rel: &str, tmp: &Path) -> std::io::Result<Vec<String>> {
+        let (target, _, created) = self.prepare(rel)?;
+        std::fs::rename(tmp, &target)?;
+        Ok(created)
+    }
+
+    pub fn tmp_in(&self, rel: &str) -> std::io::Result<PathBuf> {
+        let (_, dir, _) = self.prepare(rel)?;
+        Ok(tmp_name(&dir))
+    }
+
+    /// Resolves `rel` and creates its parent directory. Returns the target, the parent
+    /// and the directories that this call created.
+    fn prepare(&self, rel: &str) -> std::io::Result<(PathBuf, PathBuf, Vec<String>)> {
         let target = self
             .resolve(rel)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
@@ -229,20 +235,7 @@ impl Root {
             .ok_or_else(|| std::io::Error::other("no parent"))?
             .to_path_buf();
         let created = self.mkdirs(&dir)?;
-        std::fs::rename(tmp, &target)?;
-        Ok(created)
-    }
-
-    pub fn tmp_in(&self, rel: &str) -> std::io::Result<PathBuf> {
-        let target = self
-            .resolve(rel)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = target
-            .parent()
-            .ok_or_else(|| std::io::Error::other("no parent"))?
-            .to_path_buf();
-        self.mkdirs(&dir)?;
-        Ok(dir.join(format!(".obsync-{:08x}.tmp", rand::random::<u32>())))
+        Ok((target, dir, created))
     }
 
     fn mkdirs(&self, dir: &Path) -> std::io::Result<Vec<String>> {
@@ -307,6 +300,10 @@ impl Root {
         }
         removed
     }
+}
+
+fn tmp_name(dir: &Path) -> PathBuf {
+    dir.join(format!(".obsync-{:08x}.tmp", rand::random::<u32>()))
 }
 
 pub fn stat_of(m: &std::fs::Metadata) -> Stat {
