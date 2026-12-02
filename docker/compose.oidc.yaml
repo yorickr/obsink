@@ -1,0 +1,35 @@
+services:
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1411:1411"
+      - "127.0.0.1:8787:8787"
+    environment:
+      APP_URL: http://localhost:1411
+      ENCRYPTION_KEY: ZGV2LW9ubHktcG9ja2V0LWlkLWVuY3J5cHRpb24ta2V5
+      STATIC_API_KEY: dev-only-pocket-id-static-api-key
+      TRUST_PROXY: "false"
+    volumes:
+      - pocket-id-data:/app/data
+    healthcheck:
+      test: ["CMD", "/app/pocket-id", "healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  obsync:
+    network_mode: service:pocket-id
+    ports: !reset []
+    environment:
+      OBSYNC_OIDC_ISSUER: http://localhost:1411
+      OBSYNC_OIDC_CLIENT_ID: obsync
+    env_file:
+      - path: oidc.env
+        required: false
+    depends_on:
+      pocket-id:
+        condition: service_healthy
+
+volumes:
+  pocket-id-data:

@@ -2,15 +2,23 @@
 rust = "1.100.1"
 node = "26.14.0"
 
+[env]
+COMPOSE_FILE = "docker/compose.yaml:docker/compose.oidc.yaml"
+
 [tasks.docker]
-run = "docker compose -f docker/compose.yaml build"
+run = "docker compose build"
 
 [tasks.backend]
 depends = ["docker"]
 run = [
-  "docker compose -f docker/compose.yaml up -d",
-  "docker compose -f docker/compose.yaml logs obsync",
+  "docker compose up -d --wait pocket-id",
+  "docker/oidc-seed.sh",
+  "docker compose up -d",
+  "docker compose logs obsync",
 ]
+
+[tasks."backend:down"]
+run = "docker compose down"
 
 [tasks."build:plugin"]
 dir = "plugin"

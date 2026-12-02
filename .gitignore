@@ -7,3 +7,4 @@ plugin/main.js
 *.db-shm
 data/
 /vault/
+docker/oidc.env
