@@ -1,0 +1,9 @@
+#!/bin/sh
+subject=$(head -n1 "$1")
+case "$subject" in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;;
+esac
+if ! printf '%s\n' "$subject" | grep -qE '^(feat|fix|docs|style|ref|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+'; then
+  echo "commit subject must be a conventional commit: type(scope): description" >&2
+  exit 1
+fi
