@@ -14,14 +14,14 @@ run = [
   "docker compose up -d --wait pocket-id",
   "docker/oidc-seed.sh",
   "docker compose up -d",
-  "docker compose logs obsync",
+  "docker compose logs obsink",
 ]
 
 [tasks."backend:down"]
 run = "docker compose down"
 
 [tasks."backend:pair"]
-run = "docker compose exec obsync /obsync-server pairing-code"
+run = "docker compose exec obsink /obsink-server pairing-code"
 
 [tasks."build:plugin"]
 dir = "plugin"
@@ -32,7 +32,7 @@ depends = ["build:plugin"]
 dir = "{{cwd}}"
 usage = 'arg "<vault>"'
 run = '''
-dest="${usage_vault}/.obsidian/plugins/live-vault-sync"
+dest="${usage_vault}/.obsidian/plugins/obsink"
 mkdir -p "$dest"
 cp "{{config_root}}/plugin/main.js" "{{config_root}}/plugin/manifest.json" "$dest/"
 '''
@@ -44,4 +44,4 @@ run = "cargo build --release"
 [tasks.cli]
 depends = ["build:cli"]
 dir = "{{cwd}}"
-run = "{{config_root}}/cli/target/release/obsync"
+run = "{{config_root}}/cli/target/release/obsink"

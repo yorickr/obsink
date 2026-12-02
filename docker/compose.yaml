@@ -1,5 +1,5 @@
 services:
-  obsync:
+  obsink:
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -7,7 +7,7 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - obsync-data:/data
+      - obsink-data:/data
 
   caddy:
     image: caddy:2
@@ -20,9 +20,9 @@ services:
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
-      - obsync
+      - obsink
 
 volumes:
-  obsync-data:
+  obsink-data:
   caddy-data:
   caddy-config:

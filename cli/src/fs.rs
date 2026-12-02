@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::classify::is_editor_temp;
 use crate::paths::normalize_path;
 
-pub const IGNORE_FILE: &str = ".obsyncignore";
+pub const IGNORE_FILE: &str = ".obsinkignore";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stat {
@@ -303,7 +303,7 @@ impl Root {
 }
 
 fn tmp_name(dir: &Path) -> PathBuf {
-    dir.join(format!(".obsync-{:08x}.tmp", rand::random::<u32>()))
+    dir.join(format!(".obsink-{:08x}.tmp", rand::random::<u32>()))
 }
 
 pub fn stat_of(m: &std::fs::Metadata) -> Stat {
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn ignore_rules() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join(".obsyncignore"), "private/\n*.log\n").unwrap();
+        std::fs::write(d.path().join(".obsinkignore"), "private/\n*.log\n").unwrap();
         std::fs::create_dir(d.path().join("private")).unwrap();
         std::fs::write(d.path().join("private/s.md"), "x").unwrap();
         std::fs::write(d.path().join("a.md"), "x").unwrap();

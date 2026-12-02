@@ -1,18 +1,18 @@
 services:
-  obsync-cli:
+  obsink-cli:
     build:
       context: ..
       dockerfile: docker/Dockerfile.cli
     restart: unless-stopped
     environment:
-      OBSYNC_SERVER: https://sync.example.com
-      OBSYNC_PAIRING_CODE: ${OBSYNC_PAIRING_CODE:-}
-      OBSYNC_PASSPHRASE: ${OBSYNC_PASSPHRASE:-}
-      OBSYNC_DEVICE_NAME: nas
+      OBSINK_SERVER: https://sync.example.com
+      OBSINK_PAIRING_CODE: ${OBSINK_PAIRING_CODE:-}
+      OBSINK_PASSPHRASE: ${OBSINK_PASSPHRASE:-}
+      OBSINK_DEVICE_NAME: nas
       RUST_LOG: info
     volumes:
-      - obsync-cli-config:/config
+      - obsink-cli-config:/config
       - ./vault:/vault
 
 volumes:
-  obsync-cli-config:
+  obsink-cli-config:

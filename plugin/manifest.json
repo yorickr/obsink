@@ -1,9 +1,9 @@
 {
-  "id": "live-vault-sync",
-  "name": "Live Vault Sync",
+  "id": "obsink",
+  "name": "Obsink",
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
   "description": "Live end-to-end encrypted sync for Obsidian vaults through a self-hosted relay server.",
-  "author": "obsidian-sync",
+  "author": "obsink",
   "isDesktopOnly": false
 }

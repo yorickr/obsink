@@ -19,8 +19,8 @@ interface Settings {
 }
 
 const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pinnedPlugins: "", paused: false };
-const REDIRECT_URI = "obsidian://live-vault-sync/oauth";
-const LS = { deviceId: "live-vault-sync:device-id", method: "live-vault-sync:method", oidc: "live-vault-sync:oidc", refresh: "live-vault-sync:refresh", key: "live-vault-sync:key" };
+const REDIRECT_URI = "obsidian://obsink/oauth";
+const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
 
 function parsePinned(text: string): Record<string, string> {
@@ -63,7 +63,7 @@ export default class LiveVaultSync extends Plugin {
     this.renderStatus();
     this.tab = new SyncSettingTab(this.app, this);
     this.addSettingTab(this.tab);
-    this.registerObsidianProtocolHandler("live-vault-sync/oauth", (params) => {
+    this.registerObsidianProtocolHandler("obsink/oauth", (params) => {
       this.finishOidcLogin(params as { code?: string; state?: string; error?: string })
         .then(() => new Notice("Logged in"))
         .catch((e) => new Notice((e as Error).message))
@@ -126,7 +126,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   private keyStore(): Promise<KV> {
-    return KV.open(`live-vault-sync:${this.settings.vaultId}`);
+    return KV.open(`obsink:${this.settings.vaultId}`);
   }
 
   async loadAuthConfig(): Promise<AuthConfig> {
@@ -235,7 +235,7 @@ export default class LiveVaultSync extends Plugin {
       kv.close();
     }
     for (const db of await indexedDB.databases()) {
-      if (db.name === `live-vault-sync:${old}` || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
+      if (db.name === `obsink:${old}` || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
     }
     await this.startEngine();
   }
@@ -263,7 +263,7 @@ export default class LiveVaultSync extends Plugin {
     const auth = master ? await this.makeAuth() : null;
     if (!auth || !master) return;
     const codec = await SodiumCodec.create(master);
-    this.kv = await KV.open(`live-vault-sync:${this.settings.vaultId}`);
+    this.kv = await KV.open(`obsink:${this.settings.vaultId}`);
     this.engine = new SyncEngine({
       fs: new ObsidianFS(this.app),
       kv: this.kv,
@@ -394,7 +394,7 @@ class SyncSettingTab extends PluginSettingTab {
     const cfg = p.authConfig;
     if (!cfg) return;
     if (!paired && cfg.methods.includes("device_key")) {
-      new Setting(el).setName("Pairing code").setDesc("Printed by the server on start, or from `obsync-server pairing-code`").addText((t) => t.onChange((v) => (this.pairingCode = v)));
+      new Setting(el).setName("Pairing code").setDesc("Printed by the server on start, or from `obsink-server pairing-code`").addText((t) => t.onChange((v) => (this.pairingCode = v)));
       new Setting(el).addButton((b) =>
         b.setButtonText("Pair with code").setCta().onClick(async () => {
           try {

@@ -21,7 +21,7 @@ export interface TestServer {
 }
 
 const serverDir = new URL("../../server/", import.meta.url).pathname;
-const bin = process.env.OBSYNC_SERVER_BIN ?? join(serverDir, "target/debug/obsync-server");
+const bin = process.env.OBSINK_SERVER_BIN ?? join(serverDir, "target/debug/obsink-server");
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -66,14 +66,14 @@ export async function startIssuer(): Promise<TestIssuer> {
 }
 
 export function oidcEnv(issuer: TestIssuer): Record<string, string> {
-  return { OBSYNC_OIDC_ISSUER: issuer.url, OBSYNC_OIDC_CLIENT_ID: "obsync", OBSYNC_OIDC_ALLOWED_SUBS: "user-1" };
+  return { OBSINK_OIDC_ISSUER: issuer.url, OBSINK_OIDC_CLIENT_ID: "obsink", OBSINK_OIDC_ALLOWED_SUBS: "user-1" };
 }
 
 export async function startServer(env: Record<string, string> = {}): Promise<TestServer> {
   ensureServerBinary();
-  const dir = mkdtempSync(join(tmpdir(), "obsync-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "obsink-test-"));
   const port = await freePort();
-  const proc = spawn(bin, [], { env: { ...process.env, OBSYNC_DATA: dir, OBSYNC_BIND: `127.0.0.1:${port}`, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+  const proc = spawn(bin, [], { env: { ...process.env, OBSINK_DATA: dir, OBSINK_BIND: `127.0.0.1:${port}`, ...env }, stdio: ["ignore", "pipe", "inherit"] });
   const code = await new Promise<string>((resolve, reject) => {
     let buf = "";
     proc.stdout!.on("data", (d) => {
@@ -190,7 +190,7 @@ let counter = 0;
 
 /** Pairs a new device key the way the settings tab does. */
 export async function pair(server: TestServer, name: string): Promise<Auth> {
-  const code = execFileSync(bin, ["pairing-code"], { env: { ...process.env, OBSYNC_DATA: server.dir } }).toString().trim();
+  const code = execFileSync(bin, ["pairing-code"], { env: { ...process.env, OBSINK_DATA: server.dir } }).toString().trim();
   const { deviceId, key } = await pairDevice(fetchHttp, server.url, code, name);
   return new DeviceKeyAuth(fetchHttp, server.url, deviceId, key);
 }
@@ -198,7 +198,7 @@ export async function pair(server: TestServer, name: string): Promise<Auth> {
 /** Runs the plugin's OIDC code flow. The mock issuer approves at once, so a fetch plays the browser. */
 export async function oidcLogin(server: TestServer, name: string, tokens = new Map<string, string>()): Promise<OidcAuth> {
   const cfg = (await getAuthConfig(fetchHttp, server.url)).oidc!;
-  const req = await startCodeLogin(fetchHttp, cfg, "obsidian://live-vault-sync/oauth");
+  const req = await startCodeLogin(fetchHttp, cfg, "obsidian://obsink/oauth");
   const r = await fetch(req.url, { redirect: "manual" });
   const back = new URL(r.headers.get("location")!);
   const refresh = await finishCodeLogin(fetchHttp, req, Object.fromEntries(back.searchParams));
@@ -244,7 +244,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     quietMs: 20,
     evictMs: 60000,
     compactAfter: o.compactAfter,
-    log: process.env.OBSYNC_DEBUG ? (...a) => console.log(`[${name}]`, ...a) : undefined,
+    log: process.env.OBSINK_DEBUG ? (...a) => console.log(`[${name}]`, ...a) : undefined,
   });
   fs.attach({
     modified: (p) => engine.notifyModified(p),

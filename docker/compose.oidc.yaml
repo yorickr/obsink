@@ -18,12 +18,12 @@ services:
       timeout: 5s
       retries: 30
 
-  obsync:
+  obsink:
     network_mode: service:pocket-id
     ports: !reset []
     environment:
-      OBSYNC_OIDC_ISSUER: http://localhost:1411
-      OBSYNC_OIDC_CLIENT_ID: obsync
+      OBSINK_OIDC_ISSUER: http://localhost:1411
+      OBSINK_OIDC_CLIENT_ID: obsink
     env_file:
       - path: oidc.env
         required: false

@@ -1736,7 +1736,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "obsync"
+name = "obsink"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1755,7 +1755,7 @@ dependencies = [
  "libc",
  "notify",
  "notify-debouncer-full",
- "obsync-protocol",
+ "obsink-protocol",
  "p256",
  "rand",
  "regex",
@@ -1778,7 +1778,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "obsync-protocol"
+name = "obsink-protocol"
 version = "0.1.0"
 dependencies = [
  "base64",

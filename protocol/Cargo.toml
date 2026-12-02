@@ -1,10 +1,10 @@
 [package]
-name = "obsync-protocol"
+name = "obsink-protocol"
 version = "0.1.0"
 edition = "2024"
 
 [lib]
-name = "obsync_protocol"
+name = "obsink_protocol"
 
 [features]
 testkit = []

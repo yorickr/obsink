@@ -8,8 +8,8 @@ export interface KdfParams {
   memlimit: number;
 }
 
-const CTX = "obsyncv1";
-const KEY_CHECK_TEXT = "obsidian-sync-key-check";
+const CTX = "obsinkv1";
+const KEY_CHECK_TEXT = "obsink-key-check";
 const VERSION = 1;
 
 export async function defaultKdf(): Promise<KdfParams> {

@@ -8,12 +8,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use obsync_protocol::auth::{discovery_url, parse_pubkey, signed_message};
-use obsync_protocol::http::{
+use obsink_protocol::auth::{discovery_url, parse_pubkey, signed_message};
+use obsink_protocol::http::{
     AuthConfig, ChallengeReq, ChallengeResp, LoginReq, LoginResp, OidcInfo,
 };
-use obsync_protocol::ids::is_hex;
-use obsync_protocol::time::now_secs;
+use obsink_protocol::ids::is_hex;
+use obsink_protocol::time::now_secs;
 use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier;
 use rand::random;
@@ -175,25 +175,25 @@ impl Auth {
 
     /// Reads the auth settings from the environment. Refuses unsafe or empty settings.
     pub async fn from_env() -> Result<Auth, String> {
-        let device_key = env("OBSYNC_AUTH_DEVICE_KEY").is_none_or(|v| v != "false" && v != "0");
-        let ttl = Duration::from_secs(crate::env_num("OBSYNC_SESSION_TTL_SECS", 3600u64).max(1));
-        let oidc = match env("OBSYNC_OIDC_ISSUER") {
+        let device_key = env("OBSINK_AUTH_DEVICE_KEY").is_none_or(|v| v != "false" && v != "0");
+        let ttl = Duration::from_secs(crate::env_num("OBSINK_SESSION_TTL_SECS", 3600u64).max(1));
+        let oidc = match env("OBSINK_OIDC_ISSUER") {
             None => None,
             Some(issuer) => {
                 let client_id =
-                    env("OBSYNC_OIDC_CLIENT_ID").ok_or("OBSYNC_OIDC_CLIENT_ID is not set")?;
-                let allowed_subs: HashSet<String> = env("OBSYNC_OIDC_ALLOWED_SUBS")
+                    env("OBSINK_OIDC_CLIENT_ID").ok_or("OBSINK_OIDC_CLIENT_ID is not set")?;
+                let allowed_subs: HashSet<String> = env("OBSINK_OIDC_ALLOWED_SUBS")
                     .unwrap_or_default()
                     .split(',')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
                 if allowed_subs.is_empty() {
-                    return Err("OIDC is enabled but OBSYNC_OIDC_ALLOWED_SUBS is empty. Any IdP user could log in.".into());
+                    return Err("OIDC is enabled but OBSINK_OIDC_ALLOWED_SUBS is empty. Any IdP user could log in.".into());
                 }
                 let cfg = OidcCfg {
-                    audience: env("OBSYNC_OIDC_AUDIENCE").unwrap_or_else(|| client_id.clone()),
-                    scopes: env("OBSYNC_OIDC_SCOPES")
+                    audience: env("OBSINK_OIDC_AUDIENCE").unwrap_or_else(|| client_id.clone()),
+                    scopes: env("OBSINK_OIDC_SCOPES")
                         .unwrap_or_else(|| "openid offline_access".into()),
                     issuer,
                     client_id,
@@ -204,7 +204,7 @@ impl Auth {
         };
         if !device_key && oidc.is_none() {
             return Err(
-                "all login methods are off. Enable device keys or set OBSYNC_OIDC_ISSUER.".into(),
+                "all login methods are off. Enable device keys or set OBSINK_OIDC_ISSUER.".into(),
             );
         }
         Ok(Auth::new(device_key, oidc, ttl))

@@ -1,6 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsync_protocol::auth::{sign, signed_message};
+use obsink_protocol::auth::{sign, signed_message};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 /// so the output is the same on each run.
 #[test]
 fn write_auth() {
-    if std::env::var("OBSYNC_WRITE_VECTORS").is_err() {
+    if std::env::var("OBSINK_WRITE_VECTORS").is_err() {
         return;
     }
     let priv_bytes: Vec<u8> = (1..=32).collect();

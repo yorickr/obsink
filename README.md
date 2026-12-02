@@ -1,11 +1,11 @@
-# Obsidian live sync
+# Obsink
 
 Live sync for Obsidian vaults. It has two parts:
 
 - `plugin/` is the Obsidian plugin (TypeScript, Yjs, CodeMirror 6).
 - `server/` is the relay server (Rust, one static binary).
 - `cli/` is the command-line client (Rust, one static binary). It syncs a folder without Obsidian.
-- `protocol/` holds the shared message spec and test vectors. It also holds the shared Rust crate (`obsync-protocol`) that the server and the CLI use.
+- `protocol/` holds the shared message spec and test vectors. It also holds the shared Rust crate (`obsink-protocol`) that the server and the CLI use.
 - `docker/` holds the Dockerfile and a compose example with Caddy. It also has an example that runs the CLI.
 
 The server cannot read your vault. All content is encrypted on the device first.
@@ -54,7 +54,7 @@ The server cannot read your vault. All content is encrypted on the device first.
 - The server cannot merge encrypted updates. A client compacts: it uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
 - State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
-- Garbage collection removes blobs that no live index entry references, after `OBSYNC_BLOB_RETENTION_DAYS` days.
+- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
 - Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 
 ### Paths on the server
@@ -68,7 +68,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 ### Version history
 
-- The server keeps the newest 20 snapshots per doc (`OBSYNC_SNAPSHOT_RETENTION`).
+- The server keeps the newest 20 snapshots per doc (`OBSINK_SNAPSHOT_RETENTION`).
 - A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
 
@@ -87,12 +87,12 @@ Does not protect against:
 - A stolen unlocked device. The master key is in the device's local storage.
 - A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
 - A lost passphrase. There is no recovery.
-- A stolen device key or refresh token. Revoke the device (`obsync-server devices revoke <id>`), or remove the user at the IdP or from `OBSYNC_OIDC_ALLOWED_SUBS`.
+- A stolen device key or refresh token. Revoke the device (`obsink-server devices revoke <id>`), or remove the user at the IdP or from `OBSINK_OIDC_ALLOWED_SUBS`.
 - A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.
 
 Login:
 
-- There is no long-lived token. A device logs in and gets a session. A session lasts `OBSYNC_SESSION_TTL_SECS` (default 1 hour). The server keeps sessions in memory only.
+- There is no long-lived token. A device logs in and gets a session. A session lasts `OBSINK_SESSION_TTL_SECS` (default 1 hour). The server keeps sessions in memory only.
 - Device key: each device makes its own P-256 key. The plugin key is a non-extractable WebCrypto key in IndexedDB. The CLI key is in the OS keyring, or in a `0600` file. The device signs a one-time server nonce to log in. The server stores only the public key.
 - OIDC: the device logs in at your identity provider. The server accepts the IdP's JWT access token with the configured issuer, audience and `sub` allowlist. The device keeps only the refresh token.
 - The server database holds no secret that can log in: no token, no session, no private key.
@@ -112,20 +112,20 @@ Crypto:
    ```
    cd server
    cargo build --release
-   OBSYNC_DATA=./data OBSYNC_BIND=127.0.0.1:8787 ./target/release/obsync-server
+   OBSINK_DATA=./data OBSINK_BIND=127.0.0.1:8787 ./target/release/obsink-server
    ```
-   It prints a pairing code on start. For another code run `./target/release/obsync-server pairing-code`.
-   For OIDC login, set the `OBSYNC_OIDC_*` variables (see "Self-hosting").
-   With Docker: `docker compose -f docker/compose.yaml up -d --build`, then `docker compose -f docker/compose.yaml logs obsync` for the code.
+   It prints a pairing code on start. For another code run `./target/release/obsink-server pairing-code`.
+   For OIDC login, set the `OBSINK_OIDC_*` variables (see "Self-hosting").
+   With Docker: `docker compose -f docker/compose.yaml up -d --build`, then `docker compose -f docker/compose.yaml logs obsink` for the code.
 2. Build and install the plugin:
    ```
    cd plugin
    npm install
    npm run build
-   mkdir -p <vault>/.obsidian/plugins/live-vault-sync
-   cp main.js manifest.json <vault>/.obsidian/plugins/live-vault-sync/
+   mkdir -p <vault>/.obsidian/plugins/obsink
+   cp main.js manifest.json <vault>/.obsidian/plugins/obsink/
    ```
-3. In Obsidian, enable "Live Vault Sync" in the community plugins list.
+3. In Obsidian, enable "Obsink" in the community plugins list.
 4. In the plugin settings:
    - Enter the server URL, for example `http://127.0.0.1:8787` for a local server.
    - The settings tab reads the login methods from the server.
@@ -142,12 +142,12 @@ The CLI syncs a folder on a machine without Obsidian. It uses the same server an
 ```
 cd cli
 cargo build --release
-./target/release/obsync pair --server http://127.0.0.1:8787 --code <pairing code>
-./target/release/obsync unlock
-./target/release/obsync sync ./vault
+./target/release/obsink pair --server http://127.0.0.1:8787 --code <pairing code>
+./target/release/obsink unlock
+./target/release/obsink sync ./vault
 ```
 
-With OIDC, use `obsync login --server <url>` in place of `obsync pair`.
+With OIDC, use `obsink login --server <url>` in place of `obsink pair`.
 
 Use the same passphrase as on your other devices. Edit a note in Obsidian and the file changes on disk in about one second. Edit the file on disk and the note changes in Obsidian. See `cli/README.md` for all commands, the headless setup, and a systemd unit.
 
@@ -159,15 +159,15 @@ Use the same passphrase as on your other devices. Edit a note in Obsidian and th
    ```
    docker compose -f docker/compose.yaml up -d --build
    ```
-4. Read the pairing code: `docker compose -f docker/compose.yaml logs obsync`.
-5. Make another code at any time: `docker compose -f docker/compose.yaml exec obsync /obsync-server pairing-code`.
+4. Read the pairing code: `docker compose -f docker/compose.yaml logs obsink`.
+5. Make another code at any time: `docker compose -f docker/compose.yaml exec obsink /obsink-server pairing-code`.
 
 Without Docker:
 
 ```
 cd server
 cargo build --release
-OBSYNC_DATA=/var/lib/obsync OBSYNC_BIND=127.0.0.1:8787 ./target/release/obsync-server
+OBSINK_DATA=/var/lib/obsink OBSINK_BIND=127.0.0.1:8787 ./target/release/obsink-server
 ```
 
 Put Caddy in front: `reverse_proxy 127.0.0.1:8787`. Caddy proxies WebSockets by default.
@@ -176,44 +176,44 @@ Settings, all environment variables:
 
 | Name | Default | Meaning |
 |---|---|---|
-| `OBSYNC_BIND` | `127.0.0.1:8787` | listen address |
-| `OBSYNC_DATA` | `./data` | holds `sync.db` and `blobs/` |
-| `OBSYNC_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
-| `OBSYNC_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
-| `OBSYNC_MAX_BLOB_MB` | `256` | largest accepted blob |
-| `OBSYNC_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
-| `OBSYNC_SESSION_TTL_SECS` | `3600` | session lifetime |
-| `OBSYNC_AUTH_DEVICE_KEY` | `true` | `false` turns off pairing and device-key login |
-| `OBSYNC_OIDC_ISSUER` | none | IdP issuer URL. OIDC login is on when this is set |
-| `OBSYNC_OIDC_CLIENT_ID` | none | OAuth client ID of the plugin and the CLI. Needed for OIDC |
-| `OBSYNC_OIDC_AUDIENCE` | the client ID | `aud` value that access tokens must contain |
-| `OBSYNC_OIDC_SCOPES` | `openid offline_access` | scopes that clients ask for |
-| `OBSYNC_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
+| `OBSINK_BIND` | `127.0.0.1:8787` | listen address |
+| `OBSINK_DATA` | `./data` | holds `sync.db` and `blobs/` |
+| `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
+| `OBSINK_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
+| `OBSINK_MAX_BLOB_MB` | `256` | largest accepted blob |
+| `OBSINK_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
+| `OBSINK_SESSION_TTL_SECS` | `3600` | session lifetime |
+| `OBSINK_AUTH_DEVICE_KEY` | `true` | `false` turns off pairing and device-key login |
+| `OBSINK_OIDC_ISSUER` | none | IdP issuer URL. OIDC login is on when this is set |
+| `OBSINK_OIDC_CLIENT_ID` | none | OAuth client ID of the plugin and the CLI. Needed for OIDC |
+| `OBSINK_OIDC_AUDIENCE` | the client ID | `aud` value that access tokens must contain |
+| `OBSINK_OIDC_SCOPES` | `openid offline_access` | scopes that clients ask for |
+| `OBSINK_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
 
-The server refuses to start when OIDC is on and `OBSYNC_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
+The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
 
 ### OIDC
 
 1. Make a public OAuth client at your IdP (no client secret). Allow:
-   - the authorization code flow with PKCE S256, with the redirect URI `obsidian://live-vault-sync/oauth` (plugin)
+   - the authorization code flow with PKCE S256, with the redirect URI `obsidian://obsink/oauth` (plugin)
    - the device authorization grant (CLI). If the IdP has no device grant, allow the loopback redirect `http://127.0.0.1/callback` with any port.
    - refresh tokens (`offline_access`).
 2. The IdP must issue JWT access tokens, signed with `RS256`, `ES256` or `EdDSA`, with the configured audience in `aud`. The server does not accept opaque access tokens.
-3. Find the `sub` of each user and put it in `OBSYNC_OIDC_ALLOWED_SUBS`.
-4. Set `OBSYNC_OIDC_ISSUER` and `OBSYNC_OIDC_CLIENT_ID`. The server reads the IdP discovery document at start.
+3. Find the `sub` of each user and put it in `OBSINK_OIDC_ALLOWED_SUBS`.
+4. Set `OBSINK_OIDC_ISSUER` and `OBSINK_OIDC_CLIENT_ID`. The server reads the IdP discovery document at start.
 
 ### Devices
 
 ```
-obsync-server devices list
-obsync-server devices revoke <id>
+obsink-server devices list
+obsink-server devices revoke <id>
 ```
 
 - `list` prints the ID, name, created time and login method of each device.
 - `revoke` deletes the device. Its sessions stop at the next request, also on an open WebSocket.
-- With Docker: `docker compose -f docker/compose.yaml exec obsync /obsync-server devices list`.
+- With Docker: `docker compose -f docker/compose.yaml exec obsink /obsink-server devices list`.
 
-Back up the whole `OBSYNC_DATA` folder.
+Back up the whole `OBSINK_DATA` folder.
 
 ## Install the plugin
 
@@ -223,8 +223,8 @@ Back up the whole `OBSYNC_DATA` folder.
    npm install
    npm run build
    ```
-2. Copy `main.js` and `manifest.json` to `<vault>/.obsidian/plugins/live-vault-sync/`.
-3. Enable "Live Vault Sync" in Obsidian.
+2. Copy `main.js` and `manifest.json` to `<vault>/.obsidian/plugins/obsink/`.
+3. Enable "Obsink" in Obsidian.
 4. In its settings: enter the server URL. Then pair with a code, or log in with the IdP.
 5. Enter the passphrase. The first device sets it. Use the same one on every other device.
 
@@ -245,13 +245,13 @@ The status bar shows: connected, syncing, offline, or error. "error: log in agai
 
 1. Start the server with device keys and OIDC on:
    ```
-   OBSYNC_DATA=./data OBSYNC_OIDC_ISSUER=<issuer> OBSYNC_OIDC_CLIENT_ID=<client id> \
-   OBSYNC_OIDC_ALLOWED_SUBS=<your sub> ./target/release/obsync-server
+   OBSINK_DATA=./data OBSINK_OIDC_ISSUER=<issuer> OBSINK_OIDC_CLIENT_ID=<client id> \
+   OBSINK_OIDC_ALLOWED_SUBS=<your sub> ./target/release/obsink-server
    ```
 2. Plugin device 1: enter the server URL, enter the pairing code, press "Pair with code", then unlock.
 3. Plugin device 2: enter the server URL, press "Log in with <IdP host>", log in in the browser, then unlock.
-4. CLI device: `obsync login --server <url>`, follow the printed steps, then `obsync unlock` and `obsync sync ./vault`.
-5. Run `obsync-server devices list`. It shows three devices: one `device_key`, two `oidc`.
+4. CLI device: `obsink login --server <url>`, follow the printed steps, then `obsink unlock` and `obsink sync ./vault`.
+5. Run `obsink-server devices list`. It shows three devices: one `device_key`, two `oidc`.
 6. Edit a note on each device. The change shows on the two other devices.
 
 ## Local OIDC test with Pocket ID
@@ -262,7 +262,7 @@ The status bar shows: connected, syncing, offline, or error. "error: log in agai
    ```
    mise run backend
    ```
-   `docker/oidc-seed.sh` makes the public client `obsync` and the user `dev` in Pocket ID. It writes the `sub` of `dev` to `docker/oidc.env`. It prints a one-time login link for `dev`, valid for 1 hour.
+   `docker/oidc-seed.sh` makes the public client `obsink` and the user `dev` in Pocket ID. It writes the `sub` of `dev` to `docker/oidc.env`. It prints a one-time login link for `dev`, valid for 1 hour.
 2. Open the link to log in to Pocket ID as `dev`. For a new link, run `docker/oidc-seed.sh`.
 3. CLI:
    ```
@@ -274,7 +274,7 @@ The status bar shows: connected, syncing, offline, or error. "error: log in agai
 4. Plugin: enter the server URL `http://127.0.0.1:8787` and press "Log in with localhost".
 5. Stop the backend: `mise run backend:down`. The Pocket ID data stays in the `pocket-id-data` volume.
 
-The server shares the network of Pocket ID, so the issuer URL `http://localhost:1411` is the same in the container and in the browser. Caddy cannot reach `obsync` in this setup.
+The server shares the network of Pocket ID, so the issuer URL `http://localhost:1411` is the same in the container and in the browser. Caddy cannot reach `obsink` in this setup.
 
 ## Tests
 
@@ -295,18 +295,18 @@ cd plugin && npm install && npm test
 - `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
 - `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
 
-- `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsync` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
+- `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsink` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
 - `plugin/test/rust-vectors.test.ts`: reads the updates that the CLI wrote (`protocol/vectors/rust-models.json`).
-- `plugin/test/cli-interop.test.ts`: the plugin engine and the real `obsync` binary sync both ways against one server.
+- `plugin/test/cli-interop.test.ts`: the plugin engine and the real `obsink` binary sync both ways against one server.
 
 Regenerate the cross-implementation vectors:
 
 ```
 cd plugin && node scripts/gen-model-vectors.mjs
-cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test vectors write_rust
-cd protocol && OBSYNC_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
+cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
+cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
 ```
 
-The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsync-server` is missing. Set `OBSYNC_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsync` is missing. Set `OBSYNC_CLI_BIN` to use another binary.
+The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary.
 
 The toolchain versions are pinned in `mise.toml`.

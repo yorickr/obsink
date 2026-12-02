@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use obsync_protocol::testkit::{spawn_server, try_spawn_server};
+use obsink_protocol::testkit::{spawn_server, try_spawn_server};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 pub const PASS: &str = "test passphrase";
 
 pub fn server_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("OBSYNC_SERVER_BIN") {
+    if let Ok(p) = std::env::var("OBSINK_SERVER_BIN") {
         return PathBuf::from(p);
     }
     let dir = Path::new(SERVER_DIR);
-    let bin = dir.join("target/debug/obsync-server");
+    let bin = dir.join("target/debug/obsink-server");
     if !bin.exists() {
         let st = Command::new("cargo")
             .arg("build")
@@ -56,7 +56,7 @@ impl Server {
     pub fn code(&self) -> String {
         let out = Command::new(&self.bin)
             .arg("pairing-code")
-            .env("OBSYNC_DATA", self.data.path())
+            .env("OBSINK_DATA", self.data.path())
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -88,10 +88,10 @@ impl Drop for Server {
     }
 }
 
-pub fn obsync() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_obsync"));
-    c.env("OBSYNC_NO_KEYRING", "1")
-        .env("OBSYNC_PASSPHRASE", PASS)
+pub fn obsink() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_obsink"));
+    c.env("OBSINK_NO_KEYRING", "1")
+        .env("OBSINK_PASSPHRASE", PASS)
         .env_remove("RUST_LOG");
     c
 }
@@ -109,7 +109,7 @@ pub struct Dev {
 impl Dev {
     pub fn new(server: &Server, name: &str) -> Dev {
         let d = Dev::unpaired(server, name);
-        let st = obsync()
+        let st = obsink()
             .args([
                 "--config-dir",
                 d.cfg.path().to_str().unwrap(),
@@ -125,7 +125,7 @@ impl Dev {
             .status()
             .unwrap();
         assert!(st.success(), "pair failed");
-        let st = obsync()
+        let st = obsink()
             .args(["--config-dir", d.cfg.path().to_str().unwrap(), "unlock"])
             .stderr(Stdio::null())
             .status()
@@ -149,7 +149,7 @@ impl Dev {
     }
 
     pub fn cmd(&self) -> Command {
-        let mut c = obsync();
+        let mut c = obsink();
         c.args(["--config-dir", self.cfg.path().to_str().unwrap()]);
         for (k, v) in &self.env {
             c.env(k, v);
@@ -253,7 +253,7 @@ impl Dev {
             .cmd()
             .args(["sync", self.folder.path().to_str().unwrap(), "--yes"])
             .args(extra)
-            .env("RUST_LOG", "obsync=debug")
+            .env("RUST_LOG", "obsink=debug")
             .stderr(log)
             .stdout(Stdio::null())
             .spawn()

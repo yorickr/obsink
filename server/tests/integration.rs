@@ -1,9 +1,9 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
-use obsync_protocol::auth::{new_signing_key, pubkey_b64, sign};
-use obsync_protocol::routes;
-use obsync_protocol::testkit::{Issuer, free_port, issuer, spawn_server};
+use obsink_protocol::auth::{new_signing_key, pubkey_b64, sign};
+use obsink_protocol::routes;
+use obsink_protocol::testkit::{Issuer, free_port, issuer, spawn_server};
 use p256::ecdsa::SigningKey;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -27,7 +27,7 @@ impl Drop for Server {
     }
 }
 
-const BIN: &str = env!("CARGO_BIN_EXE_obsync-server");
+const BIN: &str = env!("CARGO_BIN_EXE_obsink-server");
 
 fn start() -> Server {
     start_with(&[])
@@ -56,7 +56,7 @@ impl Server {
 
     fn admin(&self, args: &[&str]) -> std::process::Output {
         Command::new(BIN)
-            .env("OBSYNC_DATA", self.dir.path())
+            .env("OBSINK_DATA", self.dir.path())
             .args(args)
             .output()
             .unwrap()
@@ -557,7 +557,7 @@ async fn unknown_device_gets_a_nonce_and_then_fails() {
 
 #[tokio::test]
 async fn expired_session_gives_401_and_closes_ws() {
-    let s = start_with(&[("OBSYNC_SESSION_TTL_SECS", "2")]);
+    let s = start_with(&[("OBSINK_SESSION_TTL_SECS", "2")]);
     let session = s.pair("a").await;
     let mut ws = connect(&s, &session).await;
     assert_eq!(s.vault_status(&session).await, 200);
@@ -569,7 +569,7 @@ async fn expired_session_gives_401_and_closes_ws() {
 
 #[tokio::test]
 async fn reauth_keeps_ws_open_past_expiry() {
-    let s = start_with(&[("OBSYNC_SESSION_TTL_SECS", "2")]);
+    let s = start_with(&[("OBSINK_SESSION_TTL_SECS", "2")]);
     let d = s.pair_dev("a").await;
     let mut ws = connect(&s, &s.login(&d).await).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
@@ -639,10 +639,10 @@ impl Mock for Issuer {
 
 fn oidc_server(iss: &Issuer) -> Server {
     start_with(&[
-        ("OBSYNC_OIDC_ISSUER", &iss.url),
-        ("OBSYNC_OIDC_CLIENT_ID", "obsync"),
-        ("OBSYNC_OIDC_ALLOWED_SUBS", "user-1, user-2"),
-        ("OBSYNC_AUTH_DEVICE_KEY", "false"),
+        ("OBSINK_OIDC_ISSUER", &iss.url),
+        ("OBSINK_OIDC_CLIENT_ID", "obsink"),
+        ("OBSINK_OIDC_ALLOWED_SUBS", "user-1, user-2"),
+        ("OBSINK_AUTH_DEVICE_KEY", "false"),
     ])
 }
 
@@ -669,7 +669,7 @@ async fn oidc_login_checks_the_token() {
     assert_eq!(cfg["methods"], json!(["oidc"]));
     assert_eq!(
         cfg["oidc"],
-        json!({"issuer": iss.url, "client_id": "obsync", "scopes": "openid offline_access"})
+        json!({"issuer": iss.url, "client_id": "obsink", "scopes": "openid offline_access"})
     );
     let c = reqwest::Client::new();
     let r = c
@@ -758,8 +758,8 @@ async fn oidc_unknown_kid_refetches_jwks_once() {
 fn refuses(env: &[(&str, &str)], needle: &str) {
     let dir = tempfile::tempdir().unwrap();
     let out = Command::new(BIN)
-        .env("OBSYNC_DATA", dir.path())
-        .env("OBSYNC_BIND", format!("127.0.0.1:{}", free_port()))
+        .env("OBSINK_DATA", dir.path())
+        .env("OBSINK_BIND", format!("127.0.0.1:{}", free_port()))
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -772,13 +772,13 @@ fn refuses(env: &[(&str, &str)], needle: &str) {
 fn start_refuses_unsafe_auth_settings() {
     refuses(
         &[
-            ("OBSYNC_OIDC_ISSUER", "http://127.0.0.1:1"),
-            ("OBSYNC_OIDC_CLIENT_ID", "obsync"),
+            ("OBSINK_OIDC_ISSUER", "http://127.0.0.1:1"),
+            ("OBSINK_OIDC_CLIENT_ID", "obsink"),
         ],
-        "OBSYNC_OIDC_ALLOWED_SUBS",
+        "OBSINK_OIDC_ALLOWED_SUBS",
     );
     refuses(
-        &[("OBSYNC_AUTH_DEVICE_KEY", "false")],
+        &[("OBSINK_AUTH_DEVICE_KEY", "false")],
         "all login methods are off",
     );
 }

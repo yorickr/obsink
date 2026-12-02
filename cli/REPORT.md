@@ -2,14 +2,14 @@
 
 Built:
 
-- `cli/` crate, binary `obsync`, lib plus bin. Modules: `crypto`, `paths`, `classify`, `models`, `codec`, `transport`, `engine`, `watcher`, `fs`, `store`, `commands`, `config`.
+- `cli/` crate, binary `obsink`, lib plus bin. Modules: `crypto`, `paths`, `classify`, `models`, `codec`, `transport`, `engine`, `watcher`, `fs`, `store`, `commands`, `config`.
 - Commands: `pair`, `unlock`, `sync [--once] [--yes] [--allow-mass-delete]`, `status`, `history`, `restore`. Exit codes 0 to 4.
 - Engine: one actor task. Index pull, scan, push, pull, live mode, reconnect with backoff, ping and pong, compaction, snapshots, blobs with a memory budget, conflicts, rename detection, safety scan every 30 s.
 - Safety: first-run summary, mass-delete guard, missing and empty root guard, path checks, symlink skip, lock file, 50 MB doc limit.
 - State: SQLite (bundled, WAL) with `files`, `docs`, `meta`, `pending`, `dirs`, and a schema version check.
 - Crypto: pure Rust (`argon2`, `chacha20poly1305`, `blake2`). All libsodium vectors pass. No `libsodium-sys`.
 - YAML: `yaml-splice` keeps comments and layout. It does not copy the plugin's restyling of untouched lines.
-- Docs and examples: `cli/README.md`, root `README.md`, `docker/Dockerfile.cli`, `docker/compose.cli.yaml`, `docker/obsync-cli-entrypoint.sh`, systemd unit in `cli/README.md`.
+- Docs and examples: `cli/README.md`, root `README.md`, `docker/Dockerfile.cli`, `docker/compose.cli.yaml`, `docker/obsink-cli-entrypoint.sh`, systemd unit in `cli/README.md`.
 - Vectors: `protocol/vectors/models.json` (from plugin code), `rust-models.json` (from Rust), `plugin/scripts/gen-model-vectors.mjs`.
 - Tests: `cli/tests/vectors.rs`, `cli/tests/integration.rs` (20 tests), `plugin/test/rust-vectors.test.ts`, `plugin/test/cli-interop.test.ts`.
 
@@ -22,7 +22,7 @@ Not built:
 Protocol gaps (not fixed):
 
 - Blobs are one envelope. No chunking. A transfer holds the whole file in memory once. The server buffers the whole PUT body.
-- No client-side blob size limit. Only `OBSYNC_MAX_BLOB_MB` on the server.
+- No client-side blob size limit. Only `OBSINK_MAX_BLOB_MB` on the server.
 - Same-path JSON on both sides: the disk file is applied as a whole edit, so keys missing from it are removed. This is the plugin's behaviour. The README line "merge by key" overstates it.
 - The plugin fetches a new attachment only when a note links to it. The CLI downloads all.
 
@@ -50,7 +50,7 @@ cd cli && cargo clippy --all-targets -- -D warnings
 cd cli && cargo fmt --check
 cd cli && cargo build --release
 cd plugin && node scripts/gen-model-vectors.mjs
-cd cli && OBSYNC_WRITE_VECTORS=1 cargo test --test vectors write_rust
+cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
 cd plugin && npx vitest run
 docker build -f docker/Dockerfile.cli .
 ```

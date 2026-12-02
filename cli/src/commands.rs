@@ -15,18 +15,18 @@ use crate::fs::Root;
 use crate::store::Store;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
 use crate::{paths, watcher};
-use obsync_protocol::auth::{new_signing_key, pubkey_b64};
-use obsync_protocol::http::{KdfParams, LoginReq};
-use obsync_protocol::time::fmt_utc;
+use obsink_protocol::auth::{new_signing_key, pubkey_b64};
+use obsink_protocol::http::{KdfParams, LoginReq};
+use obsink_protocol::time::fmt_utc;
 
 #[derive(Parser)]
 #[command(
-    name = "obsync",
+    name = "obsink",
     version,
-    about = "Sync a folder with an Obsidian live sync server"
+    about = "Sync a folder with an Obsink server"
 )]
 pub struct Cli {
-    /// Folder for config and state. Default: the OS config directory under obsync/
+    /// Folder for config and state. Default: the OS config directory under obsink/
     #[arg(long, global = true)]
     pub config_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -98,11 +98,11 @@ fn hostname() -> String {
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "obsync-cli".to_string())
+        .unwrap_or_else(|| "obsink-cli".to_string())
 }
 
 fn read_passphrase(from_stdin: bool, prompt: &str) -> Result<(String, bool)> {
-    if let Ok(p) = std::env::var("OBSYNC_PASSPHRASE") {
+    if let Ok(p) = std::env::var("OBSINK_PASSPHRASE") {
         return Ok((p, false));
     }
     if from_stdin {
@@ -113,7 +113,7 @@ fn read_passphrase(from_stdin: bool, prompt: &str) -> Result<(String, bool)> {
     if !std::io::stdin().is_terminal() {
         return fatal(
             1,
-            "no terminal for the passphrase prompt. Use --passphrase-stdin or OBSYNC_PASSPHRASE.",
+            "no terminal for the passphrase prompt. Use --passphrase-stdin or OBSINK_PASSPHRASE.",
         );
     }
     Ok((rpassword::prompt_password(prompt)?, true))
@@ -155,7 +155,7 @@ pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<(
     let Some(o) = conf.oidc else {
         return fatal(
             1,
-            "this server has no OpenID Connect login. Use `obsync pair`.",
+            "this server has no OpenID Connect login. Use `obsink pair`.",
         );
     };
     let http = crate::auth::http_client();
@@ -281,7 +281,7 @@ fn engine_cfg(
         allow_mass_delete,
         interactive: std::io::stdin().is_terminal(),
         max_parallel: parallel,
-        compact_after: std::env::var("OBSYNC_COMPACT_AFTER")
+        compact_after: std::env::var("OBSINK_COMPACT_AFTER")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(200),
@@ -333,7 +333,7 @@ async fn run_sync(
     let folder = abs_folder(folder)?;
     let (ec, dir) = engine_cfg(cfg, &folder, once, yes, allow_mass_delete, parallel, action)?;
     let Some(_lock) = try_lock(&dir)? else {
-        return fatal(1, "another obsync process syncs this folder");
+        return fatal(1, "another obsink process syncs this folder");
     };
     let root = Arc::new(Root::open(&folder)?);
     let engine = Engine::new(ec)?;

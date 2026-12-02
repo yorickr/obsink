@@ -18,9 +18,9 @@ use crate::models::{Format, apply_file, content_equal, render_file};
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
-use obsync_protocol::frames::{ClientMsg, Entry, ServerMsg, VersionInfo};
-use obsync_protocol::ids::{FileType, new_file_id, sha256_hex};
-use obsync_protocol::time::now_ms;
+use obsink_protocol::frames::{ClientMsg, Entry, ServerMsg, VersionInfo};
+use obsink_protocol::ids::{FileType, new_file_id, sha256_hex};
+use obsink_protocol::time::now_ms;
 
 #[derive(Debug)]
 pub struct Fatal {

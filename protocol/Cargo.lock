@@ -262,7 +262,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "obsync-protocol"
+name = "obsink-protocol"
 version = "0.1.0"
 dependencies = [
  "base64",

@@ -7,10 +7,10 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
 use db::Db;
-use obsync_protocol::frames::Entry;
-use obsync_protocol::ids::sha256_hex;
-use obsync_protocol::time::{fmt_utc, now_secs};
-use obsync_protocol::{routes, stdout};
+use obsink_protocol::frames::Entry;
+use obsink_protocol::ids::sha256_hex;
+use obsink_protocol::time::{fmt_utc, now_secs};
+use obsink_protocol::{routes, stdout};
 use rand::random;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -104,12 +104,12 @@ pub fn gc_once(state: &AppState) -> usize {
 #[tokio::main]
 async fn main() {
     let cfg = Config {
-        bind: std::env::var("OBSYNC_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into()),
-        data: PathBuf::from(std::env::var("OBSYNC_DATA").unwrap_or_else(|_| "./data".into())),
-        blob_retention_secs: env_num("OBSYNC_BLOB_RETENTION_DAYS", 30i64) * 86400,
-        gc_interval_secs: env_num("OBSYNC_GC_INTERVAL_SECS", 3600u64),
-        max_blob_bytes: env_num("OBSYNC_MAX_BLOB_MB", 256usize) * 1024 * 1024,
-        snapshot_retention: env_num("OBSYNC_SNAPSHOT_RETENTION", 20i64),
+        bind: std::env::var("OBSINK_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into()),
+        data: PathBuf::from(std::env::var("OBSINK_DATA").unwrap_or_else(|_| "./data".into())),
+        blob_retention_secs: env_num("OBSINK_BLOB_RETENTION_DAYS", 30i64) * 86400,
+        gc_interval_secs: env_num("OBSINK_GC_INTERVAL_SECS", 3600u64),
+        max_blob_bytes: env_num("OBSINK_MAX_BLOB_MB", 256usize) * 1024 * 1024,
+        snapshot_retention: env_num("OBSINK_SNAPSHOT_RETENTION", 20i64),
         pairing_ttl_secs: 900,
     };
     std::fs::create_dir_all(cfg.data.join("blobs")).expect("create data dir");
@@ -137,7 +137,7 @@ async fn main() {
             std::process::exit(1);
         }
         _ => {
-            eprintln!("usage: obsync-server [pairing-code | devices list | devices revoke <id>]");
+            eprintln!("usage: obsink-server [pairing-code | devices list | devices revoke <id>]");
             std::process::exit(2);
         }
     }

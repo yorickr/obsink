@@ -10,10 +10,10 @@ RUN cargo build --release
 
 FROM alpine:3
 RUN apk add --no-cache ca-certificates
-COPY --from=build /src/cli/target/release/obsync /usr/local/bin/obsync
-COPY docker/obsync-cli-entrypoint.sh /entrypoint.sh
+COPY --from=build /src/cli/target/release/obsink /usr/local/bin/obsink
+COPY docker/obsink-cli-entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
-ENV OBSYNC_NO_KEYRING=1
+ENV OBSINK_NO_KEYRING=1
 VOLUME /config
 VOLUME /vault
 ENTRYPOINT ["/entrypoint.sh"]
