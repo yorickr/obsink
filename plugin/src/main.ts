@@ -593,6 +593,19 @@ class SyncSettingTab extends PluginSettingTab {
               await p.engine?.pluginToggled([id]);
               await installed();
             }),
+          )
+          .addButton((b) =>
+            b
+              .setButtonText("Delete")
+              .setWarning()
+              .onClick(async () => {
+                if (!p.engine || !confirm(`Delete ${name(id)} from all devices?`)) return;
+                await p.engine.deletePlugin(id);
+                await (this.app as any).plugins?.uninstallPlugin?.(id);
+                p.settings.excludedPlugins = p.settings.excludedPlugins.filter((x) => x !== id);
+                await p.saveSettings();
+                await installed();
+              }),
           );
       }
     };
