@@ -20,6 +20,15 @@
 - Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
 - Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 
+## File types and merge rules
+
+| File | Data model | Merge rule |
+|---|---|---|
+| `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
+| `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
+| `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set |
+| other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
+
 ## Paths on the server
 
 The server sees no paths. The index entry has an encrypted `meta` field with the path and a `path_key`. The `path_key` is a keyed BLAKE2b hash of the case-folded, NFC-normalised path. The server keeps `path_key` unique among live files. This gives the same case-insensitive path rule on Windows, macOS, and Linux without the server learning any name.
