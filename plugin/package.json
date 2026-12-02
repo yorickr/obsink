@@ -22,7 +22,6 @@
   "devDependencies": {
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.13",
-    "@types/libsodium-wrappers-sumo": "^0.8.0",
     "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.8",
