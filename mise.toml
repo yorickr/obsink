@@ -1,3 +1,36 @@
 [tools]
 rust = "1.100.1"
 node = "26.14.0"
+
+[tasks.docker]
+run = "docker compose -f docker/compose.yaml build"
+
+[tasks.backend]
+depends = ["docker"]
+run = [
+  "docker compose -f docker/compose.yaml up -d",
+  "docker compose -f docker/compose.yaml logs obsync",
+]
+
+[tasks."build:plugin"]
+dir = "plugin"
+run = ["npm install", "npm run build"]
+
+[tasks.install]
+depends = ["build:plugin"]
+dir = "{{cwd}}"
+usage = 'arg "<vault>"'
+run = '''
+dest="${usage_vault}/.obsidian/plugins/live-vault-sync"
+mkdir -p "$dest"
+cp "{{config_root}}/plugin/main.js" "{{config_root}}/plugin/manifest.json" "$dest/"
+'''
+
+[tasks."build:cli"]
+dir = "cli"
+run = "cargo build --release"
+
+[tasks.cli]
+depends = ["build:cli"]
+dir = "{{cwd}}"
+run = "{{config_root}}/cli/target/release/obsync"
