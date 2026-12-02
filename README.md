@@ -32,11 +32,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
    A Pocket ID setup for OIDC login is available for the dev environment.
 2. Build and install the plugin:
    ```
-   cd plugin
-   npm install
-   npm run build
-   mkdir -p <vault>/.obsidian/plugins/obsink
-   cp main.js manifest.json <vault>/.obsidian/plugins/obsink/
+   mise run install <vault>
    ```
 3. In Obsidian, enable "Obsink" in the community plugins list.
 4. In the plugin settings:
@@ -45,6 +41,8 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
    - Device key: enter the pairing code and press "Pair with code".
    - OIDC: press "Log in with <IdP host>". Log in in the browser. The browser returns to Obsidian.
    - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
+
+The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 
@@ -83,21 +81,6 @@ Server settings, all environment variables:
 | `OBSINK_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
 
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
-
-## Install the plugin
-
-1. Build:
-   ```
-   cd plugin
-   npm install
-   npm run build
-   ```
-2. Copy `main.js` and `manifest.json` to `<vault>/.obsidian/plugins/obsink/`.
-3. Enable "Obsink" in Obsidian.
-4. In its settings: enter the server URL. Then pair with a code, or log in with the IdP.
-5. Enter the passphrase. The first device sets it. Use the same one on every other device.
-
-The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
 ## Limits
 
