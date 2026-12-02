@@ -1,12 +1,14 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import sodium from "libsodium-wrappers-sumo";
 import { SyncEngine, type Status } from "../src/engine";
 import { SodiumCodec } from "../src/crypto";
-import { fetchHttp } from "../src/http";
+import { fetchHttp, type Http } from "../src/http";
+import * as Y from "yjs";
+import { IndexeddbPersistence } from "y-indexeddb";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../src/auth";
 import { KV } from "../src/store";
 import type { VaultFS } from "../src/fs";
@@ -14,10 +16,13 @@ import type { Codec } from "../src/codec";
 
 export interface TestServer {
   url: string;
+  port: number;
   proc: ChildProcess;
   dir: string;
   code: string;
+  env: Record<string, string>;
   stop(): void;
+  halt(signal?: NodeJS.Signals): Promise<void>;
 }
 
 const serverDir = new URL("../../server/", import.meta.url).pathname;
@@ -69,10 +74,10 @@ export function oidcEnv(issuer: TestIssuer): Record<string, string> {
   return { OBSINK_OIDC_ISSUER: issuer.url, OBSINK_OIDC_CLIENT_ID: "obsink", OBSINK_OIDC_ALLOWED_SUBS: "user-1" };
 }
 
-export async function startServer(env: Record<string, string> = {}): Promise<TestServer> {
+export async function startServer(env: Record<string, string> = {}, at: { dir?: string; port?: number } = {}): Promise<TestServer> {
   ensureServerBinary();
-  const dir = mkdtempSync(join(tmpdir(), "obsink-test-"));
-  const port = await freePort();
+  const dir = at.dir ?? mkdtempSync(join(tmpdir(), "obsink-test-"));
+  const port = at.port ?? (await freePort());
   const proc = spawn(bin, [], { env: { ...process.env, OBSINK_DATA: dir, OBSINK_BIND: `127.0.0.1:${port}`, ...env }, stdio: ["ignore", "pipe", "inherit"] });
   const code = await new Promise<string>((resolve, reject) => {
     let buf = "";
@@ -83,16 +88,42 @@ export async function startServer(env: Record<string, string> = {}): Promise<Tes
     });
     proc.on("exit", () => reject(new Error("server exited")));
   });
+  const exited = new Promise<void>((resolve) => (proc.exitCode !== null ? resolve() : proc.once("exit", () => resolve())));
   return {
     url: `http://127.0.0.1:${port}`,
+    port,
     proc,
     dir,
     code,
+    env,
     stop() {
       proc.kill();
       rmSync(dir, { recursive: true, force: true });
     },
+    async halt(signal: NodeJS.Signals = "SIGTERM") {
+      proc.kill(signal);
+      await exited;
+    },
   };
+}
+
+/** Starts the server again on the same data folder and the same port. */
+export async function restartServer(server: TestServer, env: Record<string, string> = server.env): Promise<TestServer> {
+  await server.halt();
+  return startServer(env, { dir: server.dir, port: server.port });
+}
+
+/** Copies the data folder of a stopped server. */
+export function backupData(server: TestServer): string {
+  const to = mkdtempSync(join(tmpdir(), "obsink-backup-"));
+  cpSync(server.dir, to, { recursive: true });
+  return to;
+}
+
+/** Replaces the data folder of a stopped server with a backup. */
+export function restoreData(server: TestServer, backup: string): void {
+  for (const f of readdirSync(server.dir)) rmSync(join(server.dir, f), { recursive: true, force: true });
+  cpSync(backup, server.dir, { recursive: true });
 }
 
 export class FakeFS implements VaultFS {
@@ -174,6 +205,72 @@ export class FakeFS implements VaultFS {
   userRemove(p: string): void {
     void this.remove(p);
   }
+
+  clone(): FakeFS {
+    const c = new FakeFS();
+    for (const [p, f] of this.files) c.files.set(p, { data: f.data.slice(), mtime: f.mtime });
+    c.clock = this.clock;
+    return c;
+  }
+
+  paths(): string[] {
+    return [...this.files.keys()].sort();
+  }
+}
+
+export class FoldingFS extends FakeFS {
+  private fold = new Map<string, string>();
+
+  private key(p: string): string {
+    return p.toLowerCase();
+  }
+
+  async stat(p: string) {
+    const real = this.fold.get(this.key(p));
+    return real === undefined ? null : super.stat(real);
+  }
+
+  async read(p: string): Promise<string> {
+    return super.read(this.fold.get(this.key(p)) ?? p);
+  }
+
+  async readBinary(p: string): Promise<Uint8Array> {
+    return super.readBinary(this.fold.get(this.key(p)) ?? p);
+  }
+
+  async write(p: string, c: string): Promise<void> {
+    return super.write(this.fold.get(this.key(p)) ?? this.track(p), c);
+  }
+
+  async writeBinary(p: string, d: Uint8Array): Promise<void> {
+    return super.writeBinary(this.fold.get(this.key(p)) ?? this.track(p), d);
+  }
+
+  userWrite(p: string, c: string | Uint8Array): void {
+    super.userWrite(this.fold.get(this.key(p)) ?? this.track(p), c);
+  }
+
+  private track(p: string): string {
+    this.fold.set(this.key(p), p);
+    return p;
+  }
+
+  async rename(a: string, b: string): Promise<void> {
+    const from = this.fold.get(this.key(a));
+    if (from === undefined) throw new Error("ENOENT " + a);
+    const other = this.fold.get(this.key(b));
+    if (other !== undefined && other !== from) throw new Error("EEXIST " + b);
+    this.fold.delete(this.key(a));
+    this.fold.set(this.key(b), b);
+    await super.rename(from, b);
+  }
+
+  async remove(p: string): Promise<void> {
+    const real = this.fold.get(this.key(p));
+    if (real === undefined) return;
+    this.fold.delete(this.key(p));
+    await super.remove(real);
+  }
 }
 
 export interface TestClient {
@@ -182,6 +279,7 @@ export interface TestClient {
   fs: FakeFS;
   kv: KV;
   statuses: Status[];
+  details: string[];
   vaultId: string;
   stop(): Promise<void>;
 }
@@ -221,6 +319,85 @@ export interface ClientOptions {
   compactAfter?: number;
   codec?: Codec;
   start?: boolean;
+  http?: Http;
+  WebSocketCtor?: typeof WebSocket;
+}
+
+export interface Gate {
+  http: Http;
+  down: boolean;
+}
+
+/** An HTTP client that fails every blob request while `down` is true. */
+export function gatedHttp(): Gate {
+  const gate: Gate = {
+    down: false,
+    http: {
+      request(method, url, opts) {
+        if (gate.down && url.includes("/blob/")) return Promise.reject(new Error("network down"));
+        return fetchHttp.request(method, url, opts);
+      },
+    },
+  };
+  return gate;
+}
+
+export interface FrameCount {
+  Ctor: typeof WebSocket;
+  received: Record<string, number>;
+  sent: Record<string, number>;
+  reset(): void;
+}
+
+/** A WebSocket class that counts the frames by their `t` field. */
+export function countingSocket(): FrameCount {
+  const c: FrameCount = {
+    received: {},
+    sent: {},
+    reset() {
+      c.received = {};
+      c.sent = {};
+    },
+    Ctor: class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", (ev) => {
+          try {
+            const t = JSON.parse(String(ev.data)).t;
+            c.received[t] = (c.received[t] ?? 0) + 1;
+          } catch {}
+        });
+      }
+
+      send(data: any) {
+        try {
+          const t = JSON.parse(String(data)).t;
+          c.sent[t] = (c.sent[t] ?? 0) + 1;
+        } catch {}
+        super.send(data);
+      }
+    },
+  };
+  return c;
+}
+
+/** Reads the text of a doc from its y-indexeddb database, as a restart would. */
+export async function idbDoc(vaultId: string, file: string): Promise<Y.Doc> {
+  const doc = new Y.Doc();
+  const p = new IndexeddbPersistence(`${vaultId}:doc:${file}`, doc);
+  await p.whenSynced;
+  await p.destroy();
+  return doc;
+}
+
+export async function idbBody(vaultId: string, file: string): Promise<string> {
+  return (await idbDoc(vaultId, file)).getText("body").toString();
+}
+
+export function fileId(c: TestClient, path: string): string {
+  const r = [...c.engine.files.values()].find((x) => x.path === path && !x.deleted) ?? [...c.engine.files.values()].find((x) => x.path === path);
+  if (!r) throw new Error("no file " + path);
+  return r.file;
 }
 
 export async function makeClient(server: TestServer, name: string, master: Uint8Array, o: ClientOptions = {}): Promise<TestClient> {
@@ -230,17 +407,22 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
   const kv = await KV.open(`kv-${vaultId}`);
   const codec = o.codec ?? (await SodiumCodec.create(master));
   const statuses: Status[] = [];
+  const details: string[] = [];
   const engine = new SyncEngine({
     fs,
     kv,
     codec,
-    http: fetchHttp,
+    http: o.http ?? fetchHttp,
+    WebSocketCtor: o.WebSocketCtor,
     baseUrl: server.url,
     auth,
     deviceName: name,
     vaultId,
     settings: () => ({ syncPluginCode: o.syncPluginCode ?? false, pinnedPlugins: o.pinned ?? {} }),
-    onStatus: (s) => statuses.push(s),
+    onStatus: (s, d) => {
+      statuses.push(s);
+      details.push(`${s}:${d ?? ""}`);
+    },
     quietMs: 20,
     evictMs: 60000,
     compactAfter: o.compactAfter,
@@ -258,6 +440,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     fs,
     kv,
     statuses,
+    details,
     vaultId,
     async stop() {
       await engine.stop();
@@ -273,6 +456,14 @@ export async function waitFor(fn: () => boolean | Promise<boolean>, what = "cond
     if (Date.now() - start > ms) throw new Error("timeout waiting for " + what);
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+
+export function indexed(c: TestClient, path: string): boolean {
+  return [...c.engine.files.values()].some((r) => r.path === path && r.rev > 0 && !r.deleted);
+}
+
+export function livePaths(c: TestClient): string[] {
+  return [...c.engine.files.values()].filter((r) => !r.deleted).map((r) => r.path).sort();
 }
 
 export async function settle(ms = 300): Promise<void> {
