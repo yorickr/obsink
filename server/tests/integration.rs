@@ -963,7 +963,6 @@ async fn a_frame_under_the_limit_works_and_one_over_it_closes_the_socket() {
 }
 
 #[tokio::test]
-#[ignore = "bug: axum max_frame_size is 16 MiB, so one frame of 53 MB closes the socket below the 64 MiB message limit"]
 async fn a_single_frame_of_53_mb_is_accepted_below_the_64_mb_message_limit() {
     let s = start();
     let token = s.pair("a").await;
@@ -980,7 +979,6 @@ async fn a_single_frame_of_53_mb_is_accepted_below_the_64_mb_message_limit() {
 }
 
 #[tokio::test]
-#[ignore = "bug: a client that never reads is not closed, the forwarder queue has no bound"]
 async fn a_client_that_never_reads_is_closed_when_it_lags() {
     let s = start();
     let (ta, tb) = (s.pair("a").await, s.pair("b").await);

@@ -148,6 +148,7 @@ export class SyncEngine {
   private pendingIdx = new Set<string>();
   private pendingIdxVer = new Map<string, number>();
   private dirty = new Set<string>();
+  private deferredEntries = new Map<string, any>();
   private snapUpto = new Map<string, number>();
   private docs = new Map<string, DocState>();
   private locks = new Map<string, Promise<unknown>>();
@@ -437,6 +438,10 @@ export class SyncEngine {
       await p.whenSynced;
       s.persistence = p;
       s.acked = (await this.o.kv.get<Uint8Array>("sv:" + id)) ?? EMPTY_SV;
+      if (ydoc.store.clients.size === 0 && (this.cursors.get(id) ?? 0) > 0) {
+        this.setCursor(id, 0);
+        s.acked = EMPTY_SV;
+      }
       ydoc.on("update", (u: Uint8Array, origin: unknown) => this.onDocUpdate(s, u, origin));
     })();
     return s.ready.then(() => s);
@@ -617,11 +622,19 @@ export class SyncEngine {
       list.push(resolve);
       this.pullWaiters.set(id, list);
       this.pulling.add(id);
-      if (!this.tr.send({ t: "pull", doc: id, after: this.cursors.get(id) ?? 0 })) {
+      const fail = () => {
         this.pulling.delete(id);
+        const ws = this.pullWaiters.get(id);
         this.pullWaiters.delete(id);
-        resolve(false);
-      }
+        ws?.forEach((w) => w(false));
+      };
+      this.load(id).then(
+        () => {
+          if (!this.pulling.has(id)) return;
+          if (!this.tr.send({ t: "pull", doc: id, after: this.cursors.get(id) ?? 0 })) fail();
+        },
+        fail,
+      );
     });
   }
 
@@ -712,6 +725,9 @@ export class SyncEngine {
         this.pendingIdx.delete(rec.file);
         this.pendingIdxVer.delete(rec.file);
         await this.o.kv.del("pidx:" + rec.file);
+        const d = this.deferredEntries.get(rec.file);
+        this.deferredEntries.delete(rec.file);
+        if (d && d.rev > r.rev) this.inbox = this.inbox.then(() => this.applyEntry(d)).catch((e) => this.log("handle error", e));
       }
       if (cur && !cur.deleted && isDocType(cur.type)) {
         const st = await this.load(cur.file);
@@ -802,7 +818,11 @@ export class SyncEngine {
   }
 
   private async applyEntry(e: any): Promise<void> {
-    if (this.pendingIdx.has(e.file)) return;
+    if (this.pendingIdx.has(e.file)) {
+      const d = this.deferredEntries.get(e.file);
+      if (!d || e.rev > d.rev) this.deferredEntries.set(e.file, e);
+      return;
+    }
     const old = this.files.get(e.file);
     if (old && e.rev <= old.rev) return;
     let path: string;
@@ -825,8 +845,16 @@ export class SyncEngine {
     };
     if (old && !old.deleted) {
       if (rec.deleted) {
-        this.emit("delete", { path: old.path, message: "remote" });
-        await this.removeLocal(old);
+        this.clearDirty(old.file);
+        if (old.type === "blob" && (await this.blobEditedLocally(old))) {
+          this.setBlobState(old.file, null);
+          this.markBlobPending(old.file, false);
+          this.setStat(old.file, null);
+          this.debounceLocal(old.path);
+        } else {
+          this.emit("delete", { path: old.path, message: "remote" });
+          await this.removeLocal(old);
+        }
       } else if (old.path !== rec.path) {
         this.emit("rename", { path: rec.path, message: `from ${old.path}` });
         await this.renameLocal(old.path, rec.path);
@@ -854,6 +882,19 @@ export class SyncEngine {
   }
 
 
+  private clearDirty(id: string): void {
+    this.dirty.delete(id);
+    void this.o.kv.del("dirty:" + id);
+  }
+
+  private async blobEditedLocally(rec: FileRec): Promise<boolean> {
+    if (!(await this.o.fs.stat(rec.path))) return false;
+    if (this.blobPending.has(rec.file)) return true;
+    const bs = this.blobState.get(rec.file);
+    if (!bs) return false;
+    return (await sha256Hex(await this.o.fs.readBinary(rec.path))) !== bs.plain;
+  }
+
   private async removeLocal(rec: FileRec): Promise<void> {
     this.selfOp("del:" + rec.path);
     try {
@@ -865,6 +906,8 @@ export class SyncEngine {
     if (st?.bound) st.bound.handle.destroy();
     this.setLastHash(rec.file, undefined);
     this.setStat(rec.file, null);
+    this.setBlobState(rec.file, null);
+    this.markBlobPending(rec.file, false);
   }
 
   private async renameLocal(from: string, to: string): Promise<void> {
@@ -943,6 +986,9 @@ export class SyncEngine {
     if (!c || this.stopped) return;
     if (!this.ready) return;
     const rec = this.recByPath(path);
+    if (rec && !rec.deleted && rec.path !== path && (await this.o.fs.stat(path)) && (await this.o.fs.stat(rec.path))) {
+      return this.createFoldedName(path, c.type, c.format);
+    }
     if (rec && !rec.deleted) return this.reconcile(rec.file);
     if (!(await this.o.fs.stat(path))) return;
     await this.createLocal(path, c.type, c.format);
@@ -951,17 +997,28 @@ export class SyncEngine {
   private async localDeleted(rec: FileRec): Promise<void> {
     this.emit("delete", { path: rec.path, message: "local" });
     rec.deleted = true;
+    this.clearDirty(rec.file);
     this.byPathKey.delete(rec.pathKey);
     this.setLastHash(rec.file, undefined);
     this.setStat(rec.file, null);
+    this.setBlobState(rec.file, null);
+    this.markBlobPending(rec.file, false);
     await this.putIndex(rec);
+  }
+
+  private async createFoldedName(path: string, type: FileType, format: Format | null): Promise<void> {
+    const alt = this.uniquePath(path);
+    this.emit("conflict", { path: alt, message: `renamed from ${path}` });
+    await this.renameLocal(path, alt);
+    await this.createLocal(alt, type, format);
   }
 
   private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
     const id = newFileId();
     const rec: FileRec = { file: id, type, format, pathKey: this.o.codec.pathKey(path), path, blob: null, deleted: false, rev: 0 };
     this.files.set(id, rec);
-    this.byPathKey.set(rec.pathKey, id);
+    const held = this.byPathKey.get(rec.pathKey);
+    if (!held || !this.files.get(held) || this.files.get(held)!.deleted) this.byPathKey.set(rec.pathKey, id);
     await this.persistRec(rec);
     this.setCursor(id, 0);
     let ok = true;
@@ -992,7 +1049,9 @@ export class SyncEngine {
       seen.add(path);
       try {
         const rec = this.recByPath(path);
-        if (rec && !rec.deleted) {
+        if (rec && !rec.deleted && rec.path !== path && paths.includes(rec.path)) {
+          await this.createFoldedName(path, c.type, c.format);
+        } else if (rec && !rec.deleted) {
           const s = await this.o.fs.stat(path);
           const cached = this.stats.get(rec.file);
           const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
@@ -1044,20 +1103,32 @@ export class SyncEngine {
       if (!this.cursors.has(id)) return;
     }
     if (exists && !this.cursors.has(id)) return;
+    const unknownHash = !this.lastHash.has(id);
+    if (exists && unknownHash && this.pulling.has(id)) return;
     let disk: string | null = null;
     if (exists) disk = await this.o.fs.read(rec.path);
     const format = rec.format ?? "text";
     if (disk !== null && fastHash(disk) !== this.lastHash.get(id)) {
-      this.log("apply disk", rec.path);
-      if (!applyFile(st.ydoc, format, disk, LOCAL)) return;
+      const remote = renderFile(st.ydoc, format, disk);
+      if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
+        const alt = this.uniquePath(rec.path);
+        this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
+        await this.renameLocal(rec.path, alt);
+        this.debounceLocal(alt);
+        disk = null;
+      } else {
+        this.log("apply disk", rec.path);
+        if (!applyFile(st.ydoc, format, disk, LOCAL)) return;
+      }
     }
     const rendered = renderFile(st.ydoc, format, disk);
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));
     } else if (rendered !== disk) {
-      this.setLastHash(id, fastHash(rendered));
+      if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return;
       this.tag(rec.path, rendered);
       await this.o.fs.write(rec.path, rendered);
+      this.setLastHash(id, fastHash(rendered));
     } else {
       this.setLastHash(id, fastHash(rendered));
     }

@@ -50,7 +50,7 @@ afterEach(async () => {
 });
 
 describe("concurrent edits", () => {
-  it.fails("reports no unsynced file after a note is created and deleted while offline", async () => {
+  it("reports no unsynced file after a note is created and deleted while offline", async () => {
     const [a, b] = await group(["A", "B"]);
     a.fs.userWrite("keep.md", "keep");
     await waitFor(() => b.fs.text("keep.md") === "keep" && indexed(b, "keep.md"), "base on B");
@@ -127,7 +127,7 @@ describe("concurrent edits", () => {
     expect(a.fs.paths().filter((p) => p.includes("(conflict B)")).length).toBe(50);
   }, 150000);
 
-  it.fails("keeps both texts when a fresh device holds a note at the path of a synced note", async () => {
+  it("keeps both texts when a fresh device holds a note at the path of a synced note", async () => {
     const fb = new FakeFS();
     const [a] = await group(["A"]);
     a.fs.userWrite("fresh.md", "from A");
@@ -140,7 +140,7 @@ describe("concurrent edits", () => {
     expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual(["from A", "from B"]);
   });
 
-  it.fails("converges after a swap on one device and a chained rename on the other, in 20 rounds", async () => {
+  it("converges after a swap on one device and a chained rename on the other, in 20 rounds", async () => {
     const [a, b] = await group(["A", "B"]);
     const want: string[] = [];
     for (let i = 0; i < 20; i++) {
@@ -180,7 +180,7 @@ describe("concurrent edits", () => {
     expect(a.fs.paths().every((p) => p.startsWith("dir2/"))).toBe(true);
   }, 240000);
 
-  it.fails("syncs both notes when a case-sensitive device holds two names that fold to one", async () => {
+  it("syncs both notes when a case-sensitive device holds two names that fold to one", async () => {
     const fa = new FakeFS();
     fa.userWrite("Dup.md", "upper");
     fa.userWrite("dup.md", "lower");

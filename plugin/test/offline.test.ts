@@ -53,7 +53,7 @@ afterEach(async () => {
 });
 
 describe("long-offline device", () => {
-  it.fails("does not revert newer remote edits when an old disk copy meets fresh client state", async () => {
+  it("does not revert newer remote edits when an old disk copy meets fresh client state", async () => {
     const [a, b] = await pairOf();
     a.fs.userWrite("stale.md", "version one");
     await waitFor(() => b.fs.text("stale.md") === "version one", "v1 on B");
@@ -185,7 +185,7 @@ describe("long-offline device", () => {
     await waitFor(async () => (await a.engine.listVersions("young.md")).length === 1, "first snapshot", 10000);
   });
 
-  it.fails("keeps an attachment edit made offline on a device when the file was deleted elsewhere and its blob collected", async () => {
+  it("keeps an attachment edit made offline on a device when the file was deleted elsewhere and its blob collected", async () => {
     server.stop();
     server = await startServer({ OBSINK_BLOB_RETENTION_DAYS: "0", OBSINK_GC_INTERVAL_SECS: "1" });
     const [a, b] = await pairOf();
