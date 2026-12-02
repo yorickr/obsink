@@ -15,12 +15,46 @@ One server hosts one vault. All payload bytes (updates, snapshots, blobs, index 
 `foldPath`: `normalizePath`, then `toLowerCase`, then NFC again.
 The server never sees paths. It enforces uniqueness of the path key among non-deleted files, which gives case-insensitive uniqueness on every OS.
 
+## Login and sessions
+
+A device logs in with one of two methods and gets a session. A server enables one method or both.
+
+- Session: 32 random bytes, lowercase hex. The server keeps sessions in memory only: `session -> {device, method, expires}`. A restart drops all sessions. Clients then log in again.
+- Lifetime: `OBSYNC_SESSION_TTL_SECS` (default 3600). `expires` is a Unix time in seconds.
+- A session is valid only while its device row exists. A revoked device loses its sessions at its next request.
+- There is no long-lived device token.
+
+### Method `device_key`
+
+Each device has its own P-256 key. The private key never leaves the device.
+
+- Algorithm: ECDSA P-256 with SHA-256.
+- Public key: uncompressed SEC1 point (65 bytes, first byte `0x04`), base64.
+- Signature: raw `r || s` (64 bytes, IEEE P1363), base64. This is the WebCrypto format.
+- Signed message: `"obsync-auth-v1" || 0x00 || device_id || 0x00 || nonce`. `device_id` is ASCII. `nonce` is the decoded 32 bytes. Vectors: `vectors/auth.json`.
+- A nonce is one-time and valid for 30 s. The server removes it before it checks it. The server keeps at most 10 000 open nonces and drops the oldest when full.
+- The server returns a nonce for an unknown `device_id` too. A caller cannot learn which device IDs exist.
+- Every failed login gives `401` with the same empty body.
+
+### Method `oidc`
+
+The device logs in at an OpenID Connect identity provider (IdP). The server accepts the IdP's JWT access token.
+
+- The server reads `<issuer>/.well-known/openid-configuration` and the `jwks_uri` at start. It fetches the JWKS again for an unknown `kid`, at most one time per minute.
+- Checks: the signature (`RS256`, `ES256` or `EdDSA` only), `iss` equals the issuer, `aud` contains the audience, `exp` and `nbf` with 60 s skew, `sub` is in the allowlist. Any failure, or an opaque token, gives `401`.
+- `device_id` is 16 random bytes, hex, made once by the client. The session device is `oidc:<device_id>`. The server stores the device row on each login.
+- Plugin: authorization code with PKCE S256, redirect `obsidian://live-vault-sync/oauth`. CLI: device grant (RFC 8628), or PKCE with a loopback redirect `http://127.0.0.1:<port>/callback`.
+- The client keeps the refresh token and gets a new access token before each session login.
+
 ## HTTP
 
-All requests except `POST /pair` and `GET /health` need `Authorization: Bearer <device token>`.
+All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET /auth/config`, `POST /pair`, `POST /auth/challenge` and `POST /auth/login`. An unknown or expired session gives `401`.
 
 - `GET /health` -> `200 ok`.
-- `POST /pair` body `{"code": string, "name": string}` -> `{"device_id", "token"}`. The code is one-time. The server prints a fresh code at start and via `--print-pairing-code`.
+- `GET /auth/config` -> `{"methods": ["device_key", "oidc"], "oidc": {"issuer", "client_id", "scopes"} | null}`. Only enabled methods are listed.
+- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `404` when `device_key` is off. The code is one-time and valid for 15 minutes. After 10 wrong codes the server clears all codes (`429`). The server prints a fresh code at start and via `obsync-server pairing-code`.
+- `POST /auth/challenge` body `{"device_id"}` -> `{"nonce": b64}`. `404` when `device_key` is off.
+- `POST /auth/login` body `{"method": "device_key", "device_id", "nonce", "sig"}` or `{"method": "oidc", "access_token", "device_id", "name"}` -> `{"session", "expires"}`, or `401`.
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
 - `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
 - `PUT /blob/<hash>` -> `204`. `400` if SHA-256 of the body differs from `<hash>`. Body limit is configurable.
@@ -45,13 +79,16 @@ Entry {
 
 ## WebSocket `/ws`
 
-First client frame must be `auth`. The server closes the socket on a bad token.
+First client frame must be `auth`. The server closes the socket on a bad session.
+
+Session refresh: about 60 s before `expires` the client logs in again over HTTP and sends `reauth` with the new session on the open socket. The server answers `reauthed` and keeps the connection. The new session must belong to the same device. If the session expires without a `reauth`, the server closes the socket. The server also closes the socket at the next frame after the device is revoked.
 
 Client to server:
 
 | `t` | fields | reply |
 |---|---|---|
-| `auth` | `token` | `ready {rev}` |
+| `auth` | `session` | `ready {rev}` |
+| `reauth` | `session` | `reauthed {expires}` |
 | `pull` | `doc`, `after` | optional `snapshot`, then `update`* then `synced` |
 | `push` | `id`, `doc`, `data` | `ack {id, doc, seq}` |
 | `snapshot` | `id`, `doc`, `upto`, `data` | `ack {id, doc, seq: upto}` |
@@ -62,7 +99,7 @@ Client to server:
 | `awareness` | `data` | none |
 | `ping` | none | `pong` |
 
-Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`.
+Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`. `from` is the session device of the sender.
 
 `seq` is per doc, starts at 1, strictly increasing, assigned by the server. A client persists the highest `seq` it has applied per doc and sends it as `after` on reconnect. The server answers `pull` with the latest snapshot when `after < snapshot.upto`, followed by every update with `seq > max(after, snapshot.upto)`.
 
