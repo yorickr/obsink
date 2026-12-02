@@ -62,7 +62,6 @@ Server settings, all environment variables:
 | `OBSINK_DATA` | `./data` | holds `sync.db` and `blobs/` |
 | `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
 | `OBSINK_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
-| `OBSINK_MAX_BLOB_MB` | `256` | largest accepted blob |
 | `OBSINK_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
 | `OBSINK_SESSION_TTL_SECS` | `3600` | session lifetime |
 | `OBSINK_AUTH_DEVICE_KEY` | `true` | `false` turns off pairing and device-key login |
@@ -84,6 +83,7 @@ The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is em
 - Updates to a note that has an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.
 - The server can see how many devices exist and the type of each file (note, canvas, data, blob, config).
 - Version history has the granularity of snapshots, not single keystrokes.
+- The largest blob is 256 MiB.
 
 ## Repository layout
 

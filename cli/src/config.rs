@@ -130,6 +130,13 @@ impl Config {
         write_private(&self.dir.join(name), value.as_bytes())
     }
 
+    pub fn clear_secret(&self, name: &str) {
+        if let Some(e) = self.keyring_entry(name) {
+            let _ = e.delete_credential();
+        }
+        let _ = std::fs::remove_file(self.dir.join(name));
+    }
+
     pub fn secret(&self, name: &str) -> Option<String> {
         self.keyring_entry(name)
             .and_then(|e| e.get_password().ok())

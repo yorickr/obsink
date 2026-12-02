@@ -136,10 +136,17 @@ pub async fn blob_get(State(state): S, headers: HeaderMap, Path(hash): Path<Stri
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match tokio::fs::File::open(&path).await {
-        Ok(f) => Body::from_stream(tokio_util::io::ReaderStream::new(f)).into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    let Ok(f) = tokio::fs::File::open(&path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(meta) = f.metadata().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    (
+        [(axum::http::header::CONTENT_LENGTH, meta.len())],
+        Body::from_stream(tokio_util::io::ReaderStream::new(f)),
+    )
+        .into_response()
 }
 
 pub async fn blob_head(

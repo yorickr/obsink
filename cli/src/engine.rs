@@ -366,11 +366,10 @@ impl Engine {
                 .pending("blob_up")
                 .map(|p| p.is_empty())
                 .unwrap_or(false)
-            && self
-                .store
-                .count_dirty_docs()
-                .map(|n| n == 0)
-                .unwrap_or(false)
+            && self.store.dirty_docs().is_ok_and(|ids| {
+                ids.iter()
+                    .all(|id| self.files.get(id).is_some_and(|r| r.rev == 0))
+            })
             && (self.cfg.action.is_none() || self.action_done)
     }
 

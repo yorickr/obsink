@@ -525,7 +525,7 @@ fn file_hash(p: &std::path::Path) -> String {
 #[cfg(target_os = "linux")]
 #[test]
 fn large_attachment_syncs_with_bounded_memory() {
-    let s = Server::start_with(&[("OBSINK_MAX_BLOB_MB", "512")]);
+    let s = Server::start();
     let a = Dev::new(&s, "A");
     let b = Dev::new(&s, "B");
     {
@@ -780,9 +780,11 @@ fn server_restored_from_old_backup_pulls_new_entries() {
     s.restart();
 
     a.write("old.png", "written before the data loss\n");
+    a.write("old.md", "note written before the data loss\n");
     a.once();
     b.once();
     assert_eq!(b.read("old.png").as_deref(), Some("written before the data loss\n"));
+    assert_eq!(b.read("old.md").as_deref(), Some("note written before the data loss\n"));
 
     s.stop();
     for e in std::fs::read_dir(s.data.path()).unwrap().flatten() {
@@ -796,4 +798,28 @@ fn server_restored_from_old_backup_pulls_new_entries() {
     a.once();
     b.once();
     assert_eq!(b.read("after.md").as_deref(), Some("created after the restore\n"));
+}
+
+#[test]
+fn pairing_again_clears_the_vault_pin() {
+    let s1 = Server::start();
+    let a = Dev::new(&s1, "A");
+    let s2 = Server::start();
+    let st = a
+        .cmd()
+        .args([
+            "pair",
+            "--server",
+            &s2.url(),
+            "--code",
+            &s2.code(),
+            "--name",
+            "A",
+        ])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "pair failed");
+    let st = a.cmd().arg("unlock").stderr(Stdio::null()).status().unwrap();
+    assert_eq!(st.code(), Some(0));
 }

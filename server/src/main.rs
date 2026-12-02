@@ -40,7 +40,6 @@ pub struct Config {
     pub data: PathBuf,
     pub blob_retention_secs: i64,
     pub gc_interval_secs: u64,
-    pub max_blob_bytes: usize,
     pub snapshot_retention: i64,
     pub pairing_ttl_secs: i64,
 }
@@ -73,7 +72,7 @@ pub fn new_pairing_code(db: &Db, ttl_secs: i64) -> String {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    let limit = state.cfg.max_blob_bytes;
+    let limit = obsink_protocol::http::MAX_BLOB_BYTES;
     Router::new()
         .route(routes::HEALTH, get(|| async { "ok" }))
         .route(routes::PAIR, post(http::pair))
@@ -108,7 +107,6 @@ async fn main() {
         data: PathBuf::from(std::env::var("OBSINK_DATA").unwrap_or_else(|_| "./data".into())),
         blob_retention_secs: env_num("OBSINK_BLOB_RETENTION_DAYS", 30i64) * 86400,
         gc_interval_secs: env_num("OBSINK_GC_INTERVAL_SECS", 3600u64),
-        max_blob_bytes: env_num("OBSINK_MAX_BLOB_MB", 256usize) * 1024 * 1024,
         snapshot_retention: env_num("OBSINK_SNAPSHOT_RETENTION", 20i64),
         pairing_ttl_secs: 900,
     };

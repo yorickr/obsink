@@ -13,7 +13,8 @@ Does not protect against:
 - A stolen unlocked device. The master key is in the device's local storage.
 - A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
 - A malicious server that sends weak Argon2id parameters. The clients refuse a `salt` that is not 16 bytes, `opslimit` outside 1 to 16, and `memlimit` outside 8 KiB to 1 GiB (`KdfParams::validate`, `validateKdf`). A value inside the range can still be weaker than the default.
-- A malicious server that answers `initialized: false` or a different vault. Each device stores a pin (SHA-256 of `salt` and `key_check`) at its first unlock, and refuses a changed or missing vault.
+- A malicious server that answers `initialized: false` or a different vault. Each device stores a pin (SHA-256 of `salt` and `key_check`) at its first unlock, and refuses a changed or missing vault. The first unlock of a device trusts the server. A device that has not unlocked since the pin was added has no pin until its next unlock.
+- A server restored from an old backup, when a device reconnects after the server has taken new writes. A device pulls the whole index again only when the server index revision is lower than its own. At an equal or higher revision it keeps its own state and can miss entries of the restored index. A file that is on a device but not in the restored index stays on that device and does not sync.
 - A lost passphrase. There is no recovery.
 - A stolen device key or refresh token. Revoke the device (`obsink-server devices revoke <id>`), or remove the user at the IdP or from `OBSINK_OIDC_ALLOWED_SUBS`.
 - A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.
