@@ -190,6 +190,11 @@ pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<(
     Ok(())
 }
 
+fn vault_pin(salt: &str, key_check: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(format!("{salt}\n{key_check}").as_bytes()))
+}
+
 pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
     let auth = Auth::load(cfg)?;
     let api = Api::new(&auth.pairing.server, Some(auth.clone()));
@@ -197,10 +202,17 @@ pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
         code: 4,
         msg: format!("server unreachable: {e:#}"),
     })?;
+    let pin = cfg.vault_pin();
     let mut initialized = vault.initialized;
     let mut vault = vault;
     loop {
         if !initialized {
+            if pin.is_some() {
+                return fatal(
+                    3,
+                    "the server has no vault, but this device used one before. Refusing to create a new vault.",
+                );
+            }
             let (pass, interactive) = read_passphrase(from_stdin, "New passphrase: ")?;
             if pass.is_empty() {
                 return fatal(1, "empty passphrase");
@@ -216,6 +228,7 @@ pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
             let master = derive_master_key(&pass, &salt, kdf)?;
             let check = Codec::new(&master).make_key_check();
             if api.put_vault(&b64e(&salt), kdf, &check).await? {
+                cfg.store_vault_pin(&vault_pin(&b64e(&salt), &check))?;
                 cfg.store_master_key(&master)?;
                 eprintln!("Vault created. Key stored.");
                 return Ok(());
@@ -224,20 +237,33 @@ pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
             initialized = true;
             continue;
         }
-        let (pass, _) = read_passphrase(from_stdin, "Passphrase: ")?;
-        let salt = b64d(
-            vault
-                .salt
-                .as_deref()
-                .ok_or_else(|| anyhow!("server sent no salt"))?,
-        )?;
+        let salt_b64 = vault
+            .salt
+            .as_deref()
+            .ok_or_else(|| anyhow!("server sent no salt"))?;
+        let now = vault_pin(salt_b64, vault.key_check.as_deref().unwrap_or(""));
+        if let Some(p) = &pin
+            && *p != now
+        {
+            return fatal(
+                3,
+                "the vault on the server changed since this device first unlocked.",
+            );
+        }
+        let salt = b64d(salt_b64)?;
         let kdf = vault
             .kdf
             .ok_or_else(|| anyhow!("server sent no kdf parameters"))?;
+        kdf.validate(salt.len()).map_err(|m| Fatal {
+            code: 3,
+            msg: m.to_string(),
+        })?;
+        let (pass, _) = read_passphrase(from_stdin, "Passphrase: ")?;
         let master = derive_master_key(&pass, &salt, kdf)?;
         if !Codec::new(&master).verify_key_check(vault.key_check.as_deref().unwrap_or("")) {
             return fatal(3, "wrong passphrase");
         }
+        cfg.store_vault_pin(&now)?;
         cfg.store_master_key(&master)?;
         eprintln!("Unlocked. Key stored.");
         return Ok(());

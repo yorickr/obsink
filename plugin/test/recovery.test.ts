@@ -55,7 +55,7 @@ afterEach(async () => {
 });
 
 describe("server restored from an old backup", () => {
-  it("resets the docs through seq < cur but not the index, so client-only files stay client-only", async () => {
+  it("resets the docs through seq < cur and pulls the whole index again, so client-only files stay client-only", async () => {
     const [a, b] = await pairOf();
     await a.stop();
     await b.stop();
@@ -91,15 +91,20 @@ describe("server restored from an old backup", () => {
     expect(sql(server, "select count(*) from updates")).toBe("0");
     expect(a3.fs.text("only-old.md")).toBe("written before the data loss");
 
+    const b3 = await makeClient(server, "B", master, { fs: b2.fs, vaultId: b2.vaultId, auth: (b2.engine as any).o.auth });
+    clients.push(b3);
+    await waitFor(() => b3.engine.connected, "B connected after restore");
+    await settle(500);
+    expect((b3.engine as any).indexRev).toBe(0);
+    await b3.stop();
+
     a3.fs.userWrite("after-loss.md", "created after the restore");
     await waitFor(() => indexed(a3, "after-loss.md"), "new file indexed");
     expect(sql(server, "select rev from files")).toBe("1");
 
-    const b3 = await makeClient(server, "B", master, { fs: b2.fs, vaultId: b2.vaultId, auth: (b2.engine as any).o.auth });
-    clients.push(b3);
-    await waitFor(() => b3.engine.connected, "B connected after restore");
-    await settle(1000);
-    expect(b3.fs.files.has("after-loss.md")).toBe(false);
+    const b4 = await makeClient(server, "B", master, { fs: b3.fs, vaultId: b3.vaultId, auth: (b3.engine as any).o.auth });
+    clients.push(b4);
+    await waitFor(() => b4.fs.text("after-loss.md") === "created after the restore", "B pulls the entry written after the restore");
 
     const c = await makeClient(server, "C", master);
     clients.push(c);

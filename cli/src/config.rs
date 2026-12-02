@@ -26,6 +26,7 @@ pub struct OidcCfg {
 }
 
 pub const MASTER_KEY: &str = "master.key";
+pub const VAULT_PIN: &str = "vault.pin";
 pub const DEVICE_KEY: &str = "device.key";
 pub const REFRESH_TOKEN: &str = "refresh.token";
 
@@ -138,6 +139,14 @@ impl Config {
 
     pub fn store_master_key(&self, key: &[u8; 32]) -> Result<()> {
         self.store_secret(MASTER_KEY, &hex::encode(key))
+    }
+
+    pub fn vault_pin(&self) -> Option<String> {
+        self.secret(VAULT_PIN)
+    }
+
+    pub fn store_vault_pin(&self, pin: &str) -> Result<()> {
+        self.store_secret(VAULT_PIN, pin)
     }
 
     pub fn master_key(&self) -> Result<[u8; 32]> {

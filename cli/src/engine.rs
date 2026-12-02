@@ -376,12 +376,12 @@ impl Engine {
 
     async fn on_net(&mut self, ev: Event) -> Result<()> {
         match ev {
-            Event::Connected(conn, _rev) => {
+            Event::Connected(conn, server_rev) => {
                 tracing::info!("connected");
                 self.ever_connected = true;
                 self.conn = Some(conn);
                 self.set_state("connected");
-                match self.resync().await {
+                match self.resync(server_rev).await {
                     Ok(()) => {
                         self.synced_once = true;
                         let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
@@ -439,6 +439,16 @@ impl Engine {
     }
 
     // ---------- helpers ----------
+
+    fn reset_index_rev(&mut self) -> Result<()> {
+        self.index_rev = 0;
+        self.store.meta_set("index_rev", "0")?;
+        self.store.reset_file_revs()?;
+        for r in self.files.values_mut() {
+            r.rev = 0;
+        }
+        Ok(())
+    }
 
     fn set_index_rev(&mut self, rev: i64) -> Result<()> {
         if rev > self.index_rev {
@@ -771,8 +781,16 @@ impl Engine {
 
     // ---------- resync ----------
 
-    async fn resync(&mut self) -> Result<()> {
+    async fn resync(&mut self, server_rev: i64) -> Result<()> {
         let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+        if server_rev < self.index_rev {
+            tracing::warn!(
+                server_rev,
+                local = self.index_rev,
+                "server index is older than this device: pulling the whole index again"
+            );
+            self.reset_index_rev()?;
+        }
         let (rev, entries) = conn.index_pull(self.index_rev).await?;
         self.guard_remote_deletes(&entries)?;
         if self.first_run {

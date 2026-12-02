@@ -487,11 +487,18 @@ impl Api {
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
         }
+        let limit = MAX_BLOB_BYTES;
         let len = r.content_length().unwrap_or(0) as usize;
+        if len > limit {
+            bail!("blob is larger than {limit} bytes");
+        }
         let kb = (len / 1024 + 1).min(max_kb) as u32;
         let permit = budget.clone().acquire_many_owned(kb).await?;
         let mut out = Vec::with_capacity(len);
         while let Some(chunk) = r.chunk().await? {
+            if out.len() + chunk.len() > limit {
+                bail!("blob is larger than {limit} bytes");
+            }
             out.extend_from_slice(&chunk);
         }
         Ok((out, permit))
@@ -502,14 +509,24 @@ impl Api {
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
         }
-        let mut out =
-            Vec::with_capacity(r.content_length().unwrap_or(0) as usize + crate::crypto::OVERHEAD);
+        let limit = MAX_BLOB_BYTES;
+        let len = r.content_length().unwrap_or(0) as usize;
+        if len > limit {
+            bail!("blob is larger than {limit} bytes");
+        }
+        let mut out = Vec::with_capacity(len + crate::crypto::OVERHEAD);
         while let Some(chunk) = r.chunk().await? {
+            if out.len() + chunk.len() > limit {
+                bail!("blob is larger than {limit} bytes");
+            }
             out.extend_from_slice(&chunk);
         }
         Ok(out)
     }
 }
+
+/// Largest sealed blob a client accepts: 256 MiB plus the seal overhead.
+pub const MAX_BLOB_BYTES: usize = 256 * 1024 * 1024 + crate::crypto::OVERHEAD;
 
 #[cfg(test)]
 mod tests {

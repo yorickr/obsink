@@ -1,14 +1,15 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
 import { SyncEngine, type Status } from "./engine";
 import { ActivityModal, FileInfoModal, RestoreModal } from "./modals";
-import { SodiumCodec, defaultKdf, deriveMasterKey, randomSalt } from "./crypto";
+import { SodiumCodec } from "./crypto";
+import { unlockVault } from "./vault";
 import { Api } from "./http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth, type AuthConfig, type OidcClient, type PkceRequest } from "./auth";
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost } from "./editor";
 import { classify } from "./classify";
-import { b64dec, b64enc, fromHex, toHex } from "./util";
+import { fromHex, toHex } from "./util";
 
 interface Settings {
   serverUrl: string;
@@ -21,7 +22,7 @@ interface Settings {
 
 const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pinnedPlugins: "", paused: false };
 const REDIRECT_URI = "obsidian://obsink/oauth";
-const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key" };
+const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key", vaultPin: "obsink:vault-pin" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
 
 function parsePinned(text: string): Record<string, string> {
@@ -198,20 +199,8 @@ export default class LiveVaultSync extends Plugin {
     const auth = await this.makeAuth();
     if (!auth) throw new Error("pair or log in first");
     const api = new Api(obsidianHttp, this.settings.serverUrl, auth);
-    const vault = await api.getVault();
-    let master: Uint8Array;
-    if (!vault.initialized) {
-      const salt = await randomSalt();
-      const kdf = await defaultKdf();
-      master = await deriveMasterKey(passphrase, salt, kdf);
-      const codec = await SodiumCodec.create(master);
-      const ok = await api.putVault({ salt: b64enc(salt), kdf, key_check: codec.makeKeyCheck() });
-      if (!ok) return this.unlock(passphrase);
-    } else {
-      master = await deriveMasterKey(passphrase, b64dec(vault.salt!), vault.kdf!);
-      const codec = await SodiumCodec.create(master);
-      if (!codec.verifyKeyCheck(vault.key_check!)) throw new Error("wrong passphrase");
-    }
+    const { master, pin } = await unlockVault(api, passphrase, this.ls(LS.vaultPin));
+    this.app.saveLocalStorage(LS.vaultPin, pin);
     this.app.saveLocalStorage(LS.key, toHex(master));
   }
 
