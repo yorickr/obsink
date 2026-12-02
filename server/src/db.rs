@@ -6,6 +6,17 @@ use std::sync::Mutex;
 
 pub struct Db(Mutex<Connection>);
 
+fn doc_seq(c: &Connection, doc: &str) -> i64 {
+    c.query_row(
+        "SELECT seq FROM docseq WHERE doc_id = ?",
+        params![doc],
+        |r| r.get(0),
+    )
+    .optional()
+    .unwrap()
+    .unwrap_or(0)
+}
+
 pub struct Vault {
     pub salt: String,
     pub kdf: String,
@@ -172,16 +183,7 @@ impl Db {
     pub fn push_update(&self, doc: &str, data: &[u8], now: i64) -> i64 {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
-        let seq: i64 = tx
-            .query_row(
-                "SELECT seq FROM docseq WHERE doc_id = ?",
-                params![doc],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .unwrap()
-            .unwrap_or(0)
-            + 1;
+        let seq = doc_seq(&tx, doc) + 1;
         tx.execute(
             "INSERT OR REPLACE INTO docseq VALUES(?,?)",
             params![doc, seq],
@@ -199,15 +201,7 @@ impl Db {
     pub fn pull(&self, doc: &str, after: i64) -> PullResult {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
-        let seq: i64 = tx
-            .query_row(
-                "SELECT seq FROM docseq WHERE doc_id = ?",
-                params![doc],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap()
-            .unwrap_or(0);
+        let seq = doc_seq(&tx, doc);
         let snap: Option<(i64, Vec<u8>)> = tx
             .query_row(
                 "SELECT upto, data FROM snapshots WHERE doc_id = ? ORDER BY upto DESC LIMIT 1",
@@ -244,15 +238,7 @@ impl Db {
     ) -> Result<(), &'static str> {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
-        let cur: i64 = tx
-            .query_row(
-                "SELECT seq FROM docseq WHERE doc_id = ?",
-                params![doc],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap()
-            .unwrap_or(0);
+        let cur = doc_seq(&tx, doc);
         if upto < 1 || upto > cur {
             return Err("snapshot beyond log");
         }
