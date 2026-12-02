@@ -1,19 +1,20 @@
 mod auth;
 mod db;
 mod http;
-mod proto;
 mod ws;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
 use db::Db;
+use obsync_protocol::frames::Entry;
+use obsync_protocol::ids::sha256_hex;
+use obsync_protocol::time::now_secs;
+use obsync_protocol::{routes, stdout};
 use rand::random;
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 pub enum Event {
@@ -25,7 +26,7 @@ pub enum Event {
     },
     Index {
         origin: u64,
-        entry: proto::Entry,
+        entry: Entry,
     },
     Awareness {
         origin: u64,
@@ -52,17 +53,6 @@ pub struct AppState {
     pub auth: auth::Auth,
 }
 
-pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
-
-pub fn sha256_hex(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
-}
-
 pub fn env_num<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
         .ok()
@@ -78,27 +68,27 @@ pub fn new_pairing_code(db: &Db, ttl_secs: i64) -> String {
         .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
         .collect();
     let code = format!("{}-{}", &chars[..5], &chars[5..]);
-    db.create_pairing(&sha256_hex(code.as_bytes()), now() + ttl_secs);
+    db.create_pairing(&sha256_hex(code.as_bytes()), now_secs() + ttl_secs);
     code
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
     let limit = state.cfg.max_blob_bytes;
     Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .route("/pair", post(http::pair))
-        .route("/auth/config", get(auth::config))
-        .route("/auth/challenge", post(auth::challenge))
-        .route("/auth/login", post(auth::login))
-        .route("/vault", get(http::vault_get).put(http::vault_put))
-        .route("/index", get(http::index_get))
+        .route(routes::HEALTH, get(|| async { "ok" }))
+        .route(routes::PAIR, post(http::pair))
+        .route(routes::AUTH_CONFIG, get(auth::config))
+        .route(routes::AUTH_CHALLENGE, post(auth::challenge))
+        .route(routes::AUTH_LOGIN, post(auth::login))
+        .route(routes::VAULT, get(http::vault_get).put(http::vault_put))
+        .route(routes::INDEX, get(http::index_get))
         .route(
-            "/blob/{hash}",
+            routes::BLOB_ROUTE,
             put(http::blob_put)
                 .get(http::blob_get)
                 .head(http::blob_head),
         )
-        .route("/ws", get(ws::handler))
+        .route(routes::WS, get(ws::handler))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
 }
@@ -122,7 +112,7 @@ fn fmt_utc(secs: i64) -> String {
 }
 
 pub fn gc_once(state: &AppState) -> usize {
-    let dead = state.db.gc_blobs(now(), state.cfg.blob_retention_secs);
+    let dead = state.db.gc_blobs(now_secs(), state.cfg.blob_retention_secs);
     for h in &dead {
         let _ = std::fs::remove_file(state.cfg.data.join("blobs").join(h));
     }
@@ -179,7 +169,8 @@ async fn main() {
     };
     if auth.device_key {
         println!(
-            "pairing code (valid 15 minutes, one use): {}",
+            "{}{}",
+            stdout::PAIRING_CODE,
             new_pairing_code(&db, cfg.pairing_ttl_secs)
         );
     }
@@ -209,6 +200,6 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&state.cfg.bind)
         .await
         .expect("bind");
-    println!("listening on {}", state.cfg.bind);
+    println!("{}{}", stdout::LISTENING, state.cfg.bind);
     axum::serve(listener, router(state)).await.unwrap();
 }

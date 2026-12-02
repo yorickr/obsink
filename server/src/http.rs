@@ -1,25 +1,21 @@
-use crate::auth::{authed, parse_pubkey};
-use crate::proto::is_hex;
-use crate::{AppState, now, sha256_hex};
+use crate::AppState;
+use crate::auth::authed;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use obsync_protocol::auth::parse_pubkey;
+use obsync_protocol::http::{PairReq, PairResp, VaultInfo, VaultInit};
+use obsync_protocol::ids::{HASH_HEX, is_hex, sha256_hex};
+use obsync_protocol::time::now_secs;
 use rand::random;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 type S = State<Arc<AppState>>;
-
-#[derive(Deserialize)]
-pub struct PairReq {
-    code: String,
-    name: String,
-    pubkey: String,
-}
 
 pub async fn pair(State(state): S, Json(req): Json<PairReq>) -> Response {
     if !state.auth.device_key {
@@ -36,51 +32,48 @@ pub async fn pair(State(state): S, Json(req): Json<PairReq>) -> Response {
     let code = req.code.trim().to_uppercase();
     if !state
         .db
-        .consume_pairing(&sha256_hex(code.as_bytes()), now())
+        .consume_pairing(&sha256_hex(code.as_bytes()), now_secs())
     {
         state.pair_fails.fetch_add(1, Ordering::Relaxed);
         return StatusCode::FORBIDDEN.into_response();
     }
     let id = hex::encode(random::<[u8; 8]>());
-    state.db.add_device(&id, &req.name, &req.pubkey, now());
-    Json(json!({"device_id": id})).into_response()
+    state.db.add_device(&id, &req.name, &req.pubkey, now_secs());
+    Json(PairResp { device_id: id }).into_response()
 }
 
 pub async fn vault_get(State(state): S, headers: HeaderMap) -> Response {
     if let Err(c) = authed(&state, &headers) {
         return c.into_response();
     }
-    match state.db.vault_get() {
-        Some(v) => Json(json!({
-            "initialized": true,
-            "salt": v.salt,
-            "kdf": serde_json::from_str::<Value>(&v.kdf).unwrap_or(Value::Null),
-            "key_check": v.key_check,
-        }))
-        .into_response(),
-        None => Json(json!({"initialized": false, "salt": null, "kdf": null, "key_check": null}))
-            .into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct VaultReq {
-    salt: String,
-    kdf: Value,
-    key_check: String,
+    let info = match state.db.vault_get() {
+        Some(v) => VaultInfo {
+            initialized: true,
+            kdf: serde_json::from_str(&v.kdf).ok(),
+            key_check: Some(v.key_check),
+            salt: Some(v.salt),
+        },
+        None => VaultInfo {
+            initialized: false,
+            kdf: None,
+            key_check: None,
+            salt: None,
+        },
+    };
+    Json(info).into_response()
 }
 
 pub async fn vault_put(
     State(state): S,
     headers: HeaderMap,
-    Json(req): Json<VaultReq>,
+    Json(req): Json<VaultInit>,
 ) -> StatusCode {
     if let Err(c) = authed(&state, &headers) {
         return c;
     }
     let v = crate::db::Vault {
         salt: req.salt,
-        kdf: req.kdf.to_string(),
+        kdf: serde_json::to_string(&req.kdf).expect("serializable"),
         key_check: req.key_check,
     };
     if state.db.vault_init(&v) {
@@ -105,7 +98,7 @@ pub async fn index_get(State(state): S, headers: HeaderMap, Query(q): Query<Inde
 }
 
 fn blob_path(state: &AppState, hash: &str) -> Option<std::path::PathBuf> {
-    is_hex(hash, 64).then(|| state.cfg.data.join("blobs").join(hash))
+    is_hex(hash, HASH_HEX).then(|| state.cfg.data.join("blobs").join(hash))
 }
 
 pub async fn blob_put(
@@ -132,7 +125,7 @@ pub async fn blob_put(
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
     }
-    state.db.record_blob(&hash, body.len() as i64, now());
+    state.db.record_blob(&hash, body.len() as i64, now_secs());
     StatusCode::NO_CONTENT
 }
 

@@ -1,11 +1,13 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
-use p256::ecdsa::signature::Signer;
-use p256::ecdsa::{Signature, SigningKey};
+use obsync_protocol::auth::{new_signing_key, pubkey_b64, sign};
+use obsync_protocol::routes;
+use obsync_protocol::testkit::{Issuer, free_port, issuer, spawn_server};
+use p256::ecdsa::SigningKey;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::process::{Child, Command};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use yrs::updates::decoder::Decode;
@@ -25,14 +27,6 @@ impl Drop for Server {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 const BIN: &str = env!("CARGO_BIN_EXE_obsync-server");
 
 fn start() -> Server {
@@ -41,62 +35,18 @@ fn start() -> Server {
 
 fn start_with(env: &[(&str, &str)]) -> Server {
     let dir = tempfile::tempdir().unwrap();
-    // The free port can be taken before the server binds it. Then try another one.
-    for _ in 0..5 {
-        let port = free_port();
-        let mut child = Command::new(BIN)
-            .env("OBSYNC_DATA", dir.path())
-            .env("OBSYNC_BIND", format!("127.0.0.1:{port}"))
-            .envs(env.iter().copied())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut code = None;
-        while let Some(Ok(l)) = lines.next() {
-            if let Some(c) = l.strip_prefix("pairing code (valid 15 minutes, one use): ") {
-                code = Some(c.to_string());
-            }
-            if l.starts_with("listening") {
-                std::mem::forget(lines);
-                return Server {
-                    child,
-                    port,
-                    code,
-                    dir,
-                };
-            }
-        }
-        let _ = child.wait();
+    let (child, port, code) = spawn_server(Path::new(BIN), dir.path(), env);
+    Server {
+        child,
+        port,
+        code,
+        dir,
     }
-    panic!("server did not start");
 }
 
 struct Dev {
     id: String,
     key: SigningKey,
-}
-
-fn new_key() -> SigningKey {
-    loop {
-        if let Ok(k) = SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
-            return k;
-        }
-    }
-}
-
-fn pubkey(k: &SigningKey) -> String {
-    B64.encode(k.verifying_key().to_sec1_bytes())
-}
-
-fn msg(device_id: &str, nonce: &[u8]) -> Vec<u8> {
-    [
-        b"obsync-auth-v1\0".as_slice(),
-        device_id.as_bytes(),
-        b"\0",
-        nonce,
-    ]
-    .concat()
 }
 
 impl Server {
@@ -113,7 +63,7 @@ impl Server {
     }
 
     async fn pair_dev(&self, name: &str) -> Dev {
-        let key = new_key();
+        let key = new_signing_key();
         let code = match &self.code {
             Some(c) if name == "a" => c.clone(),
             _ => String::from_utf8(self.admin(&["pairing-code"]).stdout)
@@ -122,8 +72,8 @@ impl Server {
                 .to_string(),
         };
         let r = reqwest::Client::new()
-            .post(self.http("/pair"))
-            .json(&json!({"code": code, "name": name, "pubkey": pubkey(&key)}))
+            .post(self.http(routes::PAIR))
+            .json(&json!({"code": code, "name": name, "pubkey": pubkey_b64(&key)}))
             .send()
             .await
             .unwrap();
@@ -139,7 +89,7 @@ impl Server {
 
     async fn challenge(&self, device_id: &str) -> String {
         let r = reqwest::Client::new()
-            .post(self.http("/auth/challenge"))
+            .post(self.http(routes::AUTH_CHALLENGE))
             .json(&json!({"device_id": device_id}))
             .send()
             .await
@@ -153,7 +103,7 @@ impl Server {
 
     async fn login_raw(&self, body: Value) -> reqwest::Response {
         reqwest::Client::new()
-            .post(self.http("/auth/login"))
+            .post(self.http(routes::AUTH_LOGIN))
             .json(&body)
             .send()
             .await
@@ -161,8 +111,8 @@ impl Server {
     }
 
     async fn key_login(&self, id: &str, key: &SigningKey, nonce: &str) -> reqwest::Response {
-        let sig: Signature = key.sign(&msg(id, &B64.decode(nonce).unwrap()));
-        self.login_raw(json!({"method": "device_key", "device_id": id, "nonce": nonce, "sig": B64.encode(sig.to_bytes())}))
+        let sig = sign(key, id, &B64.decode(nonce).unwrap());
+        self.login_raw(json!({"method": "device_key", "device_id": id, "nonce": nonce, "sig": sig}))
             .await
     }
 
@@ -184,7 +134,7 @@ impl Server {
 
     async fn vault_status(&self, session: &str) -> u16 {
         reqwest::Client::new()
-            .get(self.http("/vault"))
+            .get(self.http(routes::VAULT))
             .bearer_auth(session)
             .send()
             .await
@@ -198,9 +148,10 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect(s: &Server, session: &str) -> Ws {
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws", s.port))
-        .await
-        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", s.port, routes::WS))
+            .await
+            .unwrap();
     ws.send(Message::text(
         json!({"t": "auth", "session": session}).to_string(),
     ))
@@ -407,7 +358,7 @@ async fn blobs_verify_hash_and_auth() {
         use sha2::{Digest, Sha256};
         hex::encode(Sha256::digest(&body))
     };
-    let url = s.http(&format!("/blob/{hash}"));
+    let url = s.http(&routes::blob(&hash));
     assert_eq!(
         c.put(&url)
             .body(body.clone())
@@ -417,7 +368,7 @@ async fn blobs_verify_hash_and_auth() {
             .status(),
         401
     );
-    let bad = s.http(&format!("/blob/{}", "0".repeat(64)));
+    let bad = s.http(&routes::blob(&"0".repeat(64)));
     assert_eq!(
         c.put(&bad)
             .bearer_auth(&token)
@@ -507,9 +458,10 @@ async fn closed(ws: &mut Ws) -> bool {
 }
 
 async fn ws_auth_closes(s: &Server, session: &str) -> bool {
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws", s.port))
-        .await
-        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", s.port, routes::WS))
+            .await
+            .unwrap();
     ws.send(Message::text(
         json!({"t": "auth", "session": session}).to_string(),
     ))
@@ -527,7 +479,7 @@ async fn bad_session_is_closed() {
 #[tokio::test]
 async fn device_key_session_works_on_http_and_ws() {
     let s = start();
-    let r = reqwest::get(s.http("/auth/config"))
+    let r = reqwest::get(s.http(routes::AUTH_CONFIG))
         .await
         .unwrap()
         .json::<Value>()
@@ -553,7 +505,7 @@ async fn device_key_session_works_on_http_and_ws() {
 async fn pair_rejects_a_bad_pubkey() {
     let s = start();
     let r = reqwest::Client::new()
-        .post(s.http("/pair"))
+        .post(s.http(routes::PAIR))
         .json(&json!({"code": s.code, "name": "a", "pubkey": B64.encode([4u8; 65])}))
         .send()
         .await
@@ -597,7 +549,7 @@ async fn signature_from_another_device_key_fails() {
 #[tokio::test]
 async fn unknown_device_gets_a_nonce_and_then_fails() {
     let s = start();
-    let key = new_key();
+    let key = new_signing_key();
     let nonce = s.challenge("ffffffffffffffff").await;
     assert_eq!(B64.decode(&nonce).unwrap().len(), 32);
     assert_eq!(
@@ -655,43 +607,16 @@ async fn revoke_drops_a_live_session() {
 
 // ---------- OIDC ----------
 
-struct Issuer {
-    child: Child,
-    url: String,
+fn mock_issuer() -> Issuer {
+    issuer(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
-impl Drop for Issuer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+trait Mock {
+    async fn mint(&self, v: Value) -> String;
+    async fn jwks_hits(&self) -> u64;
 }
 
-fn issuer() -> Issuer {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let bin = dir.join("target/debug/examples/mock_issuer");
-    if !bin.exists() {
-        let st = Command::new("cargo")
-            .args(["build", "--example", "mock_issuer"])
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(st.success());
-    }
-    let mut child = Command::new(bin).stdout(Stdio::piped()).spawn().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let url = lines
-        .next()
-        .unwrap()
-        .unwrap()
-        .strip_prefix("issuer ")
-        .unwrap()
-        .to_string();
-    std::mem::forget(lines);
-    Issuer { child, url }
-}
-
-impl Issuer {
+impl Mock for Issuer {
     async fn mint(&self, v: Value) -> String {
         reqwest::Client::new()
             .post(format!("{}/mint", self.url))
@@ -735,10 +660,10 @@ async fn oidc_login(s: &Server, token: &str) -> reqwest::Response {
 
 #[tokio::test]
 async fn oidc_login_checks_the_token() {
-    let iss = issuer();
+    let iss = mock_issuer();
     let s = oidc_server(&iss);
     assert!(s.code.is_none());
-    let cfg = reqwest::get(s.http("/auth/config"))
+    let cfg = reqwest::get(s.http(routes::AUTH_CONFIG))
         .await
         .unwrap()
         .json::<Value>()
@@ -751,7 +676,7 @@ async fn oidc_login_checks_the_token() {
     );
     let c = reqwest::Client::new();
     let r = c
-        .post(s.http("/pair"))
+        .post(s.http(routes::PAIR))
         .json(&json!({"code": "X", "name": "a", "pubkey": "AA=="}))
         .send()
         .await
@@ -809,7 +734,7 @@ async fn oidc_login_checks_the_token() {
 
 #[tokio::test]
 async fn oidc_unknown_kid_refetches_jwks_once() {
-    let iss = issuer();
+    let iss = mock_issuer();
     let s = oidc_server(&iss);
     assert_eq!(iss.jwks_hits().await, 1);
     reqwest::Client::new()
