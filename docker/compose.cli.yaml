@@ -2,7 +2,8 @@ services:
   obsink-cli:
     build:
       context: ..
-      dockerfile: docker/Dockerfile.cli
+      dockerfile: docker/Dockerfile
+      target: cli
     restart: unless-stopped
     environment:
       OBSINK_SERVER: https://sync.example.com
