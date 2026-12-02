@@ -127,7 +127,7 @@ describe("concurrent edits", () => {
     expect(a.fs.paths().filter((p) => p.includes("(conflict B)")).length).toBe(50);
   }, 150000);
 
-  it("applies the disk text of a fresh device over the remote text of a same-path note", async () => {
+  it.fails("keeps both texts when a fresh device holds a note at the path of a synced note", async () => {
     const fb = new FakeFS();
     const [a] = await group(["A"]);
     a.fs.userWrite("fresh.md", "from A");
@@ -135,9 +135,9 @@ describe("concurrent edits", () => {
     fb.userWrite("fresh.md", "from B");
     const b = await makeClient(server, "B", master, { fs: fb });
     clients.push(b);
+    await waitFor(() => a.fs.paths().length === 2 && b.fs.paths().length === 2, "both notes on both devices", 10000);
     await converged([a, b]);
-    expect(a.fs.paths()).toEqual(["fresh.md"]);
-    expect(a.fs.text("fresh.md")).toBe("from B");
+    expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual(["from A", "from B"]);
   });
 
   it.fails("converges after a swap on one device and a chained rename on the other, in 20 rounds", async () => {
@@ -180,20 +180,17 @@ describe("concurrent edits", () => {
     expect(a.fs.paths().every((p) => p.startsWith("dir2/"))).toBe(true);
   }, 240000);
 
-  it("syncs only one of two names that fold to one on a case-sensitive device and keeps both on its disk", async () => {
+  it.fails("syncs both notes when a case-sensitive device holds two names that fold to one", async () => {
     const fa = new FakeFS();
     fa.userWrite("Dup.md", "upper");
     fa.userWrite("dup.md", "lower");
     const a = await makeClient(server, "A", master, { fs: fa });
     const b = await makeClient(server, "B", master, { fs: new FoldingFS() });
     clients.push(a, b);
-    await waitFor(() => b.fs.paths().length === 1, "one note on B", 20000);
-    await settle(1500);
-    expect(b.fs.paths()).toEqual(["Dup.md"]);
-    expect(b.fs.text("Dup.md")).toBe("upper");
-    expect(a.fs.paths()).toEqual(["Dup.md", "dup.md"]);
-    expect(a.fs.text("dup.md")).toBe("lower");
-    expect(livePaths(a)).toEqual(["Dup.md"]);
+    await waitFor(() => b.fs.paths().length === 2, "two notes on B", 10000);
+    await settle(1000);
+    expect(b.fs.paths().map((p) => b.fs.text(p)).sort()).toEqual(["lower", "upper"]);
+    expect(new Set(folded(b.fs.paths())).size).toBe(2);
   });
 
   it("applies a case-only rename on a case-sensitive and on a case-insensitive device", async () => {
