@@ -198,6 +198,7 @@ export class SyncEngine {
   private senders = new Map<string, string>();
   private shared = new Set<string>();
   private enabled = new Set<string>();
+  private bundleUploading = new Set<string>();
 
   constructor(opts: EngineOptions) {
     this.o = opts;
@@ -899,7 +900,7 @@ export class SyncEngine {
           this.debounceLocal(old.path);
         } else if (pluginFileOf(old.path)) {
           const id = pluginFileOf(old.path)!.id;
-          if (this.o.settings().pluginSync(id)) {
+          if (this.o.settings().pluginRuns(id)) {
             this.emit("delete", { path: old.path, message: "remote" });
             await this.o.plugins?.removing(id);
             await this.removeLocal(old);
@@ -1003,7 +1004,7 @@ export class SyncEngine {
    *  The local delete does not reach the other devices, and the next `applyBundle` downloads the file again. */
   private skipExcluded(rec: FileRec): boolean {
     const pf = pluginFileOf(rec.path);
-    if (!pf || this.o.settings().pluginSync(pf.id)) return false;
+    if (!pf || this.o.settings().pluginRuns(pf.id)) return false;
     this.setBlobState(rec.file, null);
     this.setStat(rec.file, null);
     return true;
@@ -1102,7 +1103,7 @@ export class SyncEngine {
 
   /** Call after the user turns plugin sync on or off. For each plugin that now syncs: uploads the local files and installs the server bundle. */
   async pluginToggled(ids: string[]): Promise<void> {
-    const on = ids.filter((id) => this.o.settings().pluginSync(id));
+    const on = ids.filter((id) => this.o.settings().pluginRuns(id));
     if (!on.length) return;
     await this.scan();
     for (const id of on) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((e) => this.log("plugin bundle failed", id, e));
@@ -1149,6 +1150,8 @@ export class SyncEngine {
     const c = classify(path, this.o.settings());
     if (!c || this.stopped) return;
     if (!this.ready) return;
+    const pf = pluginFileOf(path);
+    if (pf) return this.scheduleUpload(pf.id);
     const rec = this.recByPath(path);
     if (rec && !rec.deleted && rec.path !== path && (await this.o.fs.stat(path)) && (await this.o.fs.stat(rec.path))) {
       return this.createFoldedName(path, c.type, c.format);
@@ -1178,7 +1181,8 @@ export class SyncEngine {
   }
 
   private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
-    if (pluginFileOf(path) && ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX) return;
+    const pf = pluginFileOf(path);
+    if (pf && (!this.bundleUploading.has(pf.id) || ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX)) return;
     const id = newFileId();
     const rec: FileRec = { file: id, type, format, pathKey: this.o.codec.pathKey(path), path, blob: null, deleted: false, rev: 0 };
     this.files.set(id, rec);
@@ -1209,10 +1213,13 @@ export class SyncEngine {
   async scan(): Promise<void> {
     const paths = await this.o.fs.list();
     const seen = new Set<string>();
+    const bundles = new Set<string>();
     for (const path of paths) {
       const c = classify(path, this.o.settings());
       if (!c) continue;
       seen.add(path);
+      const pf = pluginFileOf(path);
+      if (pf) bundles.add(pf.id);
       try {
         const rec = this.recByPath(path);
         if (rec && !rec.deleted && rec.path !== path && paths.includes(rec.path)) {
@@ -1230,6 +1237,7 @@ export class SyncEngine {
         this.log("scan item failed", path, e);
       }
     }
+    for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
     for (const rec of [...this.files.values()]) {
       const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
       if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) {
@@ -1451,10 +1459,70 @@ export class SyncEngine {
     );
   }
 
+  private scheduleUpload(id: string): void {
+    const k = "u:" + id;
+    const t = this.timers.get(k);
+    if (t) clearTimeout(t);
+    this.timers.set(
+      k,
+      setTimeout(() => {
+        this.timers.delete(k);
+        void this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
+      }, this.o.pluginQuietMs ?? 3000),
+    );
+  }
+
+  /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
+  private async serverManifestVersion(id: string): Promise<string | null> {
+    const man = [...this.files.values()].find((r) => !r.deleted && r.blob && pluginFileOf(r.path)?.id === id && pluginFileOf(r.path)!.file === "manifest.json");
+    if (!man) return null;
+    const cached = await this.o.kv.get<string>("mv:" + man.blob);
+    if (cached != null) return cached;
+    const bytes = await this.downloadBlob(man);
+    if (!bytes) throw new Error("cannot read the server manifest of " + id);
+    let version = "";
+    try {
+      version = String(JSON.parse(dec.decode(bytes)).version ?? "");
+    } catch {}
+    await this.o.kv.set("mv:" + man.blob, version);
+    return version;
+  }
+
+  /** True when the local plugin is newer than the server copy, or the server has none. */
+  private async uploadAllowed(id: string): Promise<boolean> {
+    const local = await this.localManifestVersion(id);
+    if (!local) return false;
+    const server = await this.serverManifestVersion(id);
+    return server === null || cmpVersion(local, server) > 0;
+  }
+
+  /** Uploads the local files of one plugin, `manifest.json` last, when the local version is newer than the server version. */
+  private uploadBundle(id: string): Promise<void> {
+    return this.lock("bundle:" + id, async () => {
+      if (this.stopped || !this.ready || !this.o.settings().pluginSync(id)) return;
+      if (!(await this.uploadAllowed(id))) return;
+      const version = (await this.localManifestVersion(id))!;
+      const man = `.obsidian/plugins/${id}/manifest.json`;
+      const paths = (await this.o.fs.list()).filter((p) => pluginFileOf(p)?.id === id && classify(p, this.o.settings()));
+      this.bundleUploading.add(id);
+      try {
+        for (const path of [...paths.filter((p) => p !== man), ...paths.filter((p) => p === man)]) {
+          const rec = this.recByPath(path);
+          if (rec && !rec.deleted) await this.reconcile(rec.file);
+          else if (await this.o.fs.stat(path)) await this.createLocal(path, "blob", null);
+        }
+      } finally {
+        this.bundleUploading.delete(id);
+      }
+      const rec = this.recByPath(man);
+      if (rec?.blob) await this.o.kv.set("mv:" + rec.blob, version);
+    });
+  }
+
   /** Writes all changed files of one plugin after all of them are downloaded, `manifest.json` last.
    *  Refuses an older version unless its index `rev` is newer than the last applied one. */
   private async applyBundle(id: string): Promise<void> {
-    if (!this.o.settings().pluginSync(id) || this.stopped) return;
+    if (!this.o.settings().pluginRuns(id) || this.stopped) return;
     const recs = [...this.files.values()].filter((r) => !r.deleted && r.type === "blob" && r.blob && pluginFileOf(r.path)?.id === id);
     const man = recs.find((r) => pluginFileOf(r.path)!.file === "manifest.json");
     const todo = recs.filter((r) => this.blobState.get(r.file)?.blob !== r.blob && !this.blobPending.has(r.file));
@@ -1501,8 +1569,12 @@ export class SyncEngine {
       this.setStat(rec.file, s);
       return;
     }
-    if (!bs && rec.blob && pluginFileOf(rec.path)) return this.scheduleBundle(pluginFileOf(rec.path)!.id);
-    if (!bs && rec.blob) {
+    const pf = pluginFileOf(rec.path);
+    if (pf && !this.bundleUploading.has(pf.id)) {
+      if (!bs && rec.blob && this.o.settings().pluginRuns(pf.id)) this.scheduleBundle(pf.id);
+      return;
+    }
+    if (!bs && rec.blob && !pf) {
       const remote = await this.downloadBlob(rec);
       if (!remote) return;
       if ((await sha256Hex(remote)) === plain) {
