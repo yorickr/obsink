@@ -1,5 +1,6 @@
-import { FuzzySuggestModal, MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
+import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
 import { SyncEngine, type Status } from "./engine";
+import { ActivityModal, FileInfoModal, RestoreModal } from "./modals";
 import { SodiumCodec, defaultKdf, deriveMasterKey, randomSalt } from "./crypto";
 import { Api } from "./http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth, type AuthConfig, type OidcClient, type PkceRequest } from "./auth";
@@ -44,6 +45,10 @@ export default class LiveVaultSync extends Plugin {
   private kv: KV | null = null;
   private statusEl: HTMLElement | null = null;
   private status: Status = "offline";
+  private statusDetail: string | undefined;
+  private lastRender = 0;
+  private renderTimer: ReturnType<typeof setTimeout> | null = null;
+  private activityListeners = new Set<() => void>();
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
   authConfig: AuthConfig | null = null;
@@ -60,6 +65,8 @@ export default class LiveVaultSync extends Plugin {
       await this.saveSettings();
     }
     this.statusEl = this.addStatusBarItem();
+    this.statusEl.style.cursor = "pointer";
+    this.registerDomEvent(this.statusEl, "click", () => this.showActivity());
     this.renderStatus();
     this.tab = new SyncSettingTab(this.app, this);
     this.addSettingTab(this.tab);
@@ -70,6 +77,8 @@ export default class LiveVaultSync extends Plugin {
         .finally(() => this.tab?.display());
     });
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
+    this.addCommand({ id: "show-activity", name: "Show sync activity", callback: () => this.showActivity() });
+    this.addCommand({ id: "file-info", name: "Sync info for this file", callback: () => void this.fileInfoCommand() });
     this.addCommand({ id: "pause-sync", name: "Pause sync", callback: () => void this.pauseSync() });
     this.addCommand({ id: "resume-sync", name: "Resume sync", callback: () => void this.resumeSync() });
     this.registerEditorExtension([
@@ -101,6 +110,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   async onunload(): Promise<void> {
+    if (this.renderTimer) clearTimeout(this.renderTimer);
     await this.stopEngine();
   }
 
@@ -275,6 +285,10 @@ export default class LiveVaultSync extends Plugin {
       vaultId: this.settings.vaultId,
       settings: () => ({ syncPluginCode: this.settings.syncPluginCode, pinnedPlugins: parsePinned(this.settings.pinnedPlugins) }),
       onStatus: (s, d) => this.setStatus(s, d),
+      onActivity: () => {
+        this.scheduleRender();
+        for (const fn of this.activityListeners) fn();
+      },
     });
     await this.engine.start();
   }
@@ -293,13 +307,65 @@ export default class LiveVaultSync extends Plugin {
       this.loginNeeded = true;
       this.tab?.display();
     }
-    this.renderStatus(detail);
+    this.statusDetail = detail;
+    this.scheduleRender();
   }
 
-  private renderStatus(detail?: string): void {
+  private scheduleRender(): void {
+    if (this.renderTimer) return;
+    const wait = Math.max(0, this.lastRender + 1000 - Date.now());
+    this.renderTimer = setTimeout(() => {
+      this.renderTimer = null;
+      this.renderStatus();
+    }, wait);
+  }
+
+  private renderStatus(): void {
     if (!this.statusEl) return;
-    this.statusEl.setText(this.status === "error" && detail ? `${LABELS.error}: ${detail}` : LABELS[this.status]);
-    this.statusEl.setAttr("title", detail ?? "");
+    this.lastRender = Date.now();
+    const detail = this.statusDetail;
+    const sum = this.engine?.summary();
+    let label = LABELS[this.status];
+    if (this.status === "error" && detail) label = `${LABELS.error}: ${detail}`;
+    else if (sum && this.status === "syncing" && sum.working > 0) label = `Sync: syncing ${sum.working} ${sum.working === 1 ? "file" : "files"}`;
+    else if (sum && this.status === "connected") {
+      if (sum.unsynced > 0) label = `Sync: ${sum.unsynced} unsynced`;
+      else if (sum.lastSync) label = `Sync: synced ${new Date(sum.lastSync).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    }
+    this.statusEl.setText(label);
+    const tip: string[] = [];
+    if (detail) tip.push(detail);
+    try {
+      tip.push(`Server: ${new URL(this.settings.serverUrl).host}`);
+    } catch {}
+    tip.push(`Device: ${this.settings.deviceName}`);
+    if (sum) {
+      tip.push(`Known files: ${sum.known}`);
+      if (sum.lastError) tip.push(`Last error: ${sum.lastError.message} (${new Date(sum.lastError.time).toLocaleTimeString()})`);
+    }
+    this.statusEl.setAttr("title", tip.join("\n"));
+  }
+
+  private showActivity(): void {
+    const engine = this.engine;
+    if (!engine) return void new Notice("Sync is not running");
+    new ActivityModal(
+      this.app,
+      () => engine.activity(),
+      (fn) => {
+        this.activityListeners.add(fn);
+        return () => this.activityListeners.delete(fn);
+      },
+    ).open();
+  }
+
+  private async fileInfoCommand(): Promise<void> {
+    const file = this.app.workspace.getActiveFile();
+    const engine = this.engine;
+    if (!file || !engine) return void new Notice("Open a synced file first");
+    const info = await engine.fileInfo(file.path);
+    if (!info) return void new Notice("This file is not synced");
+    new FileInfoModal(this.app, info).open();
   }
 
   private async restoreCommand(): Promise<void> {
@@ -313,30 +379,7 @@ export default class LiveVaultSync extends Plugin {
       return void new Notice("Cannot list versions: " + (e as Error).message);
     }
     if (!versions.length) return void new Notice("No earlier versions yet");
-    new VersionModal(this.app, versions, async (v) => {
-      try {
-        await engine.restoreVersion(file.path, v.upto);
-        new Notice("Restored " + file.name);
-      } catch (e) {
-        new Notice("Restore failed: " + (e as Error).message);
-      }
-    }).open();
-  }
-}
-
-class VersionModal extends FuzzySuggestModal<{ upto: number; created: number; size: number }> {
-  constructor(app: App, private versions: { upto: number; created: number; size: number }[], private onPick: (v: { upto: number; created: number; size: number }) => void) {
-    super(app);
-    this.setPlaceholder("Pick a version to restore");
-  }
-  getItems() {
-    return [...this.versions].reverse();
-  }
-  getItemText(v: { upto: number; created: number; size: number }): string {
-    return `${new Date(v.created * 1000).toLocaleString()} (${v.size} bytes)`;
-  }
-  onChooseItem(v: { upto: number; created: number; size: number }): void {
-    this.onPick(v);
+    new RestoreModal(this.app, file.path, versions, engine).open();
   }
 }
 
