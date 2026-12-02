@@ -91,7 +91,7 @@ jobs:
 
       - name: Deploy release (GitHub)
         if: env.RELEASE == 'true' && github.server_url == 'https://github.com'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.VERSION }}
           name: ${{ env.VERSION }}
