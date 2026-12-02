@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
 
 use crate::auth::{Auth, idp_login, server_login};
-use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, try_lock};
+use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
 use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, fatal, list_versions};
 use crate::fs::Root;
@@ -131,6 +131,7 @@ pub async fn pair(cfg: &Config, server: &str, code: &str, name: Option<String>) 
             msg: format!("{e:#}"),
         })?;
     cfg.store_secret(DEVICE_KEY, &hex::encode(key.to_bytes()))?;
+    cfg.clear_secret(VAULT_PIN);
     cfg.save_pairing(&Pairing {
         server,
         device_id: r.device_id,
@@ -179,6 +180,7 @@ pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<(
     };
     server_login(&http, &server, body).await?;
     cfg.store_secret(REFRESH_TOKEN, &refresh)?;
+    cfg.clear_secret(VAULT_PIN);
     cfg.save_pairing(&Pairing {
         server,
         device_id,

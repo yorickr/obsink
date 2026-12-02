@@ -3,6 +3,9 @@
 //! server's `json!` maps had, so the JSON bytes do not change.
 use serde::{Deserialize, Serialize};
 
+/// Largest sealed blob the server accepts and the clients download.
+pub const MAX_BLOB_BYTES: usize = 256 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairReq {
     pub code: String,

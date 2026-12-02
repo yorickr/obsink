@@ -57,7 +57,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 - `POST /auth/login` body `{"method": "device_key", "device_id", "nonce", "sig"}` or `{"method": "oidc", "access_token", "device_id", "name"}` -> `{"session", "expires"}`, or `401`.
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
 - `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
-- `PUT /blob/<hash>` -> `204`. `400` if SHA-256 of the body differs from `<hash>`. Body limit is configurable.
+- `PUT /blob/<hash>` -> `204`. `400` if SHA-256 of the body differs from `<hash>`. The body limit is 256 MiB (`MAX_BLOB_BYTES` in `protocol/src/http.rs`), sealed size.
 - `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` or `404`.
 - `GET /index?after=<rev>` -> `{"rev": n, "entries": [Entry]}`.
 
