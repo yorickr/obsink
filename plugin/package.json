@@ -25,6 +25,7 @@
     "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.8",
+    "fast-check": "^4.11.0",
     "jsdom": "^31.0.1",
     "obsidian": "^1.14.4",
     "typescript": "^7.0.2",
