@@ -1,34 +1,53 @@
 # Threat model
 
-Protects against:
+## Protects against
 
-- A server operator, a host, or a backup thief who reads the database or the blob folder. They see ciphertext, file IDs, file types, the `deleted` flag of each file, `path_key` (equal paths, and a new value after a rename), blob hashes and sizes, update sizes and times, snapshot counts, sizes and times, the number of devices, device names and login methods, and which device sent each awareness message.
-- A network attacker. Use HTTPS. Content is encrypted even without it.
-- A tampered update or blob. XChaCha20-Poly1305 rejects it. The AAD binds the data to its kind and ID.
+- **A reader of the database or blob folder** (server operator, host, backup thief). They see only:
+  - ciphertext;
+  - file IDs, file types, the `deleted` flag, blob hashes and sizes;
+  - `path_key`, which shows equal paths and changes on a rename;
+  - update and snapshot sizes, counts and times;
+  - device count, device names, login methods;
+  - which device sent each awareness message.
+- **A network attacker.** Content is encrypted even without HTTPS.
+- **A tampered update or blob.** XChaCha20-Poly1305 rejects it. The AAD binds the data to its kind and ID.
 
-Does not protect against:
+## Does not protect against
 
-- A compromised server that changes its answers. Content stays encrypted, but the server can drop, delay, or replay updates, and can send weak Argon2id parameters, a different vault, or old plugin bundles.
-- A stolen unlocked device. The master key is in the device's local storage.
-- A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
-- A server restored from an old backup, when a device reconnects after the server has taken new writes. A device pulls the whole index again only when the server index revision is lower than its own. At an equal or higher revision it keeps its own state and can miss entries of the restored index. A file that is on a device but not in the restored index stays on that device and does not sync.
-- A device with the passphrase, on devices where "Install and update plugins from other devices" is on, for the plugins that run on that device. Each such device uploads all its installed plugins with a newer `version` than the server copy. It can send plugin code that the other devices run. It can also add a plugin ID to the shared list `.obsidian/obsink-plugins.json`, so that the plugin runs on each device where it has no "Always off here" override. The server cannot change the code, because blobs are encrypted. Each install or update shows a notice and an activity entry with the plugin ID, the version and the sending device name. The device name comes from the sender and can be false.
-- A lost passphrase. There is no recovery.
-- A stolen device key or refresh token. Revoke the device (`obsink-server devices revoke <id>`), or remove the user at the IdP or from `OBSINK_OIDC_ALLOWED_SUBS`.
-- A compromised IdP, when OIDC is on. The IdP decides who is a user in the allowlist.
+- **A compromised server that changes its answers.** Content stays encrypted. The server can drop, delay or replay updates. It can send weak Argon2id parameters, a different vault or old plugin bundles.
+- **A stolen unlocked device.** The master key is in the local storage of the device.
+- **A weak passphrase.** The server holds the salt and the key check value. An attacker with the database can guess offline.
+- **A lost passphrase.** There is no recovery.
+- **A compromised client.** A device that has the passphrase can attack the other devices through plugin sync, when "Install and update plugins from other devices" is on.
+  - The device uploads each installed plugin that has a newer `version` than the server copy.
+  - It can send plugin code that other devices run.
+  - It can add a plugin ID to `.obsidian/obsink-plugins.json`. The plugin then runs on each device that has no "Always off here" override.
+  - The server cannot change the code, because blobs are encrypted.
+  - Each install or update shows a notice and an activity entry with the plugin ID, the version and the sender device name. The sender sets the name, so it can be false.
+- **A stolen device key or refresh token.**
+- **A compromised IdP, when OIDC is on.** The IdP decides who is in the allowlist.
 
-Login:
+## Login
 
-- There is no long-lived token. A device logs in and gets a session. A session lasts `OBSINK_SESSION_TTL_SECS` (default 1 hour). The server keeps sessions in memory only.
-- Device key: each device makes its own P-256 key. The plugin key is a non-extractable WebCrypto key in IndexedDB. The CLI key is in the OS keyring, or in a `0600` file. The device signs a one-time server nonce to log in. The server stores only the public key.
-- OIDC: the device logs in at your identity provider. The server accepts the IdP's JWT access token with the configured issuer, audience and `sub` allowlist. The device keeps only the refresh token.
-- The server database holds no secret that can log in: no token, no session, no private key.
-- Pairing codes last 15 minutes, work once, and the server clears all codes after 10 wrong tries.
-- A revoked device loses its sessions at its next request. An OIDC user removed at the IdP or from the allowlist loses access at the next session login, so within the session lifetime.
+- No long-lived token exists. A device logs in and gets a session. The server keeps sessions in memory only.
+- A session lasts `OBSINK_SESSION_TTL_SECS` (default 1 hour).
+- **Device key:**
+  - Each device makes its own P-256 key.
+  - The plugin key is non-extractable and stays in IndexedDB.
+  - The CLI key is in the OS keyring, or in a `0600` file.
+  - The device signs a one-time server nonce. The nonce expires after 30 seconds.
+  - The server stores only the public key.
+- **OIDC:**
+  - The device logs in at the IdP and keeps only the refresh token.
+  - The server accepts the JWT access token only with the configured issuer and audience, and a `sub` in the allowlist.
+- The database holds no secret that can log in.
+- **Pairing codes:** a code lasts 15 minutes and works once. The server clears all codes after 10 wrong tries.
+- **Revoked device:** it loses its sessions at its next request.
+- **OIDC user removed at the IdP or from the allowlist:** loses access at the next session login, so within the session lifetime.
 
-Crypto:
+## Crypto
 
-- Key: Argon2id of the passphrase with a random vault salt. The key never goes to the server.
-- Subkeys from `crypto_kdf_derive_from_key`: one for content, one for path keys.
-- Every update, snapshot, blob, index entry meta, and awareness message is `0x01 || nonce(24) || XChaCha20-Poly1305(...)`.
-- The plugin uses `libsodium-wrappers-sumo`, because Argon2 is not in the standard build.
+- The key is Argon2id of the passphrase with a random vault salt (libsodium interactive limits). The key never goes to the server.
+- `crypto_kdf_derive_from_key` makes two subkeys: one for content, one for path keys.
+- Every update, snapshot, blob, index entry meta and awareness message is `0x01 || nonce(24) || XChaCha20-Poly1305(...)`.
+- The plugin uses `libsodium-wrappers-sumo`, because the standard build has no Argon2.
