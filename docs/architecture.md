@@ -1,5 +1,7 @@
 # Architecture
 
+## Overview
+
 ```mermaid
 flowchart LR
   subgraph A["device A"]
@@ -21,21 +23,34 @@ flowchart LR
 ```
 
 - The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode.
-- The server cannot merge encrypted updates. A client compacts: it uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
-- State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
-- Client state: the plugin keeps it in IndexedDB. The CLI keeps it in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made).
-- Sessions: about 60 s before a session ends, the client logs in again over HTTP and sends `reauth` with the new session on the open WebSocket. The connection stays open.
+- The server cannot merge encrypted updates. A client compacts the log (see Sync protocol).
 
-```mermaid
-sequenceDiagram
-  participant C as client
-  participant S as server
-  Note over C,S: WebSocket open
-  C->>S: HTTP login (about 60 s before the session ends)
-  S-->>C: new session
-  C->>S: reauth (new session, on the open WebSocket)
-```
+## Server
+
+### Paths on the server
+
+The server sees no paths. The index entry has an encrypted `meta` field with the path and a `path_key`. The `path_key` is a keyed BLAKE2b hash of the case-folded, NFC-normalised path. The server keeps `path_key` unique among live files. This gives the same case-insensitive path rule on Windows, macOS, and Linux without the server learning any name.
+
+### Blob garbage collection
+
+- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
+
+## Client state
+
+- The plugin keeps its state in IndexedDB.
+- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made).
+
+## Sync protocol
+
+Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
+
+### Reconnect, live updates, and compaction
+
+- State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
+- Compaction: a client uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
+
+### Diagram: reconnect, broadcast, and compaction
 
 ```mermaid
 sequenceDiagram
@@ -51,8 +66,22 @@ sequenceDiagram
   A->>S: encrypted snapshot, upto = seq
   S->>S: delete updates up to seq
 ```
-- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
-- Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
+
+### Sessions
+
+- About 60 s before a session ends, the client logs in again over HTTP and sends `reauth` with the new session on the open WebSocket. The connection stays open.
+
+### Diagram: session renewal
+
+```mermaid
+sequenceDiagram
+  participant C as client
+  participant S as server
+  Note over C,S: WebSocket open
+  C->>S: HTTP login (about 60 s before the session ends)
+  S-->>C: new session
+  C->>S: reauth (new session, on the open WebSocket)
+```
 
 ## File types and merge rules
 
@@ -62,10 +91,6 @@ sequenceDiagram
 | `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
 | `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set |
 | other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
-
-## Paths on the server
-
-The server sees no paths. The index entry has an encrypted `meta` field with the path and a `path_key`. The `path_key` is a keyed BLAKE2b hash of the case-folded, NFC-normalised path. The server keeps `path_key` unique among live files. This gives the same case-insensitive path rule on Windows, macOS, and Linux without the server learning any name.
 
 ## Conflicts on paths
 
@@ -86,21 +111,36 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 ## Community plugins
 
+### What syncs
+
 - `.obsidian/plugins/<id>/data.json` (plugin settings) syncs as a config doc for every plugin except obsink.
 - All other files in a plugin folder sync as blobs when "Install and update plugins from other devices" is on. The device uploads the files of all installed plugins. It downloads only the files of the plugins that run on it. The toggle is off by default. With the toggle off, the device does not send, write or delete plugin files, does not change which plugins run, and does not write `community-plugins.json`. Folders `node_modules`, `.git`, `cache` and `index` and files over 50 MB do not sync. The CLI always syncs plugin files.
+- The device writes only the files of the plugins that run on it. A remote delete of plugin files removes the local files when the toggle is on and the override is not `"off"`. A local delete of the files of a plugin that does not run here does not reach the server. `data.json` of every plugin syncs.
+
+### Shared list and per-device override
+
 - Shared list: `.obsidian/obsink-plugins.json` is a JSON array of the plugin IDs that run on all devices. It syncs as a config file, and a root array of strings merges as a set. The engine reads it from the disk (`sharedPlugins` in `plugin/src/engine.ts`).
 - `.obsidian/community-plugins.json` is per device and does not sync. With the toggle on, Obsink writes it on each device.
 - Per-device override: `pluginOverrides` in obsink's `data.json` maps a plugin ID to `"on"` ("Always on here") or `"off"` ("Always off here"). An ID that is not in the record follows the shared list. Obsink's `data.json` does not sync.
 - `runsHere` (`plugin/src/classify.ts`): a plugin runs on a device when its override is `"on"`, or when it has no override and its ID is in the shared list. Mobile never runs a plugin with `isDesktopOnly`. `pluginSync(id)` is true when the toggle is on (upload). `pluginRuns(id)` is true when the toggle is on and the plugin runs here (download, write).
-- The device writes only the files of the plugins that run on it. A remote delete of plugin files removes the local files when the toggle is on and the override is not `"off"`. A local delete of the files of a plugin that does not run here does not reach the server. `data.json` of every plugin syncs.
 - After each write of the shared list, local or remote, the engine calls `pluginToggled` for the changed IDs and the `sharedChanged` hook, which runs `syncEnabled`.
 - A local write of `community-plugins.json` that Obsink did not make (for example from Obsidian's Community plugins tab) changes the shared list: a plugin that turned on or off and has no override on this device is added to or removed from the list (`enabledWritten` in `plugin/src/engine.ts`).
 - First start: with the toggle on, when neither the server nor the disk has `.obsidian/obsink-plugins.json`, `ensureSharedPlugins` makes it from the IDs in the local `community-plugins.json`, without obsink.
-- Settings tab: with the toggle on, one row for each plugin that is installed on the device, has a `manifest.json` on the server, or is in the shared list. Each row has a toggle "Enabled on all devices" (the shared list), a dropdown "On this device" (the override), and the "Delete" button. The list redraws on the `changed` event of `app.plugins`.
-- Delete a plugin: the "Delete" button in the settings tab calls `deletePlugin` (`plugin/src/engine.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `app.plugins.uninstallPlugin` to remove the folder.
 - Turn plugin sync on, or change the shared list or an override: `pluginToggled` (`plugin/src/engine.ts`) runs `scan` and then `applyBundle` for each plugin that now syncs. The settings tab then runs `loadManifests` and redraws the list.
+
+### Settings tab
+
+- With the toggle on, the tab shows one row for each plugin that is installed on the device, has a `manifest.json` on the server, or is in the shared list. Each row has a toggle "Enabled on all devices" (the shared list), a dropdown "On this device" (the override), and the "Delete" button. The list redraws on the `changed` event of `app.plugins`.
+- Delete a plugin: the "Delete" button calls `deletePlugin` (`plugin/src/engine.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `app.plugins.uninstallPlugin` to remove the folder.
+
+### Send and receive
+
 - Send: `uploadBundle` (`plugin/src/engine.ts`) uploads the files of one plugin after they have not changed for 3 s, `manifest.json` last. It uploads only when the local `manifest.json` parses and has a `version`, and the server has no `manifest.json` for the plugin or an older `version` (`cmpVersion`). The same version with other bytes does not upload. `serverManifestVersion` keeps the server version per blob hash in the kv store (`mv:<blob>`).
 - Receive: `applyBundle` (`plugin/src/engine.ts`) downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
+- Rollback check: a bundle with a lower `version` than the installed one is applied only when the `rev` of its `manifest.json` entry is higher than the last applied `rev` (`prev:<id>`).
+
+### Diagram: plugin bundle send and receive
+
 ```mermaid
 flowchart TD
   subgraph Send["Send: uploadBundle"]
@@ -118,15 +158,17 @@ flowchart TD
   end
 ```
 
-- Rollback check: a bundle with a lower `version` than the installed one is applied only when the `rev` of its `manifest.json` entry is higher than the last applied `rev` (`prev:<id>`).
-- `PluginReloader` (`plugin/src/plugins.ts`) applies the changes to the running Obsidian with the internal `app.plugins` calls:
-  - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or `syncEnabled`.
-  - Enabled set (`syncEnabled`): with plugin code sync on, each installed plugin that runs here is enabled and each other plugin is disabled. Then it writes `community-plugins.json` with the running set and obsink through `writeEnabled` (`plugin/src/engine.ts`), which tags the write so that it does not change the shared list, and sets `app.plugins.enabledPlugins` to the same set. With plugin code sync off, it does nothing. It runs after catch-up, after a change in the settings tab, after a new bundle, and after a write of the shared list.
-  - Remote delete of plugin files: `disablePlugin` first.
-  - `data.json`: a reload of the plugin 1 s after the write. It waits while the settings tab of that plugin is open. After 3 reloads in 5 minutes the plugin gets no more reloads and the user gets a "restart" notice.
-  - `core-plugins.json`, `app.json`, `appearance.json`, `hotkeys.json`: command `app:reload` when Obsidian is in the background or the user did no input for 60 s. Otherwise a notice with a "Reload now" button.
-  - Changes before the first catch-up after start: one `app:reload` after the catch-up.
-  - A missing internal call gives a "restart Obsidian" notice.
+### Applying changes to the running Obsidian
+
+`PluginReloader` (`plugin/src/plugins.ts`) applies the changes with the internal `app.plugins` calls:
+
+- New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or `syncEnabled`.
+- Enabled set (`syncEnabled`): with plugin code sync on, each installed plugin that runs here is enabled and each other plugin is disabled. Then it writes `community-plugins.json` with the running set and obsink through `writeEnabled` (`plugin/src/engine.ts`), which tags the write so that it does not change the shared list, and sets `app.plugins.enabledPlugins` to the same set. With plugin code sync off, it does nothing. It runs after catch-up, after a change in the settings tab, after a new bundle, and after a write of the shared list.
+- Remote delete of plugin files: `disablePlugin` first.
+- `data.json`: a reload of the plugin 1 s after the write. It waits while the settings tab of that plugin is open. After 3 reloads in 5 minutes the plugin gets no more reloads and the user gets a "restart" notice.
+- `core-plugins.json`, `app.json`, `appearance.json`, `hotkeys.json`: command `app:reload` when Obsidian is in the background or the user did no input for 60 s. Otherwise a notice with a "Reload now" button.
+- Changes before the first catch-up after start: one `app:reload` after the catch-up.
+- A missing internal call gives a "restart Obsidian" notice.
 
 ## CLI mass-delete guard
 
