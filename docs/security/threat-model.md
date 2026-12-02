@@ -8,8 +8,7 @@ Protects against:
 
 Does not protect against:
 
-- A compromised server. If the server is compromised, Obsink does not protect against it. A server that only stores and reads data is covered above.
-- Traffic analysis. The server sees when a file changes and how large the change is.
+- A compromised server that changes its answers. Content stays encrypted, but the server can drop, delay, or replay updates, and can send weak Argon2id parameters, a different vault, or old plugin bundles.
 - A stolen unlocked device. The master key is in the device's local storage.
 - A weak passphrase. Argon2id (libsodium interactive limits) slows guessing, but a guessable passphrase is still guessable. The server holds the salt and a key check value, so an attacker with the database can guess offline.
 - A server restored from an old backup, when a device reconnects after the server has taken new writes. A device pulls the whole index again only when the server index revision is lower than its own. At an equal or higher revision it keeps its own state and can miss entries of the restored index. A file that is on a device but not in the restored index stays on that device and does not sync.
