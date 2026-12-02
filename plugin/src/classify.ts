@@ -7,7 +7,7 @@ export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
 const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
 
 export interface ClassifyOptions {
-  syncPluginCode: boolean;
+  pluginSync(id: string): boolean;
 }
 
 export interface Classified {
@@ -69,7 +69,7 @@ function classifyConfig(p: string, segs: string[], opts: ClassifyOptions): Class
     if (!id || segs.length < 4 || id === PLUGIN_ID) return null;
     if (segs.slice(3, -1).some((s) => PLUGIN_SKIP_DIRS.has(s))) return null;
     if (segs.slice(3).join("/") === "data.json") return { type: "config", format: "json" };
-    return opts.syncPluginCode ? { type: "blob", format: null } : null;
+    return opts.pluginSync(id) ? { type: "blob", format: null } : null;
   }
   if (segs.length === 2 && ext === "json") return { type: "config", format: "json" };
   if ((segs[1] === "snippets" || segs[1] === "themes") && ext === "css") return { type: "config", format: "text" };

@@ -317,6 +317,7 @@ export interface ClientOptions {
   vaultId?: string;
   auth?: Auth;
   syncPluginCode?: boolean;
+  excludedPlugins?: string[];
   localKeys?: Record<string, string[]>;
   plugins?: PluginHooks;
   compactAfter?: number;
@@ -421,7 +422,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ syncPluginCode: o.syncPluginCode ?? false }),
+    settings: () => ({ pluginSync: (id) => !!o.syncPluginCode && !o.excludedPlugins?.includes(id) }),
     localKeys: (id) => o.localKeys?.[id] ?? [],
     plugins: o.plugins,
     pluginQuietMs: 100,

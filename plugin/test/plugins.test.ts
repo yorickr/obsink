@@ -92,6 +92,37 @@ describe("plugin bundles", () => {
     expect(log).toContain("removing foo");
   });
 
+  it("keeps an excluded plugin out of sync on one device", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const excludedPlugins: string[] = [];
+    const b = await client("B", { syncPluginCode: true, excludedPlugins });
+    install(a, "1.0.0");
+    await waitFor(() => version(b) === "1.0.0", "1.0.0 on B");
+    excludedPlugins.push("foo");
+
+    a.fs.userWrite(P + "main.js", "code 1.1.0");
+    a.fs.userWrite(P + "manifest.json", JSON.stringify({ id: "foo", version: "1.1.0" }));
+    await waitFor(() => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "1.1.0 indexed");
+    await settle(600);
+    expect(version(b)).toBe("1.0.0");
+    expect(b.engine.remotePlugins()).toEqual(["foo"]);
+
+    for (const f of ["main.js", "styles.css", "lib/x.wasm", "manifest.json"]) b.fs.userRemove(P + f);
+    await settle(600);
+    await b.engine.scan();
+    await settle(300);
+    expect(version(a)).toBe("1.1.0");
+    expect(a.engine.recByPath(P + "manifest.json")?.deleted).toBe(false);
+
+    excludedPlugins.length = 0;
+    await b.engine.pluginToggled("foo");
+    await waitFor(() => version(b) === "1.1.0", "1.1.0 on B");
+    expect(b.fs.text(P + "main.js")).toBe("code 1.1.0");
+    expect(b.fs.text(P + "styles.css")).toBe(".x{}");
+    await settle(300);
+    expect(version(a)).toBe("1.1.0");
+  });
+
   it("does not upload a plugin whose manifest.json does not parse", async () => {
     const a = await client("A", { syncPluginCode: true });
     const b = await client("B", { syncPluginCode: true });

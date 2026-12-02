@@ -889,8 +889,8 @@ export class SyncEngine {
           this.setStat(old.file, null);
           this.debounceLocal(old.path);
         } else if (pluginFileOf(old.path)) {
-          if (this.o.settings().syncPluginCode) {
-            const id = pluginFileOf(old.path)!.id;
+          const id = pluginFileOf(old.path)!.id;
+          if (this.o.settings().pluginSync(id)) {
             this.emit("delete", { path: old.path, message: "remote" });
             await this.o.plugins?.removing(id);
             await this.removeLocal(old);
@@ -987,7 +987,34 @@ export class SyncEngine {
   notifyDeleted(path: string): void {
     if (this.consumeSelfOp("del:" + path)) return;
     const rec = this.recByPath(path);
-    if (rec && !rec.deleted) void this.lock(rec.file, () => this.localDeleted(rec));
+    if (rec && !rec.deleted) void this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
+  }
+
+  /** For a bundle file of a plugin that does not sync on this device: forgets the local copy and returns true.
+   *  The local delete does not reach the other devices, and the next `applyBundle` downloads the file again. */
+  private skipExcluded(rec: FileRec): boolean {
+    const pf = pluginFileOf(rec.path);
+    if (!pf || this.o.settings().pluginSync(pf.id)) return false;
+    this.setBlobState(rec.file, null);
+    this.setStat(rec.file, null);
+    return true;
+  }
+
+  /** The IDs of the plugins with a `manifest.json` on the server. */
+  remotePlugins(): string[] {
+    const ids = new Set<string>();
+    for (const r of this.files.values()) {
+      const pf = pluginFileOf(r.path);
+      if (!r.deleted && pf?.file === "manifest.json") ids.add(pf.id);
+    }
+    return [...ids];
+  }
+
+  /** Call after the user turns sync of one plugin on or off. On: uploads the local files and installs the server bundle. */
+  async pluginToggled(id: string): Promise<void> {
+    if (!this.o.settings().pluginSync(id)) return;
+    await this.scan();
+    await this.lock("bundle:" + id, () => this.applyBundle(id));
   }
 
   notifyRenamed(from: string, to: string): void {
@@ -997,7 +1024,7 @@ export class SyncEngine {
       if (!rec || rec.deleted) return this.notifyModified(to);
       const c = classify(to, this.o.settings());
       await this.lock(rec.file, async () => {
-        if (!c) return this.localDeleted(rec);
+        if (!c) return void (this.skipExcluded(rec) || (await this.localDeleted(rec)));
         if (c.type !== rec.type) {
           await this.localDeleted(rec);
           return this.debounceLocal(to);
@@ -1114,7 +1141,7 @@ export class SyncEngine {
     for (const rec of [...this.files.values()]) {
       const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
       if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) {
-        await this.lock(rec.file, () => this.localDeleted(rec));
+        await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
       }
     }
   }
@@ -1333,7 +1360,7 @@ export class SyncEngine {
   /** Writes all changed files of one plugin after all of them are downloaded, `manifest.json` last.
    *  Refuses an older version unless its index `rev` is newer than the last applied one. */
   private async applyBundle(id: string): Promise<void> {
-    if (!this.o.settings().syncPluginCode || this.stopped) return;
+    if (!this.o.settings().pluginSync(id) || this.stopped) return;
     const recs = [...this.files.values()].filter((r) => !r.deleted && r.type === "blob" && r.blob && pluginFileOf(r.path)?.id === id);
     const man = recs.find((r) => pluginFileOf(r.path)!.file === "manifest.json");
     const todo = recs.filter((r) => this.blobState.get(r.file)?.blob !== r.blob && !this.blobPending.has(r.file));
