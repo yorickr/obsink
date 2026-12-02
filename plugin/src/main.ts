@@ -546,7 +546,7 @@ class SyncSettingTab extends PluginSettingTab {
       .setDesc("Deletes the local sync state and uploads the whole vault again. Use this after the server data was deleted. Keeps the pairing and the passphrase.")
       .addButton((b) =>
         b.setButtonText("Reset sync state").setWarning().onClick(async () => {
-          if (!confirm("Delete the local sync state and upload the whole vault again?")) return;
+          if (!(await ask(this.app, "Delete the local sync state and upload the whole vault again?", "Reset sync state"))) return;
           try {
             await p.resetSyncState();
             new Notice("Sync state reset");
@@ -561,7 +561,7 @@ class SyncSettingTab extends PluginSettingTab {
       .setDesc("Moves the synced files of this vault to the system trash, deletes the local sync state and downloads the whole vault from the server. Use this to start a new vault from the server. Keeps the pairing and the passphrase.")
       .addButton((b) =>
         b.setButtonText("Download vault").setWarning().onClick(async () => {
-          if (!confirm("Move the synced files of this vault to the system trash and download the whole vault from the server?")) return;
+          if (!(await ask(this.app, "Move the synced files of this vault to the system trash and download the whole vault from the server?", "Download vault"))) return;
           try {
             await p.resetSyncState(true);
             new Notice("Downloading vault from server");
