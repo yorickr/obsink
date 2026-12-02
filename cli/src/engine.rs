@@ -36,7 +36,7 @@ impl std::fmt::Display for Fatal {
 
 impl std::error::Error for Fatal {}
 
-fn fatal<T>(code: i32, msg: impl Into<String>) -> Result<T> {
+pub fn fatal<T>(code: i32, msg: impl Into<String>) -> Result<T> {
     Err(Fatal {
         code,
         msg: msg.into(),
@@ -1277,14 +1277,7 @@ impl Engine {
                 if let Some(id) = self.id_by_path(&p) {
                     self.park_delete(&id);
                 } else {
-                    let prefix = format!("{p}/");
-                    let ids: Vec<String> = self
-                        .files
-                        .values()
-                        .filter(|r| !r.deleted && r.path.starts_with(&prefix))
-                        .map(|r| r.file.clone())
-                        .collect();
-                    for id in ids {
+                    for id in self.ids_under(&p) {
                         if self.root.stat(&self.files[&id].path).is_none() {
                             self.park_delete(&id);
                         }
@@ -1295,6 +1288,16 @@ impl Engine {
             FsEvent::Renamed(from, to) => self.local_renamed(&from, &to).await,
             FsEvent::Rescan => self.scan().await,
         }
+    }
+
+    /// IDs of the live files inside the folder `dir`.
+    fn ids_under(&self, dir: &str) -> Vec<String> {
+        let prefix = format!("{dir}/");
+        self.files
+            .values()
+            .filter(|r| !r.deleted && r.path.starts_with(&prefix))
+            .map(|r| r.file.clone())
+            .collect()
     }
 
     fn park_delete(&mut self, id: &str) {
@@ -1314,12 +1317,7 @@ impl Engine {
             return self.rename_rec(&id, to).await;
         }
         let prefix = format!("{from}/");
-        let ids: Vec<String> = self
-            .files
-            .values()
-            .filter(|r| !r.deleted && r.path.starts_with(&prefix))
-            .map(|r| r.file.clone())
-            .collect();
+        let ids = self.ids_under(from);
         if ids.is_empty() {
             return Box::pin(self.local_changed(to)).await;
         }
