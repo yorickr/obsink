@@ -1,0 +1,10 @@
+//! Code that the server and the CLI share: wire frames, HTTP bodies, routes, IDs and auth helpers.
+pub mod auth;
+pub mod frames;
+pub mod http;
+pub mod ids;
+pub mod routes;
+pub mod stdout;
+#[cfg(feature = "testkit")]
+pub mod testkit;
+pub mod time;

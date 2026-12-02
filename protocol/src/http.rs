@@ -1,0 +1,91 @@
+//! HTTP request and response bodies.
+//! Fields of the bodies that the server sends are in alphabetical order. That is the order the
+//! server's `json!` maps had, so the JSON bytes do not change.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairReq {
+    pub code: String,
+    pub name: String,
+    pub pubkey: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairResp {
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KdfParams {
+    pub memlimit: u64,
+    pub opslimit: u32,
+}
+
+impl KdfParams {
+    pub const INTERACTIVE: KdfParams = KdfParams {
+        opslimit: 2,
+        memlimit: 64 * 1024 * 1024,
+    };
+}
+
+/// `GET /vault`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultInfo {
+    pub initialized: bool,
+    pub kdf: Option<KdfParams>,
+    pub key_check: Option<String>,
+    pub salt: Option<String>,
+}
+
+/// `PUT /vault`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultInit {
+    pub salt: String,
+    pub kdf: KdfParams,
+    pub key_check: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChallengeReq {
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChallengeResp {
+    pub nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum LoginReq {
+    DeviceKey {
+        device_id: String,
+        nonce: String,
+        sig: String,
+    },
+    Oidc {
+        access_token: String,
+        device_id: String,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginResp {
+    pub expires: i64,
+    pub session: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcInfo {
+    pub client_id: String,
+    pub issuer: String,
+    pub scopes: String,
+}
+
+/// `GET /auth/config`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthConfig {
+    pub methods: Vec<String>,
+    pub oidc: Option<OidcInfo>,
+}
