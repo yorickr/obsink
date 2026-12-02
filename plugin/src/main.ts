@@ -55,7 +55,7 @@ export default class LiveVaultSync extends Plugin {
   private activityListeners = new Set<() => void>();
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
-  private reloader: PluginReloader | null = null;
+  reloader: PluginReloader | null = null;
   authConfig: AuthConfig | null = null;
   loginNeeded = false;
 
@@ -69,7 +69,7 @@ export default class LiveVaultSync extends Plugin {
       this.settings.deviceName = Platform.isMobile ? "mobile" : "desktop";
       await this.saveSettings();
     }
-    this.reloader = new PluginReloader(this.app, this.manifest.id, (id) => this.settings.excludedPlugins.includes(id));
+    this.reloader = new PluginReloader(this.app, this.manifest.id, () => this.settings);
     for (const ev of ["keydown", "pointerdown"] as const) this.registerDomEvent(document, ev, () => this.reloader?.touch(), { capture: true });
     this.statusEl = this.addStatusBarItem();
     this.statusEl.style.cursor = "pointer";
@@ -562,6 +562,7 @@ class SyncSettingTab extends PluginSettingTab {
         t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
           p.settings.syncPluginCode = v;
           await p.saveSettings();
+          p.reloader?.refresh();
           drawPlugins();
         }),
       );
@@ -584,6 +585,7 @@ class SyncSettingTab extends PluginSettingTab {
               p.settings.excludedPlugins = v ? rest : [...rest, id];
               await p.saveSettings();
               await p.engine?.pluginToggled(id);
+              p.reloader?.refresh();
             }),
           );
       }

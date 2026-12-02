@@ -60,8 +60,8 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 - Receive: `applyBundle` (`plugin/src/engine.ts`) downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
 - Rollback check: a bundle with a lower `version` than the installed one is applied only when the `rev` of its `manifest.json` entry is higher than the last applied `rev` (`prev:<id>`).
 - `PluginReloader` (`plugin/src/plugins.ts`) applies the changes to the running Obsidian with the internal `app.plugins` calls:
-  - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or a match of the running set to `community-plugins.json`.
-  - `community-plugins.json`: enables and disables plugins to match the list. It skips excluded plugins. Mobile skips plugins with `isDesktopOnly`.
+  - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or `syncEnabled`.
+  - Enabled set (`syncEnabled`): with plugin code sync on, each installed plugin with its toggle on runs and each plugin with its toggle off stops; `community-plugins.json` has no effect. With plugin code sync off, the set is the list in `community-plugins.json`, and excluded plugins are skipped. It sets `app.plugins.enabledPlugins` to the set, then enables and disables plugins to match it. Mobile skips plugins with `isDesktopOnly`. It runs after catch-up, after a toggle change, after a new bundle, and after a write of `community-plugins.json`.
   - Remote delete of plugin files: `disablePlugin` first.
   - `data.json`: a reload of the plugin 1 s after the write. It waits while the settings tab of that plugin is open. After 3 reloads in 5 minutes the plugin gets no more reloads and the user gets a "restart" notice.
   - `core-plugins.json`, `app.json`, `appearance.json`, `hotkeys.json`: command `app:reload` when Obsidian is in the background or the user did no input for 60 s. Otherwise a notice with a "Reload now" button.
