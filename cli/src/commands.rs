@@ -7,7 +7,8 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
 
-use crate::config::{Config, Pairing, try_lock};
+use crate::auth::{Auth, idp_login, new_device_key, pubkey_b64, server_login};
+use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, try_lock};
 use crate::crypto::{Codec, KdfParams, derive_master_key, random_salt};
 use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, list_versions};
 use crate::fs::Root;
@@ -31,12 +32,19 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Pair this device with a server
+    /// Pair this device with a server, with a pairing code and a new device key
     Pair {
         #[arg(long)]
         server: String,
         #[arg(long)]
         code: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Log in this device at the server's OpenID Connect identity provider
+    Login {
+        #[arg(long)]
+        server: String,
         #[arg(long)]
         name: Option<String>,
     },
@@ -118,26 +126,75 @@ fn read_passphrase(from_stdin: bool, prompt: &str) -> Result<(String, bool)> {
 
 pub async fn pair(cfg: &Config, server: &str, code: &str, name: Option<String>) -> Result<()> {
     let name = name.unwrap_or_else(hostname);
-    let r = Api::new(server, None)
-        .pair(code, &name)
+    let server = server.trim_end_matches('/').to_string();
+    let key = new_device_key();
+    let r = Api::new(&server, None)
+        .pair(code, &name, &pubkey_b64(&key))
         .await
         .map_err(|e| Fatal {
             code: 1,
             msg: format!("{e:#}"),
         })?;
+    cfg.store_secret(DEVICE_KEY, &hex::encode(key.to_bytes()))?;
     cfg.save_pairing(&Pairing {
-        server: server.trim_end_matches('/').to_string(),
+        server,
         device_id: r.device_id,
         device_name: name.clone(),
-        token: r.token,
+        method: "device_key".into(),
+        oidc: None,
     })?;
     eprintln!("Paired as {name:?}.");
     Ok(())
 }
 
+pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<()> {
+    let name = name.unwrap_or_else(hostname);
+    let server = server.trim_end_matches('/').to_string();
+    let conf = Api::new(&server, None)
+        .auth_config()
+        .await
+        .map_err(|e| Fatal {
+            code: 4,
+            msg: format!("server unreachable: {e:#}"),
+        })?;
+    let Some(o) = conf["oidc"].as_object() else {
+        return fatal(
+            1,
+            "this server has no OpenID Connect login. Use `obsync pair`.",
+        );
+    };
+    let get = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let http = crate::auth::http_client();
+    let (oidc, tokens) = idp_login(&http, &get("issuer"), &get("client_id"), &get("scopes"))
+        .await
+        .map_err(|e| Fatal {
+            code: 1,
+            msg: format!("{e:#}"),
+        })?;
+    let Some(refresh) = tokens.refresh_token else {
+        return fatal(
+            1,
+            "the identity provider sent no refresh token. Allow the offline_access scope for this client.",
+        );
+    };
+    let device_id = hex::encode(rand::random::<[u8; 16]>());
+    let body = serde_json::json!({"method": "oidc", "access_token": tokens.access_token, "device_id": device_id, "name": name});
+    server_login(&http, &server, body).await?;
+    cfg.store_secret(REFRESH_TOKEN, &refresh)?;
+    cfg.save_pairing(&Pairing {
+        server,
+        device_id,
+        device_name: name.clone(),
+        method: "oidc".into(),
+        oidc: Some(oidc),
+    })?;
+    eprintln!("Logged in as {name:?}.");
+    Ok(())
+}
+
 pub async fn unlock(cfg: &Config, from_stdin: bool) -> Result<()> {
-    let p = cfg.pairing()?;
-    let api = Api::new(&p.server, Some(&p.token));
+    let auth = Auth::load(cfg)?;
+    let api = Api::new(&auth.pairing.server, Some(auth.clone()));
     let vault = api.get_vault().await.map_err(|e| Fatal {
         code: 4,
         msg: format!("server unreachable: {e:#}"),
@@ -208,7 +265,8 @@ fn engine_cfg(
     parallel: usize,
     action: Option<Action>,
 ) -> Result<(EngineCfg, PathBuf)> {
-    let pairing = cfg.pairing()?;
+    let auth = Auth::load(cfg)?;
+    let pairing = auth.pairing.clone();
     let key = cfg.master_key()?;
     let dir = cfg.profile_dir(folder);
     std::fs::create_dir_all(&dir)?;
@@ -218,7 +276,7 @@ fn engine_cfg(
         state_db: dir.join("state.db"),
         device_name: pairing.device_name,
         base_url: pairing.server,
-        token: pairing.token,
+        auth,
         codec: Codec::new(&key),
         once,
         yes,
@@ -325,6 +383,10 @@ pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
     }
     println!("server:  {}", pairing.server);
     println!("device:  {}", pairing.device_name);
+    match &pairing.oidc {
+        Some(o) => println!("login:   oidc ({})", o.issuer),
+        None => println!("login:   {}", pairing.method),
+    }
     if profiles.is_empty() {
         println!("no synced folders");
         return Ok(());
@@ -390,10 +452,15 @@ fn locate(cfg: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
 }
 
 async fn open_session(cfg: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>)> {
-    let p = cfg.pairing()?;
+    let auth = Auth::load(cfg)?;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
-    tokio::spawn(run_connection(p.server, p.token, tx, stop_rx));
+    tokio::spawn(run_connection(
+        auth.pairing.server.clone(),
+        auth,
+        tx,
+        stop_rx,
+    ));
     let res = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(ev) = rx.recv().await {
             match ev {
@@ -470,6 +537,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     let cfg = Config::new(cli.config_dir);
     match cli.cmd {
         Cmd::Pair { server, code, name } => pair(&cfg, &server, &code, name).await,
+        Cmd::Login { server, name } => login(&cfg, &server, name).await,
         Cmd::Unlock { passphrase_stdin } => unlock(&cfg, passphrase_stdin).await,
         Cmd::Sync(a) => sync(&cfg, a).await,
         Cmd::Status { folder } => status(&cfg, folder).await,

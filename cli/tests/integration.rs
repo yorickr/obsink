@@ -385,7 +385,7 @@ fn pairing_file_is_private() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for f in ["pairing.json", "master.key"] {
+        for f in ["pairing.json", "master.key", "device.key"] {
             let mode = std::fs::metadata(a.cfg.path().join(f))
                 .unwrap()
                 .permissions()
@@ -460,6 +460,13 @@ fn server_database_holds_no_path_and_no_content() {
         }
     }
     assert!(!tables.is_empty());
+    let device_key = std::fs::read_to_string(a.cfg.path().join("device.key")).unwrap();
+    let master_key = std::fs::read_to_string(a.cfg.path().join("master.key")).unwrap();
+    let needles: Vec<&[u8]> = [
+        needles,
+        vec![device_key.trim().as_bytes(), master_key.trim().as_bytes()],
+    ]
+    .concat();
     for h in &hay {
         for n in &needles {
             assert!(
@@ -626,4 +633,81 @@ fn ignore_file_and_junk_are_not_synced() {
     a.once();
     b.once();
     assert_eq!(b.files(), ["note.md"]);
+}
+
+#[test]
+fn oidc_login_with_device_grant_syncs_with_a_paired_device() {
+    let iss = issuer();
+    let s = Server::start_with(&[
+        ("OBSYNC_OIDC_ISSUER", &iss.url),
+        ("OBSYNC_OIDC_CLIENT_ID", "obsync"),
+        ("OBSYNC_OIDC_ALLOWED_SUBS", "user-1"),
+    ]);
+    let a = Dev::new(&s, "A");
+    let o = Dev::unpaired(&s, "O");
+    let out = o
+        .cmd()
+        .args(["login", "--server", &s.url(), "--name", "O"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("WDJB-MJHT") && err.contains("/activate"),
+        "{err}"
+    );
+    let st = o
+        .cmd()
+        .arg("unlock")
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(o.cfg.path().join("refresh.token"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(m & 0o777, 0o600);
+    }
+    let status = o.cmd().arg("status").output().unwrap();
+    let text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        text.contains(&format!("login:   oidc ({})", iss.url)),
+        "{text}"
+    );
+    a.write("from-a.md", "hello from a\n");
+    a.once();
+    o.once();
+    assert_eq!(o.read("from-a.md").as_deref(), Some("hello from a\n"));
+    o.write("from-o.md", "hello from o\n");
+    o.once();
+    a.once();
+    assert_eq!(a.read("from-o.md").as_deref(), Some("hello from o\n"));
+    let list = std::process::Command::new(server_bin())
+        .args(["devices", "list"])
+        .env("OBSYNC_DATA", s.data.path())
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&list.stdout);
+    assert!(list.contains("\tO\t") && list.contains("\toidc"), "{list}");
+}
+
+#[test]
+fn live_socket_refreshes_its_session() {
+    let s = Server::start_with(&[("OBSYNC_SESSION_TTL_SECS", "3")]);
+    let mut a = Dev::new(&s, "A");
+    let b = Dev::new(&s, "B");
+    a.start();
+    a.wait_log("session refreshed", T);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(a.count_log("session refreshed") >= 2, "{}", a.log_text());
+    assert_eq!(a.count_log("connection lost"), 0, "{}", a.log_text());
+    b.write("late.md", "after expiry\n");
+    b.once();
+    wait_for("late.md on A", T, || {
+        a.read("late.md").as_deref() == Some("after expiry\n")
+    });
 }

@@ -12,8 +12,22 @@ pub struct Pairing {
     pub server: String,
     pub device_id: String,
     pub device_name: String,
-    pub token: String,
+    /// `device_key` or `oidc`.
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc: Option<OidcCfg>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcCfg {
+    pub issuer: String,
+    pub client_id: String,
+    pub token_endpoint: String,
+}
+
+pub const MASTER_KEY: &str = "master.key";
+pub const DEVICE_KEY: &str = "device.key";
+pub const REFRESH_TOKEN: &str = "refresh.token";
 
 pub fn default_config_dir() -> PathBuf {
     dirs::config_dir()
@@ -80,59 +94,57 @@ impl Config {
     pub fn pairing(&self) -> Result<Pairing> {
         match std::fs::read_to_string(self.pairing_path()) {
             Ok(s) => Ok(serde_json::from_str(&s).context("pairing file is damaged")?),
-            Err(_) => not_ready("not paired. Run `obsync pair` first."),
+            Err(_) => not_ready("not paired. Run `obsync pair` or `obsync login` first."),
         }
     }
 
-    // ---------- master key ----------
+    // ---------- secrets: OS keyring, or a 0600 file ----------
 
-    fn key_file(&self) -> PathBuf {
-        self.dir.join("master.key")
-    }
-
-    fn keyring_user(&self) -> String {
-        format!(
-            "master-key-{}",
-            &hex::encode(Sha256::digest(self.dir.to_string_lossy().as_bytes()))[..16]
-        )
-    }
-
-    fn keyring_entry(&self) -> Option<keyring::Entry> {
+    fn keyring_entry(&self, name: &str) -> Option<keyring::Entry> {
         if std::env::var_os("OBSYNC_NO_KEYRING").is_some() {
             return None;
         }
-        keyring::Entry::new("obsync", &self.keyring_user()).ok()
+        let user = format!(
+            "{}-{}",
+            name.replace('.', "-"),
+            &hex::encode(Sha256::digest(self.dir.to_string_lossy().as_bytes()))[..16]
+        );
+        keyring::Entry::new("obsync", &user).ok()
     }
 
-    pub fn store_master_key(&self, key: &[u8; 32]) -> Result<()> {
-        let hexkey = hex::encode(key);
-        if let Some(e) = self.keyring_entry()
-            && e.set_password(&hexkey).is_ok()
-            && e.get_password().ok().as_deref() == Some(hexkey.as_str())
+    /// Stores a secret (`MASTER_KEY`, `DEVICE_KEY`, `REFRESH_TOKEN`) in the keyring,
+    /// or in a file with mode 0600 when no keyring exists.
+    pub fn store_secret(&self, name: &str, value: &str) -> Result<()> {
+        if let Some(e) = self.keyring_entry(name)
+            && e.set_password(value).is_ok()
+            && e.get_password().ok().as_deref() == Some(value)
         {
-            let _ = std::fs::remove_file(self.key_file());
+            let _ = std::fs::remove_file(self.dir.join(name));
             return Ok(());
         }
         eprintln!(
-            "Warning: no OS keyring. The master key is stored in {} (mode 0600).",
-            self.key_file().display()
+            "Warning: no OS keyring. The secret is stored in {} (mode 0600).",
+            self.dir.join(name).display()
         );
-        write_private(&self.key_file(), hexkey.as_bytes())
+        write_private(&self.dir.join(name), value.as_bytes())
+    }
+
+    pub fn secret(&self, name: &str) -> Option<String> {
+        self.keyring_entry(name)
+            .and_then(|e| e.get_password().ok())
+            .or_else(|| std::fs::read_to_string(self.dir.join(name)).ok())
+            .map(|s| s.trim().to_string())
+    }
+
+    pub fn store_master_key(&self, key: &[u8; 32]) -> Result<()> {
+        self.store_secret(MASTER_KEY, &hex::encode(key))
     }
 
     pub fn master_key(&self) -> Result<[u8; 32]> {
-        let hexkey = self
-            .keyring_entry()
-            .and_then(|e| e.get_password().ok())
-            .or_else(|| {
-                std::fs::read_to_string(self.key_file())
-                    .ok()
-                    .map(|s| s.trim().to_string())
-            });
-        let Some(h) = hexkey else {
+        let Some(h) = self.secret(MASTER_KEY) else {
             return not_ready("not unlocked. Run `obsync unlock` first.");
         };
-        let bytes = hex::decode(h.trim()).context("stored key is damaged")?;
+        let bytes = hex::decode(h).context("stored key is damaged")?;
         bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("stored key is damaged"))

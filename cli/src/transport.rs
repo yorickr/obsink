@@ -44,7 +44,10 @@ pub struct VersionInfo {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
     Auth {
-        token: String,
+        session: String,
+    },
+    Reauth {
+        session: String,
     },
     Pull {
         doc: String,
@@ -88,6 +91,9 @@ pub enum ClientMsg {
 pub enum ServerMsg {
     Ready {
         rev: i64,
+    },
+    Reauthed {
+        expires: i64,
     },
     Update {
         doc: String,
@@ -343,23 +349,25 @@ pub const PONG_WITHIN: Duration = Duration::from_secs(10);
 /// Keeps one authenticated WebSocket open. Reports what happens as events. Stops when `stop` fires.
 pub async fn run_connection(
     base: String,
-    token: String,
+    auth: Arc<crate::auth::Auth>,
     events: mpsc::UnboundedSender<Event>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
     let url = ws_url(&base);
     let mut attempt: u32 = 0;
+    let mut fresh = false;
     loop {
         if *stop.borrow() {
             return;
         }
         let connect = tokio::select! {
-            r = connect_and_auth(&url, &token) => r,
+            r = connect_and_auth(&url, &auth, fresh) => r,
             _ = stop.changed() => return,
         };
         match connect {
-            Ok((mut ws, rev)) => {
+            Ok((mut ws, rev, mut refresh_at)) => {
                 attempt = 0;
+                fresh = false;
                 let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
                 let conn = Arc::new(Conn::new(out_tx));
                 let _ = events.send(Event::Connected(conn.clone(), rev));
@@ -385,6 +393,19 @@ pub async fn run_connection(
                             pong_deadline.get_or_insert(tokio::time::Instant::now() + PONG_WITHIN);
                         }
                         _ = deadline => break "no pong".to_string(),
+                        _ = tokio::time::sleep_until(refresh_at) => {
+                            match tokio::time::timeout(Duration::from_secs(20), auth.fresh()).await {
+                                Ok(Ok(s)) => {
+                                    refresh_at = s.refresh_at;
+                                    let m = serde_json::to_string(&ClientMsg::Reauth { session: s.token }).unwrap();
+                                    if ws.send(Message::text(m)).await.is_err() { break "send failed".to_string(); }
+                                }
+                                r => {
+                                    tracing::warn!("session refresh failed: {}", r.map_or_else(|e| e.to_string(), |r| format!("{:#}", r.unwrap_err())));
+                                    refresh_at = tokio::time::Instant::now() + Duration::from_secs(5);
+                                }
+                            }
+                        }
                         out = out_rx.recv() => {
                             let Some(text) = out else { break "closed".to_string() };
                             if ws.send(Message::text(text)).await.is_err() { break "send failed".to_string(); }
@@ -393,6 +414,7 @@ pub async fn run_connection(
                             match incoming {
                                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(&t) {
                                     Ok(ServerMsg::Pong) => pong_deadline = None,
+                                    Ok(ServerMsg::Reauthed { .. }) => tracing::debug!("session refreshed"),
                                     Ok(m) => if let Some(m) = conn.route(m) { let _ = events.send(Event::Server(m)); },
                                     Err(e) => tracing::debug!("bad frame: {e}"),
                                 },
@@ -409,8 +431,9 @@ pub async fn run_connection(
                 let _ = events.send(Event::Disconnected);
             }
             Err(e) => {
-                let _ = events.send(Event::ConnectFailed(e.to_string()));
+                let _ = events.send(Event::ConnectFailed(format!("{e:#}")));
                 attempt += 1;
+                fresh = true;
             }
         }
         let wait = backoff(attempt);
@@ -425,7 +448,16 @@ pub async fn run_connection(
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect_and_auth(url: &str, token: &str) -> Result<(Ws, i64)> {
+async fn connect_and_auth(
+    url: &str,
+    auth: &crate::auth::Auth,
+    fresh: bool,
+) -> Result<(Ws, i64, tokio::time::Instant)> {
+    let s = if fresh {
+        auth.fresh().await?
+    } else {
+        auth.session().await?
+    };
     let (mut ws, _) = tokio::time::timeout(
         Duration::from_secs(10),
         tokio_tungstenite::connect_async(url),
@@ -433,7 +465,7 @@ async fn connect_and_auth(url: &str, token: &str) -> Result<(Ws, i64)> {
     .await
     .map_err(|_| anyhow!("connect timed out"))??;
     ws.send(Message::text(serde_json::to_string(&ClientMsg::Auth {
-        token: token.to_string(),
+        session: s.token,
     })?))
     .await?;
     let first = tokio::time::timeout(Duration::from_secs(10), async {
@@ -442,12 +474,12 @@ async fn connect_and_auth(url: &str, token: &str) -> Result<(Ws, i64)> {
                 return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&t)?);
             }
         }
-        bail!("closed before ready (bad token?)")
+        bail!("closed before ready (bad session?)")
     })
     .await
     .map_err(|_| anyhow!("no ready from server"))??;
     match first {
-        ServerMsg::Ready { rev } => Ok((ws, rev)),
+        ServerMsg::Ready { rev } => Ok((ws, rev, s.refresh_at)),
         other => bail!("unexpected first frame: {other:?}"),
     }
 }
@@ -465,43 +497,70 @@ pub struct VaultInfo {
 #[derive(Debug, Deserialize)]
 pub struct PairResult {
     pub device_id: String,
-    pub token: String,
 }
 
 #[derive(Clone)]
 pub struct Api {
     http: reqwest::Client,
     base: String,
-    token: Option<String>,
+    auth: Option<Arc<crate::auth::Auth>>,
 }
 
 impl Api {
-    pub fn new(base: &str, token: Option<&str>) -> Api {
-        let http = reqwest::Client::builder()
-            .user_agent("obsync")
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .expect("http client");
+    pub fn new(base: &str, auth: Option<Arc<crate::auth::Auth>>) -> Api {
         Api {
-            http,
+            http: crate::auth::http_client(),
             base: base.trim_end_matches('/').to_string(),
-            token: token.map(String::from),
+            auth,
         }
     }
 
-    fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let r = self.http.request(m, format!("{}{}", self.base, path));
-        match &self.token {
-            Some(t) => r.bearer_auth(t),
-            None => r,
+    /// Sends with the current session. On 401 it logs in again and retries one time.
+    async fn call(
+        &self,
+        m: reqwest::Method,
+        path: &str,
+        build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        let mut fresh = false;
+        loop {
+            let mut r = build(
+                self.http
+                    .request(m.clone(), format!("{}{}", self.base, path)),
+            );
+            if let Some(a) = &self.auth {
+                let s = if fresh {
+                    a.fresh().await?
+                } else {
+                    a.session().await?
+                };
+                r = r.bearer_auth(s.token);
+            }
+            let resp = r.send().await?;
+            if resp.status() == 401 && self.auth.is_some() && !fresh {
+                fresh = true;
+                continue;
+            }
+            return Ok(resp);
         }
     }
 
-    pub async fn pair(&self, code: &str, name: &str) -> Result<PairResult> {
+    async fn req(&self, m: reqwest::Method, path: &str) -> Result<reqwest::Response> {
+        self.call(m, path, |r| r).await
+    }
+
+    pub async fn auth_config(&self) -> Result<serde_json::Value> {
+        let r = self.req(reqwest::Method::GET, "/auth/config").await?;
+        if r.status() != 200 {
+            bail!("auth config request failed ({})", r.status());
+        }
+        Ok(r.json().await?)
+    }
+
+    pub async fn pair(&self, code: &str, name: &str, pubkey: &str) -> Result<PairResult> {
+        let body = serde_json::json!({"code": code, "name": name, "pubkey": pubkey});
         let r = self
-            .req(reqwest::Method::POST, "/pair")
-            .json(&serde_json::json!({"code": code, "name": name}))
-            .send()
+            .call(reqwest::Method::POST, "/pair", |r| r.json(&body))
             .await?;
         if r.status() != 200 {
             bail!("pairing failed ({})", r.status());
@@ -510,7 +569,7 @@ impl Api {
     }
 
     pub async fn get_vault(&self) -> Result<VaultInfo> {
-        let r = self.req(reqwest::Method::GET, "/vault").send().await?;
+        let r = self.req(reqwest::Method::GET, "/vault").await?;
         if r.status() != 200 {
             bail!("vault request failed ({})", r.status());
         }
@@ -523,10 +582,9 @@ impl Api {
         kdf: crate::crypto::KdfParams,
         key_check: &str,
     ) -> Result<bool> {
+        let body = serde_json::json!({"salt": salt, "kdf": kdf, "key_check": key_check});
         let r = self
-            .req(reqwest::Method::PUT, "/vault")
-            .json(&serde_json::json!({"salt": salt, "kdf": kdf, "key_check": key_check}))
-            .send()
+            .call(reqwest::Method::PUT, "/vault", |r| r.json(&body))
             .await?;
         match r.status().as_u16() {
             204 => Ok(true),
@@ -538,7 +596,6 @@ impl Api {
     pub async fn blob_exists(&self, hash: &str) -> Result<bool> {
         Ok(self
             .req(reqwest::Method::HEAD, &format!("/blob/{hash}"))
-            .send()
             .await?
             .status()
             == 200)
@@ -549,9 +606,9 @@ impl Api {
             return Ok(());
         }
         let r = self
-            .req(reqwest::Method::PUT, &format!("/blob/{hash}"))
-            .body(data)
-            .send()
+            .call(reqwest::Method::PUT, &format!("/blob/{hash}"), |r| {
+                r.body(data.clone())
+            })
             .await?;
         if r.status() != 204 {
             bail!("blob upload failed ({})", r.status());
@@ -568,7 +625,6 @@ impl Api {
     ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
         let mut r = self
             .req(reqwest::Method::GET, &format!("/blob/{hash}"))
-            .send()
             .await?;
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
@@ -586,7 +642,6 @@ impl Api {
     pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
         let mut r = self
             .req(reqwest::Method::GET, &format!("/blob/{hash}"))
-            .send()
             .await?;
         if r.status() != 200 {
             bail!("blob download failed ({})", r.status());
