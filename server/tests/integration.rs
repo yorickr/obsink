@@ -782,3 +782,222 @@ fn start_refuses_unsafe_auth_settings() {
         "all login methods are off",
     );
 }
+
+async fn push_text(ws: &mut Ws, doc: &Doc, id: &str, at: u32, s: &str) -> Value {
+    send(
+        ws,
+        json!({"t": "push", "id": id, "doc": DOC, "data": B64.encode(edit(doc, at, s))}),
+    )
+    .await;
+    recv(ws).await
+}
+
+#[tokio::test]
+async fn orphan_doc_update_is_accepted_without_an_index_entry() {
+    let s = start();
+    let mut a = connect(&s, &s.pair("a").await).await;
+    let da = Doc::new();
+    let r = push_text(&mut a, &da, "1", 0, "orphan").await;
+    assert_eq!(r["t"], "ack");
+    assert_eq!(r["seq"], 1);
+    send(&mut a, json!({"t": "index_pull", "after": 0})).await;
+    let idx = recv(&mut a).await;
+    assert_eq!(idx["entries"].as_array().unwrap().len(), 0);
+
+    let mut b = connect(&s, &s.pair("b").await).await;
+    send(&mut b, json!({"t": "pull", "doc": DOC, "after": 0})).await;
+    let db = Doc::new();
+    loop {
+        let m = recv(&mut b).await;
+        match m["t"].as_str().unwrap() {
+            "update" => apply(&db, m["data"].as_str().unwrap()),
+            "synced" => {
+                assert_eq!(m["seq"], 1);
+                break;
+            }
+            t => panic!("unexpected {t}"),
+        }
+    }
+    assert_eq!(text(&db), "orphan");
+}
+
+async fn full_state(doc: &Doc) -> String {
+    B64.encode(
+        doc.transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default()),
+    )
+}
+
+async fn versions(ws: &mut Ws) -> Vec<i64> {
+    send(ws, json!({"t": "versions", "id": "v", "doc": DOC})).await;
+    recv(ws).await["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["upto"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn compaction_with_a_lower_upto_is_ignored() {
+    let s = start();
+    let mut a = connect(&s, &s.pair("a").await).await;
+    let da = Doc::new();
+    for i in 0..5 {
+        let at = text(&da).len() as u32;
+        push_text(&mut a, &da, "p", at, &i.to_string()).await;
+    }
+    let full = full_state(&da).await;
+    send(
+        &mut a,
+        json!({"t": "snapshot", "id": "s1", "doc": DOC, "upto": 4, "data": full}),
+    )
+    .await;
+    assert_eq!(recv(&mut a).await["t"], "ack");
+    send(
+        &mut a,
+        json!({"t": "snapshot", "id": "s2", "doc": DOC, "upto": 3, "data": "AAAA"}),
+    )
+    .await;
+    let r = recv(&mut a).await;
+    assert_eq!(r["t"], "ack");
+    assert_eq!(versions(&mut a).await, vec![4]);
+    send(
+        &mut a,
+        json!({"t": "snapshot", "id": "s3", "doc": DOC, "upto": 4, "data": "AAAA"}),
+    )
+    .await;
+    assert_eq!(recv(&mut a).await["t"], "ack");
+    assert_eq!(versions(&mut a).await, vec![4]);
+    send(
+        &mut a,
+        json!({"t": "snapshot", "id": "s4", "doc": DOC, "upto": 9, "data": "AAAA"}),
+    )
+    .await;
+    assert_eq!(recv(&mut a).await["t"], "error");
+    send(&mut a, json!({"t": "get_snapshot", "id": "g", "doc": DOC, "upto": 4})).await;
+    let g = recv(&mut a).await;
+    let db = Doc::new();
+    apply(&db, g["data"].as_str().unwrap());
+    assert_eq!(text(&db), "01234");
+}
+
+#[tokio::test]
+async fn two_devices_compacting_at_once_leave_one_consistent_history() {
+    let s = start();
+    let (ta, tb) = (s.pair("a").await, s.pair("b").await);
+    let (mut a, mut b) = (connect(&s, &ta).await, connect(&s, &tb).await);
+    let da = Doc::new();
+    for i in 0..5 {
+        let at = text(&da).len() as u32;
+        push_text(&mut a, &da, "p", at, &i.to_string()).await;
+    }
+    let full = full_state(&da).await;
+    for _ in 0..5 {
+        recv(&mut b).await;
+    }
+    send(
+        &mut a,
+        json!({"t": "snapshot", "id": "sa", "doc": DOC, "upto": 5, "data": full}),
+    )
+    .await;
+    send(
+        &mut b,
+        json!({"t": "snapshot", "id": "sb", "doc": DOC, "upto": 3, "data": full}),
+    )
+    .await;
+    assert_eq!(recv(&mut a).await["t"], "ack");
+    assert_eq!(recv(&mut b).await["t"], "ack");
+    let v = versions(&mut a).await;
+    assert!(v == vec![5] || v == vec![3, 5], "{v:?}");
+
+    let mut c = connect(&s, &s.pair("c").await).await;
+    send(&mut c, json!({"t": "pull", "doc": DOC, "after": 0})).await;
+    let dc = Doc::new();
+    loop {
+        let m = recv(&mut c).await;
+        match m["t"].as_str().unwrap() {
+            "snapshot" | "update" => apply(&dc, m["data"].as_str().unwrap()),
+            "synced" => {
+                assert_eq!(m["seq"], 5);
+                break;
+            }
+            t => panic!("unexpected {t}"),
+        }
+    }
+    assert_eq!(text(&dc), "01234");
+}
+
+async fn oversize_closes(s: &Server, token: &str, bytes: usize) -> bool {
+    let mut ws = connect(s, token).await;
+    let over = format!(
+        "{{\"t\":\"push\",\"id\":\"x\",\"doc\":\"{DOC}\",\"data\":\"{}\"}}",
+        "A".repeat(bytes)
+    );
+    let _ = ws.send(Message::text(over)).await;
+    closed(&mut ws).await
+}
+
+#[tokio::test]
+async fn a_frame_under_the_limit_works_and_one_over_it_closes_the_socket() {
+    let s = start();
+    let token = s.pair("a").await;
+    let mut ws = connect(&s, &token).await;
+    let big = vec![b'x'; 10 * 1024 * 1024];
+    send(
+        &mut ws,
+        json!({"t": "push", "id": "big", "doc": DOC, "data": B64.encode(&big)}),
+    )
+    .await;
+    let r = recv(&mut ws).await;
+    assert_eq!(r["t"], "ack");
+    assert_eq!(r["seq"], 1);
+    assert!(oversize_closes(&s, &token, 64 * 1024 * 1024 + 1).await);
+    let mut again = connect(&s, &token).await;
+    send(&mut again, json!({"t": "ping"})).await;
+    assert_eq!(recv(&mut again).await["t"], "pong");
+}
+
+#[tokio::test]
+#[ignore = "bug: axum max_frame_size is 16 MiB, so one frame of 53 MB closes the socket below the 64 MiB message limit"]
+async fn a_single_frame_of_53_mb_is_accepted_below_the_64_mb_message_limit() {
+    let s = start();
+    let token = s.pair("a").await;
+    let mut ws = connect(&s, &token).await;
+    let paste = vec![b'x'; 40 * 1024 * 1024];
+    let _ = ws
+        .send(Message::text(
+            json!({"t": "push", "id": "paste", "doc": DOC, "data": B64.encode(&paste)}).to_string(),
+        ))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), ws.next()).await;
+    let ok = matches!(r, Ok(Some(Ok(Message::Text(ref t)))) if t.contains("\"ack\""));
+    assert!(ok, "{r:?}");
+}
+
+#[tokio::test]
+#[ignore = "bug: a client that never reads is not closed, the forwarder queue has no bound"]
+async fn a_client_that_never_reads_is_closed_when_it_lags() {
+    let s = start();
+    let (ta, tb) = (s.pair("a").await, s.pair("b").await);
+    let mut a = connect(&s, &ta).await;
+    let mut slow = connect(&s, &tb).await;
+    let da = Doc::new();
+    let chunk = "y".repeat(8 * 1024);
+    let total = 1500;
+    for i in 0..total {
+        let at = text(&da).len() as u32;
+        let r = push_text(&mut a, &da, &i.to_string(), at, &chunk).await;
+        assert_eq!(r["t"], "ack");
+    }
+    let mut got = 0;
+    let closed_early = loop {
+        match tokio::time::timeout(Duration::from_secs(3), slow.next()).await {
+            Err(_) => break false,
+            Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => break true,
+            Ok(Some(Ok(Message::Text(_)))) => got += 1,
+            Ok(Some(Ok(_))) => {}
+        }
+    };
+    assert!(closed_early && got < total, "received {got} of {total} frames");
+}
