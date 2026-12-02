@@ -101,12 +101,13 @@ export class ObsidianFS implements VaultFS {
 export const obsidianHttp: Http = {
   async request(method, url, opts) {
     const body = opts?.body;
+    const { "content-type": type, ...headers } = opts?.headers ?? {};
     const r = await requestUrl({
       url,
       method,
-      headers: opts?.headers,
+      headers,
       body: typeof body === "string" ? body : body ? (new Uint8Array(body).buffer as ArrayBuffer) : undefined,
-      contentType: typeof body === "string" ? "application/json" : body ? "application/octet-stream" : undefined,
+      contentType: type ?? (typeof body === "string" ? "application/json" : body ? "application/octet-stream" : undefined),
       throw: false,
     });
     const bytes = new Uint8Array(r.arrayBuffer);

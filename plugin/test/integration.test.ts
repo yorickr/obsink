@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startServer, makeClient, makeMaster, waitFor, settle, FakeFS, type TestServer, type TestClient } from "./harness";
+import { startServer, startIssuer, oidcEnv, oidcLogin, makeClient, makeMaster, waitFor, settle, FakeFS, type TestServer, type TestClient, type TestIssuer } from "./harness";
+import { LoginRequired } from "../src/auth";
 
 let server: TestServer;
 let master: Uint8Array;
@@ -236,8 +237,8 @@ describe("reconnect and recovery", () => {
     await b1.stop();
     a.fs.userWrite("p.md", "persist more");
     fsB.userWrite("q.md", "written while B app closed");
-    const token = (b1.engine as any).o.token as string;
-    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, token });
+    const auth = (b1.engine as any).o.auth;
+    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
     clients.push(b2);
     await waitFor(() => fsB.text("p.md") === "persist more" && a.fs.text("q.md") === "written while B app closed", "caught up");
   });
@@ -303,5 +304,55 @@ describe("compaction and history", () => {
     const c = await makeClient(server, "C", master);
     clients.push(c);
     await waitFor(() => c.fs.text("s.md") === "final", "new device converged");
+  });
+});
+
+describe("login methods", () => {
+  let issuer: TestIssuer | null = null;
+  afterEach(() => {
+    issuer?.stop();
+    issuer = null;
+  });
+
+  async function restart(env: Record<string, string>): Promise<void> {
+    server.stop();
+    server = await startServer(env);
+  }
+
+  it("an OIDC device and a device-key device sync with each other", async () => {
+    issuer = await startIssuer();
+    await restart(oidcEnv(issuer));
+    const a = await makeClient(server, "A", master);
+    const b = await makeClient(server, "B", master, { auth: await oidcLogin(server, "B") });
+    clients.push(a, b);
+    await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
+    a.fs.userWrite("from-a.md", "key");
+    b.fs.userWrite("from-b.md", "oidc");
+    await waitFor(() => b.fs.text("from-a.md") === "key" && a.fs.text("from-b.md") === "oidc", "both ways");
+  });
+
+  it("keeps the socket open past the session expiry with reauth", async () => {
+    await restart({ OBSYNC_SESSION_TTL_SECS: "3" });
+    const [a, b] = await pairOf();
+    const before = a.statuses.filter((s) => s === "offline").length;
+    await settle(4500);
+    expect(a.engine.connected).toBe(true);
+    expect(a.statuses.filter((s) => s === "offline").length).toBe(before);
+    b.fs.userWrite("late.md", "after expiry");
+    await waitFor(() => a.fs.text("late.md") === "after expiry", "note on A after expiry");
+  });
+
+  it("asks to log in again when the refresh token stops working", async () => {
+    issuer = await startIssuer();
+    await restart({ ...oidcEnv(issuer), OBSYNC_SESSION_TTL_SECS: "3" });
+    const auth = await oidcLogin(server, "B");
+    const b = await makeClient(server, "B", master, { auth });
+    clients.push(b);
+    await waitFor(() => b.engine.connected, "connected");
+    await fetch(`${issuer.url}/revoke-refresh`, { method: "POST" });
+    await expect(auth.session(true)).rejects.toBeInstanceOf(LoginRequired);
+    const details: string[] = [];
+    (b.engine as any).o.onStatus = (s: string, d?: string) => details.push(`${s}:${d ?? ""}`);
+    await waitFor(() => details.includes("error:log in again"), "log in again", 10000);
   });
 });

@@ -6,7 +6,8 @@ import { createServer } from "node:net";
 import sodium from "libsodium-wrappers-sumo";
 import { SyncEngine, type Status } from "../src/engine";
 import { SodiumCodec } from "../src/crypto";
-import { Api, fetchHttp } from "../src/http";
+import { fetchHttp } from "../src/http";
+import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../src/auth";
 import { KV } from "../src/store";
 import type { VaultFS } from "../src/fs";
 import type { Codec } from "../src/codec";
@@ -32,13 +33,40 @@ function freePort(): Promise<number> {
   });
 }
 
+const issuerBin = join(serverDir, "target/debug/examples/mock_issuer");
+
 export function ensureServerBinary(): void {
-  if (existsSync(bin)) return;
+  if (existsSync(bin) && existsSync(issuerBin)) return;
   try {
-    execFileSync("cargo", ["build"], { cwd: serverDir, stdio: "inherit" });
+    execFileSync("cargo", ["build", "--bins", "--examples"], { cwd: serverDir, stdio: "inherit" });
   } catch {
-    execFileSync("mise", ["exec", "--", "cargo", "build"], { cwd: serverDir, stdio: "inherit" });
+    execFileSync("mise", ["exec", "--", "cargo", "build", "--bins", "--examples"], { cwd: serverDir, stdio: "inherit" });
   }
+}
+
+export interface TestIssuer {
+  url: string;
+  stop(): void;
+}
+
+/** Starts the mock OpenID Connect issuer from `server/examples/mock_issuer.rs`. */
+export async function startIssuer(): Promise<TestIssuer> {
+  ensureServerBinary();
+  const proc = spawn(issuerBin, [], { stdio: ["ignore", "pipe", "inherit"] });
+  const url = await new Promise<string>((resolve, reject) => {
+    let buf = "";
+    proc.stdout!.on("data", (d) => {
+      buf += d.toString();
+      const m = /issuer (\S+)\n/.exec(buf);
+      if (m) resolve(m[1]);
+    });
+    proc.on("exit", () => reject(new Error("issuer exited")));
+  });
+  return { url, stop: () => proc.kill() };
+}
+
+export function oidcEnv(issuer: TestIssuer): Record<string, string> {
+  return { OBSYNC_OIDC_ISSUER: issuer.url, OBSYNC_OIDC_CLIENT_ID: "obsync", OBSYNC_OIDC_ALLOWED_SUBS: "user-1" };
 }
 
 export async function startServer(env: Record<string, string> = {}): Promise<TestServer> {
@@ -51,7 +79,7 @@ export async function startServer(env: Record<string, string> = {}): Promise<Tes
     proc.stdout!.on("data", (d) => {
       buf += d.toString();
       const m = /pairing code[^:]*: ([A-Z0-9-]+)/.exec(buf);
-      if (m && buf.includes("listening")) resolve(m[1]);
+      if (buf.includes("listening")) resolve(m?.[1] ?? "");
     });
     proc.on("exit", () => reject(new Error("server exited")));
   });
@@ -160,9 +188,23 @@ export interface TestClient {
 
 let counter = 0;
 
-export async function pair(server: TestServer, name: string): Promise<string> {
+/** Pairs a new device key the way the settings tab does. */
+export async function pair(server: TestServer, name: string): Promise<Auth> {
   const code = execFileSync(bin, ["pairing-code"], { env: { ...process.env, OBSYNC_DATA: server.dir } }).toString().trim();
-  return (await new Api(fetchHttp, server.url, null).pair(code, name)).token;
+  const { deviceId, key } = await pairDevice(fetchHttp, server.url, code, name);
+  return new DeviceKeyAuth(fetchHttp, server.url, deviceId, key);
+}
+
+/** Runs the plugin's OIDC code flow. The mock issuer approves at once, so a fetch plays the browser. */
+export async function oidcLogin(server: TestServer, name: string, tokens = new Map<string, string>()): Promise<OidcAuth> {
+  const cfg = (await getAuthConfig(fetchHttp, server.url)).oidc!;
+  const req = await startCodeLogin(fetchHttp, cfg, "obsidian://live-vault-sync/oauth");
+  const r = await fetch(req.url, { redirect: "manual" });
+  const back = new URL(r.headers.get("location")!);
+  const refresh = await finishCodeLogin(fetchHttp, req, Object.fromEntries(back.searchParams));
+  tokens.set("rt", refresh);
+  const deviceId = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
+  return new OidcAuth(fetchHttp, server.url, req.client, deviceId, name, { get: () => tokens.get("rt") ?? null, set: (v) => void tokens.set("rt", v) });
 }
 
 export async function makeMaster(): Promise<Uint8Array> {
@@ -173,7 +215,7 @@ export async function makeMaster(): Promise<Uint8Array> {
 export interface ClientOptions {
   fs?: FakeFS;
   vaultId?: string;
-  token?: string;
+  auth?: Auth;
   syncPluginCode?: boolean;
   pinned?: Record<string, string>;
   compactAfter?: number;
@@ -182,7 +224,7 @@ export interface ClientOptions {
 }
 
 export async function makeClient(server: TestServer, name: string, master: Uint8Array, o: ClientOptions = {}): Promise<TestClient> {
-  const token = o.token ?? (await pair(server, name));
+  const auth = o.auth ?? (await pair(server, name));
   const vaultId = o.vaultId ?? `t${Date.now()}-${++counter}-${name}`;
   const fs = o.fs ?? new FakeFS();
   const kv = await KV.open(`kv-${vaultId}`);
@@ -194,7 +236,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     codec,
     http: fetchHttp,
     baseUrl: server.url,
-    token,
+    auth,
     deviceName: name,
     vaultId,
     settings: () => ({ syncPluginCode: o.syncPluginCode ?? false, pinnedPlugins: o.pinned ?? {} }),

@@ -2,6 +2,7 @@ import { FuzzySuggestModal, MarkdownView, Notice, Platform, Plugin, PluginSettin
 import { SyncEngine, type Status } from "./engine";
 import { SodiumCodec, defaultKdf, deriveMasterKey, randomSalt } from "./crypto";
 import { Api } from "./http";
+import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth, type AuthConfig, type OidcClient, type PkceRequest } from "./auth";
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost } from "./editor";
@@ -17,6 +18,8 @@ interface Settings {
 }
 
 const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pinnedPlugins: "", paused: false };
+const REDIRECT_URI = "obsidian://live-vault-sync/oauth";
+const LS = { deviceId: "live-vault-sync:device-id", method: "live-vault-sync:method", oidc: "live-vault-sync:oidc", refresh: "live-vault-sync:refresh", key: "live-vault-sync:key" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
 
 function parsePinned(text: string): Record<string, string> {
@@ -41,6 +44,10 @@ export default class LiveVaultSync extends Plugin {
   private statusEl: HTMLElement | null = null;
   private status: Status = "offline";
   private fetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private pkce: PkceRequest | null = null;
+  private tab: SyncSettingTab | null = null;
+  authConfig: AuthConfig | null = null;
+  loginNeeded = false;
 
   async onload(): Promise<void> {
     this.settings = { ...DEFAULTS, ...(await this.loadData()) };
@@ -54,7 +61,14 @@ export default class LiveVaultSync extends Plugin {
     }
     this.statusEl = this.addStatusBarItem();
     this.renderStatus();
-    this.addSettingTab(new SyncSettingTab(this.app, this));
+    this.tab = new SyncSettingTab(this.app, this);
+    this.addSettingTab(this.tab);
+    this.registerObsidianProtocolHandler("live-vault-sync/oauth", (params) => {
+      this.finishOidcLogin(params as { code?: string; state?: string; error?: string })
+        .then(() => new Notice("Logged in"))
+        .catch((e) => new Notice((e as Error).message))
+        .finally(() => this.tab?.display());
+    });
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
     this.addCommand({ id: "pause-sync", name: "Pause sync", callback: () => void this.pauseSync() });
     this.addCommand({ id: "resume-sync", name: "Resume sync", callback: () => void this.resumeSync() });
@@ -95,23 +109,86 @@ export default class LiveVaultSync extends Plugin {
     await this.saveData(this.settings);
   }
 
-  get token(): string | null {
-    return this.app.loadLocalStorage("live-vault-sync:token") ?? null;
+  private ls(key: string): string | null {
+    return this.app.loadLocalStorage(key) ?? null;
+  }
+
+  get deviceId(): string | null {
+    return this.ls(LS.deviceId);
+  }
+
+  get method(): string | null {
+    return this.ls(LS.method);
   }
 
   get masterKey(): Uint8Array | null {
-    const h = this.app.loadLocalStorage("live-vault-sync:key");
+    const h = this.ls(LS.key);
     return h ? fromHex(h) : null;
   }
 
+  private keyStore(): Promise<KV> {
+    return KV.open(`live-vault-sync:${this.settings.vaultId}`);
+  }
+
+  async loadAuthConfig(): Promise<AuthConfig> {
+    this.authConfig = await getAuthConfig(obsidianHttp, this.settings.serverUrl);
+    return this.authConfig;
+  }
+
+  async makeAuth(): Promise<Auth | null> {
+    const id = this.deviceId;
+    const base = this.settings.serverUrl;
+    if (!id || !base) return null;
+    if (this.method === "oidc") {
+      const client = JSON.parse(this.ls(LS.oidc) ?? "null") as OidcClient | null;
+      if (!client) return null;
+      const tokens = { get: () => this.ls(LS.refresh), set: (v: string) => this.app.saveLocalStorage(LS.refresh, v) };
+      return new OidcAuth(obsidianHttp, base, client, id, this.settings.deviceName, tokens);
+    }
+    const kv = await this.keyStore();
+    try {
+      const key = await kv.get<CryptoKey>("auth:key");
+      return key ? new DeviceKeyAuth(obsidianHttp, base, id, key) : null;
+    } finally {
+      kv.close();
+    }
+  }
+
   async pair(code: string): Promise<void> {
-    const api = new Api(obsidianHttp, this.settings.serverUrl, null);
-    const r = await api.pair(code.trim(), this.settings.deviceName);
-    this.app.saveLocalStorage("live-vault-sync:token", r.token);
+    const { deviceId, key } = await pairDevice(obsidianHttp, this.settings.serverUrl, code.trim(), this.settings.deviceName);
+    const kv = await this.keyStore();
+    await kv.set("auth:key", key);
+    kv.close();
+    this.app.saveLocalStorage(LS.deviceId, deviceId);
+    this.app.saveLocalStorage(LS.method, "device_key");
+    this.loginNeeded = false;
+  }
+
+  async startOidcLogin(): Promise<void> {
+    const cfg = (this.authConfig ?? (await this.loadAuthConfig())).oidc;
+    if (!cfg) throw new Error("this server has no OpenID Connect login");
+    this.pkce = await startCodeLogin(obsidianHttp, cfg, REDIRECT_URI);
+    window.open(this.pkce.url);
+  }
+
+  async finishOidcLogin(params: { code?: string; state?: string; error?: string }): Promise<void> {
+    const req = this.pkce;
+    this.pkce = null;
+    if (!req) throw new Error("login failed: no login in progress");
+    const refresh = await finishCodeLogin(obsidianHttp, req, params);
+    if (this.method !== "oidc" || !this.deviceId) this.app.saveLocalStorage(LS.deviceId, toHex(crypto.getRandomValues(new Uint8Array(16))));
+    this.app.saveLocalStorage(LS.method, "oidc");
+    this.app.saveLocalStorage(LS.oidc, JSON.stringify(req.client));
+    this.app.saveLocalStorage(LS.refresh, refresh);
+    this.loginNeeded = false;
+    await (await this.makeAuth())!.session();
+    if (this.masterKey) await this.startEngine();
   }
 
   async unlock(passphrase: string): Promise<void> {
-    const api = new Api(obsidianHttp, this.settings.serverUrl, this.token);
+    const auth = await this.makeAuth();
+    if (!auth) throw new Error("pair or log in first");
+    const api = new Api(obsidianHttp, this.settings.serverUrl, auth);
     const vault = await api.getVault();
     let master: Uint8Array;
     if (!vault.initialized) {
@@ -126,13 +203,16 @@ export default class LiveVaultSync extends Plugin {
       const codec = await SodiumCodec.create(master);
       if (!codec.verifyKeyCheck(vault.key_check!)) throw new Error("wrong passphrase");
     }
-    this.app.saveLocalStorage("live-vault-sync:key", toHex(master));
+    this.app.saveLocalStorage(LS.key, toHex(master));
   }
 
   async forget(): Promise<void> {
     await this.stopEngine();
-    this.app.saveLocalStorage("live-vault-sync:token", null);
-    this.app.saveLocalStorage("live-vault-sync:key", null);
+    for (const k of Object.values(LS)) this.app.saveLocalStorage(k, null);
+    const kv = await this.keyStore();
+    await kv.del("auth:key");
+    kv.close();
+    this.loginNeeded = false;
     this.setStatus("offline");
   }
 
@@ -155,9 +235,9 @@ export default class LiveVaultSync extends Plugin {
       this.setStatus("paused");
       return;
     }
-    const token = this.token;
     const master = this.masterKey;
-    if (!token || !master || !this.settings.serverUrl) return;
+    const auth = master ? await this.makeAuth() : null;
+    if (!auth || !master) return;
     const codec = await SodiumCodec.create(master);
     this.kv = await KV.open(`live-vault-sync:${this.settings.vaultId}`);
     this.engine = new SyncEngine({
@@ -166,7 +246,7 @@ export default class LiveVaultSync extends Plugin {
       codec,
       http: obsidianHttp,
       baseUrl: this.settings.serverUrl,
-      token,
+      auth,
       deviceName: this.settings.deviceName,
       vaultId: this.settings.vaultId,
       settings: () => ({ syncPluginCode: this.settings.syncPluginCode, pinnedPlugins: parsePinned(this.settings.pinnedPlugins) }),
@@ -185,12 +265,16 @@ export default class LiveVaultSync extends Plugin {
 
   private setStatus(s: Status, detail?: string): void {
     this.status = s;
+    if (s === "error" && detail === "log in again" && !this.loginNeeded) {
+      this.loginNeeded = true;
+      this.tab?.display();
+    }
     this.renderStatus(detail);
   }
 
   private renderStatus(detail?: string): void {
     if (!this.statusEl) return;
-    this.statusEl.setText(LABELS[this.status]);
+    this.statusEl.setText(this.status === "error" && detail ? `${LABELS.error}: ${detail}` : LABELS[this.status]);
     this.statusEl.setAttr("title", detail ?? "");
   }
 
@@ -253,6 +337,8 @@ class VersionModal extends FuzzySuggestModal<{ upto: number; created: number; si
 class SyncSettingTab extends PluginSettingTab {
   private pairingCode = "";
   private passphrase = "";
+  private urlTimer: ReturnType<typeof setTimeout> | null = null;
+  private authError = "";
 
   constructor(app: App, private plugin: LiveVaultSync) {
     super(app, plugin);
@@ -262,13 +348,14 @@ class SyncSettingTab extends PluginSettingTab {
     const el = this.containerEl;
     el.empty();
     const p = this.plugin;
-    const paired = !!p.token;
-    const unlocked = !!p.masterKey;
 
     new Setting(el).setName("Server URL").setDesc("Address of the relay server, for example https://sync.example.com").addText((t) =>
       t.setValue(p.settings.serverUrl).onChange(async (v) => {
         p.settings.serverUrl = v.trim();
+        p.authConfig = null;
         await p.saveSettings();
+        if (this.urlTimer) clearTimeout(this.urlTimer);
+        this.urlTimer = setTimeout(() => this.loadConfig(authEl), 600);
       }),
     );
     new Setting(el).setName("Device name").addText((t) =>
@@ -277,11 +364,33 @@ class SyncSettingTab extends PluginSettingTab {
         await p.saveSettings();
       }),
     );
+    const authEl = el.createDiv();
+    this.renderAuth(authEl);
+    if (!p.authConfig && p.settings.serverUrl && (!p.deviceId || p.loginNeeded)) this.loadConfig(authEl);
+    this.renderRest(el);
+  }
 
-    if (!paired) {
+  private loadConfig(authEl: HTMLElement): void {
+    const p = this.plugin;
+    if (!p.settings.serverUrl) return;
+    p.loadAuthConfig()
+      .then(() => (this.authError = ""))
+      .catch((e) => (this.authError = `Cannot read the login methods: ${(e as Error).message}`))
+      .finally(() => this.renderAuth(authEl));
+  }
+
+  private renderAuth(el: HTMLElement): void {
+    el.empty();
+    const p = this.plugin;
+    const paired = !!p.deviceId;
+    if (paired && !p.loginNeeded) return this.renderDevice(el);
+    if (this.authError) el.createEl("p", { text: this.authError });
+    const cfg = p.authConfig;
+    if (!cfg) return;
+    if (!paired && cfg.methods.includes("device_key")) {
       new Setting(el).setName("Pairing code").setDesc("Printed by the server on start, or from `obsync-server pairing-code`").addText((t) => t.onChange((v) => (this.pairingCode = v)));
       new Setting(el).addButton((b) =>
-        b.setButtonText("Pair this device").setCta().onClick(async () => {
+        b.setButtonText("Pair with code").setCta().onClick(async () => {
           try {
             await p.pair(this.pairingCode);
             new Notice("Paired");
@@ -291,7 +400,32 @@ class SyncSettingTab extends PluginSettingTab {
           }
         }),
       );
-    } else if (!unlocked) {
+    }
+    if (cfg.oidc && (!paired || p.method === "oidc")) {
+      const desc = p.loginNeeded ? "The login ended. Log in again." : "Log in at your identity provider.";
+      new Setting(el).setName("Single sign-on").setDesc(desc).addButton((b) =>
+        b.setButtonText(`Log in with ${new URL(cfg.oidc!.issuer).host}`).setCta().onClick(async () => {
+          try {
+            await p.startOidcLogin();
+          } catch (e) {
+            new Notice((e as Error).message);
+          }
+        }),
+      );
+    }
+    if (paired) {
+      new Setting(el).setName("This device").setDesc("The server refused this device.").addButton((b) =>
+        b.setButtonText("Forget this device").setWarning().onClick(async () => {
+          await p.forget();
+          this.display();
+        }),
+      );
+    }
+  }
+
+  private renderDevice(el: HTMLElement): void {
+    const p = this.plugin;
+    if (!p.masterKey) {
       new Setting(el)
         .setName("Passphrase")
         .setDesc("Encrypts your vault. The first device sets it. The server never receives it. Losing it means losing the data.")
@@ -311,27 +445,31 @@ class SyncSettingTab extends PluginSettingTab {
           }
         }),
       );
-    } else {
-      new Setting(el).setName("This device").setDesc("Paired and unlocked.").addButton((b) =>
-        b.setButtonText("Reconnect").onClick(() => {
-          if (p.settings.paused) return;
-          if (p.engine) p.engine.reconnectNow();
-          else void p.startEngine();
-        }),
-      ).addButton((b) =>
-        b.setButtonText(p.settings.paused ? "Resume sync" : "Pause sync").onClick(async () => {
-          if (p.settings.paused) await p.resumeSync();
-          else await p.pauseSync();
-          this.display();
-        }),
-      ).addButton((b) =>
-        b.setButtonText("Forget this device").setWarning().onClick(async () => {
-          await p.forget();
-          this.display();
-        }),
-      );
+      return;
     }
+    const how = p.method === "oidc" ? "Logged in with single sign-on" : "Paired with a device key";
+    new Setting(el).setName("This device").setDesc(`${how} and unlocked.`).addButton((b) =>
+      b.setButtonText("Reconnect").onClick(() => {
+        if (p.settings.paused) return;
+        if (p.engine) p.engine.reconnectNow();
+        else void p.startEngine();
+      }),
+    ).addButton((b) =>
+      b.setButtonText(p.settings.paused ? "Resume sync" : "Pause sync").onClick(async () => {
+        if (p.settings.paused) await p.resumeSync();
+        else await p.pauseSync();
+        this.display();
+      }),
+    ).addButton((b) =>
+      b.setButtonText("Forget this device").setWarning().onClick(async () => {
+        await p.forget();
+        this.display();
+      }),
+    );
+  }
 
+  private renderRest(el: HTMLElement): void {
+    const p = this.plugin;
     new Setting(el).setName("Sync community plugin code").setDesc("Off by default. Only plugins listed below with an exact version are synced.").addToggle((t) =>
       t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
         p.settings.syncPluginCode = v;

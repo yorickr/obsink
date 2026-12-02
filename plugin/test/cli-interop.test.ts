@@ -3,7 +3,7 @@ import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { startServer, makeClient, makeMaster, waitFor, settle, type TestServer, type TestClient } from "./harness";
+import { startServer, startIssuer, oidcEnv, oidcLogin, makeClient, makeMaster, waitFor, settle, type TestServer, type TestClient, type TestIssuer } from "./harness";
 
 const cliDir = new URL("../../cli/", import.meta.url).pathname;
 const cliBin = process.env.OBSYNC_CLI_BIN ?? join(cliDir, "target/debug/obsync");
@@ -28,13 +28,17 @@ let server: TestServer;
 let master: Uint8Array;
 const cleanup: (() => Promise<void> | void)[] = [];
 
-async function startCli(): Promise<Cli> {
+async function startCli(method: "device_key" | "oidc" = "device_key"): Promise<Cli> {
   ensureCli();
   const cfg = mkdtempSync(join(tmpdir(), "obsync-cli-cfg-"));
   const folder = mkdtempSync(join(tmpdir(), "obsync-cli-vault-"));
   const env = { ...process.env, OBSYNC_NO_KEYRING: "1", RUST_LOG: "obsync=info" };
-  const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSYNC_DATA: server.dir } }).toString().trim();
-  execFileSync(cliBin, ["--config-dir", cfg, "pair", "--server", server.url, "--code", code, "--name", "cli"], { env, stdio: "ignore" });
+  if (method === "oidc") {
+    execFileSync(cliBin, ["--config-dir", cfg, "login", "--server", server.url, "--name", "cli"], { env, stdio: "ignore" });
+  } else {
+    const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSYNC_DATA: server.dir } }).toString().trim();
+    execFileSync(cliBin, ["--config-dir", cfg, "pair", "--server", server.url, "--code", code, "--name", "cli"], { env, stdio: "ignore" });
+  }
   writeFileSync(join(cfg, "master.key"), Buffer.from(master).toString("hex"), { mode: 0o600 });
   const proc = spawn(cliBin, ["--config-dir", cfg, "sync", folder, "--yes"], { env, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
@@ -65,8 +69,8 @@ async function startCli(): Promise<Cli> {
   return cli;
 }
 
-async function plugin(name: string): Promise<TestClient> {
-  const c = await makeClient(server, name, master);
+async function plugin(name: string, oidc = false): Promise<TestClient> {
+  const c = await makeClient(server, name, master, oidc ? { auth: await oidcLogin(server, name) } : {});
   cleanup.push(() => c.stop());
   await waitFor(() => c.engine.connected, "plugin connected");
   return c;
@@ -152,5 +156,24 @@ describe("CLI and the plugin engine", () => {
     await settle(1500);
     expect(p.fs.writes.filter((w) => w === "s.md").length).toBe(writes);
     expect(cli.log()).not.toMatch(/push update/);
+  });
+
+  it("syncs with one device of each login method", async () => {
+    const issuer: TestIssuer = await startIssuer();
+    cleanup.push(() => issuer.stop());
+    server.stop();
+    server = await startServer(oidcEnv(issuer));
+    const cliKey = await startCli("device_key");
+    const cliOidc = await startCli("oidc");
+    const pKey = await plugin("p-key");
+    const pOidc = await plugin("p-oidc", true);
+    cliKey.write("k.md", "from cli key\n");
+    cliOidc.write("o.md", "from cli oidc\n");
+    pKey.fs.userWrite("pk.md", "from plugin key\n");
+    pOidc.fs.userWrite("po.md", "from plugin oidc\n");
+    const all = ["k.md", "o.md", "pk.md", "po.md"];
+    await waitFor(() => all.every((f) => cliKey.exists(f) && cliOidc.exists(f) && pKey.fs.files.has(f) && pOidc.fs.files.has(f)), "every note on every device", 20000);
+    expect(pOidc.fs.text("k.md")).toBe("from cli key\n");
+    expect(cliKey.read("po.md")).toBe("from plugin oidc\n");
   });
 });
