@@ -91,7 +91,7 @@ function getRoot(map: Y.Map<any>, hint: any, topOrder?: string[]): any {
   return orderLike(mapToObject(map), hint, topOrder);
 }
 
-function indentOf(hint: string | null): string | number {
+export function indentOf(hint: string | null): string | number {
   if (!hint) return 2;
   const m = /^[\[{]\r?\n([ \t]+)\S/.exec(hint);
   return m ? m[1] : hint.includes("\n") ? 2 : 0;

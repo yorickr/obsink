@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import sodium from "libsodium-wrappers-sumo";
-import { SyncEngine, type Status } from "../src/engine";
+import { SyncEngine, type PluginHooks, type Status } from "../src/engine";
 import { SodiumCodec } from "../src/crypto";
 import { fetchHttp, type Http } from "../src/http";
 import * as Y from "yjs";
@@ -317,7 +317,8 @@ export interface ClientOptions {
   vaultId?: string;
   auth?: Auth;
   syncPluginCode?: boolean;
-  pinned?: Record<string, string>;
+  localKeys?: Record<string, string[]>;
+  plugins?: PluginHooks;
   compactAfter?: number;
   codec?: Codec;
   start?: boolean;
@@ -420,7 +421,10 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ syncPluginCode: o.syncPluginCode ?? false, pinnedPlugins: o.pinned ?? {} }),
+    settings: () => ({ syncPluginCode: o.syncPluginCode ?? false }),
+    localKeys: (id) => o.localKeys?.[id] ?? [],
+    plugins: o.plugins,
+    pluginQuietMs: 100,
     onStatus: (s, d) => {
       statuses.push(s);
       details.push(`${s}:${d ?? ""}`);

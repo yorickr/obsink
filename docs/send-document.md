@@ -121,5 +121,6 @@ sequenceDiagram
 
 - `applyEntry` is in `plugin/src/engine.ts`. `onRemoteBlob` is in `plugin/src/engine.ts`. `downloadBlob` is in `plugin/src/engine.ts`. `writeBlobLocal` is in `plugin/src/engine.ts`.
 - Every device downloads every blob in the index. No link to the file is necessary.
+- A file in `.obsidian/plugins/<id>/` does not go through `writeBlobLocal` alone. `onRemoteBlob` schedules `applyBundle`, which writes all changed files of the plugin with `manifest.json` last.
 - A file that is not on disk and has no `bs:` state is downloaded. A file that is not on disk but has `bs:` state was deleted on this device. The engine marks the index entry deleted and does not download it.
 - `resync` calls `downloadMissingBlobs` (`plugin/src/engine.ts`) after the pull of all docs. It downloads each blob whose `bs:` state does not match the index, one at a time. A failed download is tried again on the next resync.

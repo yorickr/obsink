@@ -3,9 +3,11 @@ import type { FileType, Format } from "./models";
 
 export const PLUGIN_ID = "obsink";
 
+export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
+const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
+
 export interface ClassifyOptions {
   syncPluginCode: boolean;
-  pinnedPlugins: Record<string, string>;
 }
 
 export interface Classified {
@@ -65,12 +67,9 @@ function classifyConfig(p: string, segs: string[], opts: ClassifyOptions): Class
   if (segs[1] === "plugins") {
     const id = segs[2];
     if (!id || segs.length < 4 || id === PLUGIN_ID) return null;
-    const file = segs.slice(3).join("/");
-    if (file === "data.json") return { type: "config", format: "json" };
-    if (["main.js", "manifest.json", "styles.css"].includes(file) && opts.syncPluginCode && opts.pinnedPlugins[id]) {
-      return { type: "blob", format: null };
-    }
-    return null;
+    if (segs.slice(3, -1).some((s) => PLUGIN_SKIP_DIRS.has(s))) return null;
+    if (segs.slice(3).join("/") === "data.json") return { type: "config", format: "json" };
+    return opts.syncPluginCode ? { type: "blob", format: null } : null;
   }
   if (segs.length === 2 && ext === "json") return { type: "config", format: "json" };
   if ((segs[1] === "snippets" || segs[1] === "themes") && ext === "css") return { type: "config", format: "text" };
@@ -78,7 +77,14 @@ function classifyConfig(p: string, segs: string[], opts: ClassifyOptions): Class
   return null;
 }
 
-export function isPluginCodePath(p: string): { id: string; file: string } | null {
-  const m = /^\.obsidian\/plugins\/([^/]+)\/(main\.js|manifest\.json|styles\.css)$/.exec(p);
-  return m ? { id: m[1], file: m[2] } : null;
+/** A file in a plugin folder other than `data.json`: part of the plugin bundle. */
+export function pluginFileOf(p: string): { id: string; file: string } | null {
+  const m = /^\.obsidian\/plugins\/([^/]+)\/(.+)$/.exec(p);
+  return m && m[1] !== PLUGIN_ID && m[2] !== "data.json" ? { id: m[1], file: m[2] } : null;
+}
+
+/** The plugin ID of `.obsidian/plugins/<id>/data.json`. */
+export function pluginSettingsOf(p: string): string | null {
+  const m = /^\.obsidian\/plugins\/([^/]+)\/data\.json$/.exec(p);
+  return m && m[1] !== PLUGIN_ID ? m[1] : null;
 }
