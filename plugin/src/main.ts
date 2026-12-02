@@ -44,7 +44,6 @@ export default class LiveVaultSync extends Plugin {
   private kv: KV | null = null;
   private statusEl: HTMLElement | null = null;
   private status: Status = "offline";
-  private fetchTimer: ReturnType<typeof setTimeout> | null = null;
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
   authConfig: AuthConfig | null = null;
@@ -92,7 +91,6 @@ export default class LiveVaultSync extends Plugin {
         if (path.startsWith(".obsidian/")) this.engine?.notifyModified(path);
       }),
     );
-    this.registerEvent(this.app.metadataCache.on("resolved", () => this.scheduleAttachmentFetch()));
     this.registerDomEvent(document, "visibilitychange", () => {
       if (!Platform.isMobile || !this.engine) return;
       if (document.visibilityState === "visible") this.engine.resume();
@@ -302,24 +300,6 @@ export default class LiveVaultSync extends Plugin {
     if (!this.statusEl) return;
     this.statusEl.setText(this.status === "error" && detail ? `${LABELS.error}: ${detail}` : LABELS[this.status]);
     this.statusEl.setAttr("title", detail ?? "");
-  }
-
-  private scheduleAttachmentFetch(): void {
-    if (this.fetchTimer) clearTimeout(this.fetchTimer);
-    this.fetchTimer = setTimeout(() => void this.fetchAttachments(), 2000);
-  }
-
-  private async fetchAttachments(): Promise<void> {
-    const e = this.engine;
-    if (!e) return;
-    const seen = new Set<string>();
-    for (const links of Object.values(this.app.metadataCache.unresolvedLinks)) {
-      for (const link of Object.keys(links)) {
-        if (seen.has(link) || /\.md$/i.test(link) || !/\.[A-Za-z0-9]+$/.test(link)) continue;
-        seen.add(link);
-        await e.fetchBlobByLink(link).catch(() => false);
-      }
-    }
   }
 
   private async restoreCommand(): Promise<void> {

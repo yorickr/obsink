@@ -19,7 +19,7 @@ flowchart TD
     P --> Q[onDocUpdate]
 ```
 
-- `notifyModified` is in `plugin/src/engine.ts:747`. `localChanged` is in `plugin/src/engine.ts:806`.
+- `notifyModified` is in `plugin/src/engine.ts:751`. `localChanged` is in `plugin/src/engine.ts:810`.
 - `reconcile` (`plugin/src/engine.ts:896`) compares the disk hash with `lastHash`. It applies the disk text to the Y.Doc with `applyFile`, then calls `pushDiff`.
 - If the note is open in the editor, reconcile does nothing. The editor binding changes the Y.Doc directly.
 
@@ -52,7 +52,7 @@ sequenceDiagram
     end
 ```
 
-- `createLocal` is in `plugin/src/engine.ts:824`. `sendIndexPut` is in `plugin/src/engine.ts:568`. `index_put` is in `server/src/db.rs:197`.
+- `createLocal` is in `plugin/src/engine.ts:828`. `sendIndexPut` is in `plugin/src/engine.ts:572`. `index_put` is in `server/src/db.rs:197`.
 - The server sees no path. It sees only `path_key` and the encrypted `meta`.
 
 ## Push
@@ -75,7 +75,7 @@ sequenceDiagram
     E->>E: maybeCompact
 ```
 
-- `sendPush` is in `plugin/src/engine.ts:366`. The `Push` handler is in `server/src/ws.rs:127`. `push_update` is in `server/src/db.rs:102`.
+- `sendPush` is in `plugin/src/engine.ts:368`. The `Push` handler is in `server/src/ws.rs:127`. `push_update` is in `server/src/db.rs:102`.
 - `maybeCompact` uploads an encrypted snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 
 ## Offline
@@ -101,5 +101,25 @@ sequenceDiagram
     E->>S: index_put {..., type: "blob", blob: hash}
 ```
 
-- `uploadBlob` is in `plugin/src/engine.ts:975`.
+- `uploadBlob` is in `plugin/src/engine.ts:979`.
 - A blob has no Y.Doc and no `push`. If the upload fails, the engine marks it `bup:` and sends it again on the next resync.
+
+Receive:
+
+```mermaid
+sequenceDiagram
+    participant S as Server
+    participant E as SyncEngine
+    participant D as Disk
+    S-->>E: index_entry {..., type: "blob", blob: hash}
+    E->>E: applyEntry -> onRemoteBlob
+    E->>S: GET /blob/HASH
+    S-->>E: sealed
+    E->>E: sha256(sealed) == hash? open("blob", file, sealed)
+    E->>D: writeBlobLocal
+```
+
+- `applyEntry` is in `plugin/src/engine.ts:680`. `onRemoteBlob` is in `plugin/src/engine.ts:1059`. `downloadBlob` is in `plugin/src/engine.ts:1025`. `writeBlobLocal` is in `plugin/src/engine.ts:1037`.
+- Every device downloads every blob in the index. No link to the file is necessary.
+- A file that is not on disk and has no `bs:` state is downloaded. A file that is not on disk but has `bs:` state was deleted on this device. The engine marks the index entry deleted and does not download it.
+- `resync` calls `downloadMissingBlobs` (`plugin/src/engine.ts:1077`) after the pull of all docs. It downloads each blob whose `bs:` state does not match the index, one at a time. A failed download is tried again on the next resync.

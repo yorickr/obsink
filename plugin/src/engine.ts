@@ -533,6 +533,8 @@ export class SyncEngine {
       }
       if (!alive()) return;
       await this.pullAll(alive);
+      if (!alive()) return;
+      await this.downloadMissingBlobs(alive);
     } catch (e) {
       this.log("resync failed", e);
     } finally {
@@ -1058,9 +1060,8 @@ export class SyncEngine {
     const bs = this.blobState.get(rec.file);
     if (bs && bs.blob === rec.blob) return;
     const exists = !!(await this.o.fs.stat(rec.path));
-    if (!exists && !isPluginCodePath(rec.path)) return;
     await this.lock(rec.file, async () => {
-      if (exists && !bs) return this.reconcileBlob(rec);
+      if (exists !== !!bs) return this.reconcileBlob(rec);
       if (isPluginCodePath(rec.path) && !isPluginCodePath(rec.path)!.file.startsWith("manifest")) {
         const mrec = this.recByPath(`.obsidian/plugins/${isPluginCodePath(rec.path)!.id}/manifest.json`);
         if (mrec && !this.pluginVersions.has(isPluginCodePath(rec.path)!.id)) {
@@ -1073,21 +1074,17 @@ export class SyncEngine {
     });
   }
 
-  async fetchBlobByLink(link: string): Promise<boolean> {
-    const want = link.replace(/^\/+/, "").toLowerCase();
-    const rec = [...this.files.values()].find((r) => {
-      if (r.deleted || r.type !== "blob") return false;
-      const p = r.path.toLowerCase();
-      return p === want || p.endsWith("/" + want);
-    });
-    if (!rec) return false;
-    if (await this.o.fs.stat(rec.path)) return true;
-    return this.lock(rec.file, async () => {
-      const bytes = await this.downloadBlob(rec);
-      if (!bytes) return false;
-      await this.writeBlobLocal(rec, bytes);
-      return true;
-    });
+  private async downloadMissingBlobs(alive: () => boolean): Promise<void> {
+    for (const rec of [...this.files.values()]) {
+      if (!alive()) return;
+      if (rec.deleted || rec.type !== "blob" || !rec.blob || this.blobPending.has(rec.file)) continue;
+      if (this.blobState.get(rec.file)?.blob === rec.blob) continue;
+      try {
+        await this.onRemoteBlob(rec);
+      } catch (e) {
+        this.log("blob download failed", rec.path, e);
+      }
+    }
   }
 
   private async reconcileBlob(rec: FileRec): Promise<void> {
