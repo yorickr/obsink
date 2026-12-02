@@ -114,7 +114,7 @@ describe("plugin bundles", () => {
     expect(a.engine.recByPath(P + "manifest.json")?.deleted).toBe(false);
 
     excludedPlugins.length = 0;
-    await b.engine.pluginToggled("foo");
+    await b.engine.pluginToggled(["foo"]);
     await waitFor(() => version(b) === "1.1.0", "1.1.0 on B");
     expect(b.fs.text(P + "main.js")).toBe("code 1.1.0");
     expect(b.fs.text(P + "styles.css")).toBe(".x{}");
