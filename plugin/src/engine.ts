@@ -900,7 +900,8 @@ export class SyncEngine {
           this.debounceLocal(old.path);
         } else if (pluginFileOf(old.path)) {
           const id = pluginFileOf(old.path)!.id;
-          if (this.o.settings().pluginRuns(id)) {
+          const over = this.o.pluginOverrides?.();
+          if (over && over[id] !== "off") {
             this.emit("delete", { path: old.path, message: "remote" });
             await this.o.plugins?.removing(id);
             await this.removeLocal(old);
