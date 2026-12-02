@@ -469,7 +469,9 @@ class SyncSettingTab extends PluginSettingTab {
     }
     const how = p.method === "oidc" ? "Logged in with single sign-on" : "Paired with a device key";
     const device = new Setting(el).setName("This device").setDesc(`${how} and unlocked.`);
-    void crypto.subtle.digest("SHA-256", new Uint8Array(p.masterKey)).then((h) => device.setDesc(`${how} and unlocked. Key fingerprint: ${toHex(new Uint8Array(h)).slice(0, 16)}`));
+    void crypto.subtle.digest("SHA-256", new Uint8Array(p.masterKey)).then((h) => {
+      device.setDesc(`${how} and unlocked. Key fingerprint: ${toHex(new Uint8Array(h)).slice(0, 16)}`);
+    });
     device.addButton((b) =>
       b.setButtonText("Reconnect").onClick(() => {
         if (p.settings.paused) return;
