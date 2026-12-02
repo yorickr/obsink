@@ -41,32 +41,35 @@ fn start() -> Server {
 
 fn start_with(env: &[(&str, &str)]) -> Server {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let mut child = Command::new(BIN)
-        .env("OBSYNC_DATA", dir.path())
-        .env("OBSYNC_BIND", format!("127.0.0.1:{port}"))
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut code = None;
-    loop {
-        let l = lines.next().expect("server exited").unwrap();
-        if let Some(c) = l.strip_prefix("pairing code (valid 15 minutes, one use): ") {
-            code = Some(c.to_string());
+    // The free port can be taken before the server binds it. Then try another one.
+    for _ in 0..5 {
+        let port = free_port();
+        let mut child = Command::new(BIN)
+            .env("OBSYNC_DATA", dir.path())
+            .env("OBSYNC_BIND", format!("127.0.0.1:{port}"))
+            .envs(env.iter().copied())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut code = None;
+        while let Some(Ok(l)) = lines.next() {
+            if let Some(c) = l.strip_prefix("pairing code (valid 15 minutes, one use): ") {
+                code = Some(c.to_string());
+            }
+            if l.starts_with("listening") {
+                std::mem::forget(lines);
+                return Server {
+                    child,
+                    port,
+                    code,
+                    dir,
+                };
+            }
         }
-        if l.starts_with("listening") {
-            break;
-        }
+        let _ = child.wait();
     }
-    std::mem::forget(lines);
-    Server {
-        child,
-        port,
-        code,
-        dir,
-    }
+    panic!("server did not start");
 }
 
 struct Dev {
