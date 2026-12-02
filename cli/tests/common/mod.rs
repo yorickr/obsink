@@ -235,6 +235,15 @@ impl Dev {
     pub fn start_with(&mut self, extra: &[&str]) {
         assert!(self.child.is_none());
         let offset = self.log_text().len();
+        self.spawn_sync(extra);
+        self.wait_log_after("initial sync done", offset, Duration::from_secs(20));
+    }
+
+    pub fn start_offline_ok(&mut self) {
+        self.spawn_sync(&[]);
+    }
+
+    fn spawn_sync(&mut self, extra: &[&str]) {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -244,24 +253,6 @@ impl Dev {
             .cmd()
             .args(["sync", self.folder.path().to_str().unwrap(), "--yes"])
             .args(extra)
-            .env("RUST_LOG", "obsync=debug")
-            .stderr(log)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        self.child = Some(child);
-        self.wait_log_after("initial sync done", offset, Duration::from_secs(20));
-    }
-
-    pub fn start_offline_ok(&mut self) {
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.log)
-            .unwrap();
-        let child = self
-            .cmd()
-            .args(["sync", self.folder.path().to_str().unwrap(), "--yes"])
             .env("RUST_LOG", "obsync=debug")
             .stderr(log)
             .stdout(Stdio::null())
