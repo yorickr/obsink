@@ -1,13 +1,16 @@
 FROM rust:1-alpine AS build
 RUN apk add --no-cache build-base cmake perl linux-headers
 WORKDIR /src
-COPY cli/Cargo.toml cli/Cargo.lock ./
-COPY cli/src ./src
+COPY protocol/Cargo.toml ./protocol/
+COPY protocol/src ./protocol/src
+COPY cli/Cargo.toml cli/Cargo.lock ./cli/
+COPY cli/src ./cli/src
+WORKDIR /src/cli
 RUN cargo build --release
 
 FROM alpine:3
 RUN apk add --no-cache ca-certificates
-COPY --from=build /src/target/release/obsync /usr/local/bin/obsync
+COPY --from=build /src/cli/target/release/obsync /usr/local/bin/obsync
 COPY docker/obsync-cli-entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 ENV OBSYNC_NO_KEYRING=1
