@@ -1,6 +1,6 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
 import { SyncEngine, type Status } from "./engine";
-import { ActivityModal, FileInfoModal, RestoreModal } from "./modals";
+import { ActivityModal, FileInfoModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
 import { unlockVault } from "./vault";
 import { Api } from "./http";
@@ -636,7 +636,7 @@ class SyncSettingTab extends PluginSettingTab {
               .setButtonText("Delete")
               .setWarning()
               .onClick(async () => {
-                if (!p.engine || !confirm(`Delete ${name(id)} from all devices?`)) return;
+                if (!p.engine || !(await ask(this.app, `Delete ${name(id)} from all devices?`, "Delete"))) return;
                 await p.engine.deletePlugin(id);
                 await (this.app as any).plugins?.uninstallPlugin?.(id);
                 delete p.settings.pluginOverrides[id];

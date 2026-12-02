@@ -222,3 +222,21 @@ export class RestoreModal extends Modal {
     }
   }
 }
+
+/** An in-app yes/no question. The native `confirm()` takes the focus away from the Obsidian window. */
+export function ask(app: App, text: string, action: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let answer = false;
+    const m = new Modal(app);
+    m.contentEl.createEl("p", { text });
+    const row = m.contentEl.createDiv({ cls: "modal-button-container" });
+    row.createEl("button", { text: "Cancel" }).onclick = () => m.close();
+    const ok = row.createEl("button", { text: action, cls: "mod-warning" });
+    ok.onclick = () => {
+      answer = true;
+      m.close();
+    };
+    m.onClose = () => resolve(answer);
+    m.open();
+  });
+}
