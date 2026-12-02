@@ -127,7 +127,10 @@ export class ObsidianFS implements VaultFS {
 
   async remove(path: string): Promise<void> {
     const f = this.file(path);
-    if (f) return this.app.fileManager.trashFile(f);
+    if (f) {
+      await this.app.fileManager.trashFile(f);
+      return;
+    }
     return this.vault.adapter.remove(path);
   }
 }
