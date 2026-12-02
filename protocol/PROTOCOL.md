@@ -11,7 +11,7 @@ One server hosts one vault. All payload bytes (updates, snapshots, blobs, index 
 
 ## Path normalisation (client side, vectors in `vectors/paths.json`)
 
-`normalizePath`: convert `\` to `/`, apply Unicode NFC, drop leading `./` and `/`, collapse repeated `/`, drop a trailing `/`. Paths containing a `..` or empty segment after this are invalid.
+`normalizePath`: convert `\` to `/`, apply Unicode NFC, drop leading `./` and `/`, collapse repeated `/`, drop a trailing `/`. Paths that are empty, or that contain a `.`, `..` or empty segment after this, are invalid.
 `foldPath`: `normalizePath`, then `toLowerCase`, then NFC again.
 The server never sees paths. It enforces uniqueness of the path key among non-deleted files, which gives case-insensitive uniqueness on every OS.
 
@@ -52,13 +52,13 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 
 - `GET /health` -> `200 ok`.
 - `GET /auth/config` -> `{"methods": ["device_key", "oidc"], "oidc": {"issuer", "client_id", "scopes"} | null}`. Only enabled methods are listed.
-- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `404` when `device_key` is off. The code is one-time and valid for 15 minutes. After 10 wrong codes the server clears all codes (`429`). The server prints a fresh code at start and via `obsink-server pairing-code`.
+- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `403` for a wrong or expired code. `404` when `device_key` is off. The code is one-time and valid for 15 minutes. After 10 wrong codes the server clears all codes (`429`). The server prints a fresh code at start and via `obsink-server pairing-code`.
 - `POST /auth/challenge` body `{"device_id"}` -> `{"nonce": b64}`. `404` when `device_key` is off.
 - `POST /auth/login` body `{"method": "device_key", "device_id", "nonce", "sig"}` or `{"method": "oidc", "access_token", "device_id", "name"}` -> `{"session", "expires"}`, or `401`.
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
 - `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
-- `PUT /blob/<hash>` -> `204`. `400` if SHA-256 of the body differs from `<hash>`. The body limit is 256 MiB (`MAX_BLOB_BYTES` in `protocol/src/http.rs`), sealed size.
-- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` or `404`.
+- `PUT /blob/<hash>` -> `204`. `400` if `<hash>` is not 64 lowercase hex chars, or if SHA-256 of the body differs from `<hash>`. The body limit is 256 MiB (`MAX_BLOB_BYTES` in `protocol/src/http.rs`), sealed size.
+- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` or `404`. Both give `400` for a `<hash>` that is not 64 lowercase hex chars.
 - `GET /index?after=<rev>` -> `{"rev": n, "entries": [Entry]}`.
 
 ## Index entry
@@ -81,7 +81,7 @@ Entry {
 
 First client frame must be `auth`. The server closes the socket on a bad session.
 
-Session refresh: about 60 s before `expires` the client logs in again over HTTP and sends `reauth` with the new session on the open socket. The server answers `reauthed` and keeps the connection. The new session must belong to the same device. If the session expires without a `reauth`, the server closes the socket. The server also closes the socket at the next frame after the device is revoked.
+Session refresh: about 60 s before `expires` the client logs in again over HTTP and sends `reauth` with the new session on the open socket. The server answers `reauthed` and keeps the connection. The new session must belong to the same device and the same login method. If the session expires without a `reauth`, the server closes the socket. The server also closes the socket at the next frame after the device is revoked, and when a client falls behind on broadcast events.
 
 Client to server:
 
@@ -109,7 +109,7 @@ The server cannot read state vectors. Each client keeps, per doc, the Yjs state 
 
 ## Compaction
 
-A client that has applied all updates up to `seq = N` encodes the full doc state and sends `snapshot {upto: N}`. The server stores it, deletes updates with `seq <= N`, and keeps the newest `snapshot_retention` snapshots (default 20) for version history. A snapshot with `upto` lower than the current latest is ignored.
+A client that has applied all updates up to `seq = N` encodes the full doc state and sends `snapshot {upto: N}`. The server stores it, deletes updates with `seq <= N`, and keeps the newest `snapshot_retention` snapshots (default 20) for version history. A snapshot with `upto` lower than or equal to the current latest is ignored. An `upto` below 1 or above the doc `seq` gets `error`.
 
 ## Encryption envelope (`vectors/crypto.json`)
 

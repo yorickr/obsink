@@ -130,5 +130,5 @@ flowchart TD
 
 ## CLI mass-delete guard
 
-- A batch of remote deletes or local deletes stops when it is more than 5 files and more than 25% of all known live files. The 25% rule is for small vaults, where a batch can be under the 20-file limit and still delete a large part of the vault. The floor of 5 stops one delete in a tiny vault from counting as a mass delete.
+- A batch of remote deletes or local deletes stops when it is more than 20 files, or when it is more than 5 files and more than 25% of all known live files. The 25% rule is for small vaults, where a batch can be under the 20-file limit and still delete a large part of the vault. The floor of 5 stops one delete in a tiny vault from counting as a mass delete.
 - When the guard fires, interactive mode asks "Continue?". Otherwise the CLI exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
