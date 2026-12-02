@@ -5,7 +5,7 @@ import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
 import { classify, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
-import { applyFile, renderFile, contentEqual, indentOf, orderLike, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
+import { applyFile, renderFile, contentEqual, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -93,8 +93,6 @@ export interface EngineOptions {
   deviceName: string;
   vaultId: string;
   settings: () => ClassifyOptions;
-  /** Key paths (`a.b`) in `.obsidian/plugins/<id>/data.json` that stay on this device. */
-  localKeys?: (pluginId: string) => string[];
   /** The per-device plugin overrides. Null when plugin code sync is off. */
   pluginOverrides?: () => Record<string, PluginOverride> | null;
   plugins?: PluginHooks;
@@ -1196,8 +1194,7 @@ export class SyncEngine {
       if (isDocType(type)) {
         const raw = await this.o.fs.read(path);
         const st = await this.load(id);
-        const keys = this.localKeysFor(path);
-        applyFile(st.ydoc, format!, keys.length ? dropKeys(raw, keys) : raw, LOCAL);
+        applyFile(st.ydoc, format!, raw, LOCAL);
         this.setLastHash(id, fastHash(raw));
         const s = await this.o.fs.stat(path);
         if (s) this.setStat(id, s);
@@ -1284,11 +1281,9 @@ export class SyncEngine {
     let disk: string | null = null;
     if (exists) disk = await this.o.fs.read(rec.path);
     const format = rec.format ?? "text";
-    const keys = this.localKeysFor(rec.path);
     if (disk !== null && fastHash(disk) !== this.lastHash.get(id)) {
-      const docDisk = keys.length ? dropKeys(disk, keys) : disk;
-      const remote = renderFile(st.ydoc, format, docDisk);
-      if (unknownHash && remote !== "" && remote !== docDisk && !contentEqual(format, remote, docDisk)) {
+      const remote = renderFile(st.ydoc, format, disk);
+      if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
         const alt = this.uniquePath(rec.path);
         this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
         await this.renameLocal(rec.path, alt);
@@ -1296,11 +1291,10 @@ export class SyncEngine {
         disk = null;
       } else {
         this.log("apply disk", rec.path);
-        if (!applyFile(st.ydoc, format, docDisk, LOCAL)) return;
+        if (!applyFile(st.ydoc, format, disk, LOCAL)) return;
       }
     }
-    let rendered = renderFile(st.ydoc, format, disk);
-    if (keys.length && disk !== null) rendered = keepKeys(rendered, disk, keys);
+    const rendered = renderFile(st.ydoc, format, disk);
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));
     } else if (rendered !== disk) {
@@ -1441,11 +1435,6 @@ export class SyncEngine {
   }
 
   // ---------- plugin bundles ----------
-
-  private localKeysFor(path: string): string[] {
-    const id = pluginSettingsOf(path);
-    return id ? (this.o.localKeys?.(id) ?? []) : [];
-  }
 
   private scheduleBundle(id: string): void {
     const k = "b:" + id;
@@ -1762,58 +1751,4 @@ export function cmpVersion(a: string, b: string): number {
     if (d) return Math.sign(d);
   }
   return 0;
-}
-
-function walkKey(o: any, key: string, make = false): [any, string] | null {
-  const parts = key.split(".");
-  for (const p of parts.slice(0, -1)) {
-    if (typeof o[p] !== "object" || o[p] === null) {
-      if (!make) return null;
-      o[p] = {};
-    }
-    o = o[p];
-  }
-  return [o, parts[parts.length - 1]];
-}
-
-/** The JSON text without the given key paths. */
-export function dropKeys(raw: string, keys: string[]): string {
-  let v: any;
-  try {
-    v = JSON.parse(raw);
-  } catch {
-    return raw;
-  }
-  if (typeof v !== "object" || v === null) return raw;
-  for (const k of keys) {
-    const w = walkKey(v, k);
-    if (w) delete w[0][w[1]];
-  }
-  const out = JSON.stringify(v, null, indentOf(raw));
-  return raw.endsWith("\n") ? out + "\n" : out;
-}
-
-/** The rendered JSON with the values of the given key paths taken from the disk text. */
-export function keepKeys(rendered: string, disk: string, keys: string[]): string {
-  let v: any;
-  let d: any;
-  try {
-    v = JSON.parse(rendered);
-    d = JSON.parse(disk);
-  } catch {
-    return rendered;
-  }
-  if (typeof v !== "object" || v === null || typeof d !== "object" || d === null) return rendered;
-  for (const k of keys) {
-    const src = walkKey(d, k);
-    if (src && src[1] in src[0]) {
-      const dst = walkKey(v, k, true)!;
-      dst[0][dst[1]] = src[0][src[1]];
-    } else {
-      const dst = walkKey(v, k);
-      if (dst) delete dst[0][dst[1]];
-    }
-  }
-  const out = JSON.stringify(orderLike(v, d), null, indentOf(disk));
-  return disk.endsWith("\n") ? out + "\n" : out;
 }

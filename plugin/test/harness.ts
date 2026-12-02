@@ -319,7 +319,6 @@ export interface ClientOptions {
   auth?: Auth;
   syncPluginCode?: boolean;
   pluginOverrides?: Record<string, PluginOverride>;
-  localKeys?: Record<string, string[]>;
   plugins?: PluginHooks;
   compactAfter?: number;
   codec?: Codec;
@@ -424,7 +423,6 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     deviceName: name,
     vaultId,
     settings: () => ({ pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
-    localKeys: (id) => o.localKeys?.[id] ?? [],
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,
     pluginQuietMs: 100,

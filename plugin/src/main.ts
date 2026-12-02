@@ -18,24 +18,13 @@ interface Settings {
   vaultId: string;
   syncPluginCode: boolean;
   pluginOverrides: Record<string, PluginOverride>;
-  localKeys: string;
   paused: boolean;
 }
 
-const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pluginOverrides: {}, localKeys: "", paused: false };
+const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pluginOverrides: {}, paused: false };
 const REDIRECT_URI = "obsidian://obsink/oauth";
 const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key", vaultPin: "obsink:vault-pin" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
-
-/** Lines of `plugin-id: key.path`. */
-function parseLocalKeys(text: string): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const line of text.split("\n")) {
-    const m = /^\s*([^:\s]+)\s*:\s*(\S+)\s*$/.exec(line);
-    if (m) (out[m[1]] ??= []).push(m[2]);
-  }
-  return out;
-}
 
 function colorFor(name: string): string {
   let h = 0;
@@ -303,7 +292,6 @@ export default class LiveVaultSync extends Plugin {
       deviceName: this.settings.deviceName,
       vaultId: this.settings.vaultId,
       settings: () => this.classifyOptions(),
-      localKeys: (id) => parseLocalKeys(this.settings.localKeys)[id] ?? [],
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
       onStatus: (s, d) => this.setStatus(s, d),
@@ -600,15 +588,6 @@ class SyncSettingTab extends PluginSettingTab {
   private renderPlugins(el: HTMLElement): void {
     const p = this.plugin;
     new Setting(el).setName("Plugins").setHeading();
-    new Setting(el)
-      .setName("Plugin settings kept on this device")
-      .setDesc("One per line as plugin-id: key.path. These keys of the plugin's data.json do not sync.")
-      .addTextArea((t) =>
-        t.setValue(p.settings.localKeys).onChange(async (v) => {
-          p.settings.localKeys = v;
-          await p.saveSettings();
-        }),
-      );
     new Setting(el)
       .setName("Install and update plugins from other devices")
       .setDesc("Off by default. When on, this device sends and receives the files of the community plugins that run on it. A device with the passphrase can then run code on this device.")
