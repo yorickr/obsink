@@ -79,19 +79,9 @@ jobs:
           docker push --all-tags "$REGISTRY/$OWNER/obsink-server"
           docker push --all-tags "$REGISTRY/$OWNER/obsink-cli"
 
-      - name: Deploy release (Gitea)
-        if: env.RELEASE == 'true' && github.server_url != 'https://github.com'
+      - name: Deploy release
+        if: env.RELEASE == 'true'
         uses: https://gitea.com/actions/gitea-release-action@v1
-        with:
-          tag_name: ${{ env.VERSION }}
-          name: ${{ env.VERSION }}
-          target_commitish: main
-          body_path: release-body.md
-          files: dist/*
-
-      - name: Deploy release (GitHub)
-        if: env.RELEASE == 'true' && github.server_url == 'https://github.com'
-        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.VERSION }}
           name: ${{ env.VERSION }}

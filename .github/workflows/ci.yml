@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SVU_VERSION: 3.4.4
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        run: |
+          curl -sSfL "https://github.com/caarlos0/svu/releases/download/v${SVU_VERSION}/svu_${SVU_VERSION}_linux_amd64.tar.gz" | tar -xz -C /usr/local/bin svu
+          NEXT=$(svu next --tag.prefix="")
+          CUR=$(svu current --tag.prefix="")
+          RELEASE=false
+          if [ "${{ github.event_name }}" != pull_request ] && [ "$NEXT" != "$CUR" ]; then
+            RELEASE=true
+          fi
+          echo "VERSION=$NEXT" >> "$GITHUB_ENV"
+          echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          if git rev-parse -q --verify "refs/tags/$CUR" >/dev/null; then
+            git log --format='- %s' "$CUR..HEAD" > release-body.md
+          else
+            git log --format='- %s' > release-body.md
+          fi
+          printf '\nRun: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> release-body.md
+          echo "current=$CUR next=$NEXT release=$RELEASE"
+
+      - name: Stamp version
+        run: |
+          sed -i "0,/^version = /s/^version = .*/version = \"$VERSION\"/" cli/Cargo.toml server/Cargo.toml
+          for f in plugin/manifest.json plugin/package.json; do
+            node -e 'const fs=require("fs");const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f));j.version=process.argv[2];fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")' "$f" "$VERSION"
+          done
+
+      - name: Build
+        run: docker build -f docker/Dockerfile --target artifacts -o dist .
+
+      - name: Test
+        run: docker build -f docker/Dockerfile --target test --progress=plain .
+
+      - name: Deploy images
+        if: env.RELEASE == 'true'
+        env:
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OWNER=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          for t in server cli; do
+            img="$REGISTRY/$OWNER/obsink-$t"
+            docker build -f docker/Dockerfile --target "$t" -t "$img:$VERSION" -t "$img:latest" .
+          done
+          echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+          docker push --all-tags "$REGISTRY/$OWNER/obsink-server"
+          docker push --all-tags "$REGISTRY/$OWNER/obsink-cli"
+
+      - name: Deploy release
+        if: env.RELEASE == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
+          target_commitish: main
+          body_path: release-body.md
+          files: dist/*
