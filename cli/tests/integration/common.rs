@@ -1,5 +1,7 @@
 #![allow(dead_code)]
-use obsink_protocol::testkit::{spawn_server, try_spawn_server};
+use obsink_protocol::testkit::{ServerProc, build_if_missing, workspace_target};
+use serde_json::Value;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -10,29 +12,25 @@ pub fn server_bin() -> PathBuf {
     if let Ok(p) = std::env::var("OBSINK_SERVER_BIN") {
         return PathBuf::from(p);
     }
-    let root = Path::new(SERVER_DIR).join("..");
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("target"));
-    let bin = target.join("debug/obsink-server");
-    if !bin.exists() {
-        let st = Command::new("cargo")
-            .args(["build", "-p", "obsink-server"])
-            .current_dir(&root)
-            .status()
-            .expect("cargo build server");
-        assert!(st.success(), "server build failed");
-    }
+    let bin = workspace_target().join("debug/obsink-server");
+    build_if_missing(&bin, &["build", "-p", "obsink-server"]);
     bin
 }
 
-pub const SERVER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../server");
+pub struct Server(ServerProc);
 
-pub struct Server {
-    child: Option<Child>,
-    pub port: u16,
-    pub data: tempfile::TempDir,
-    bin: PathBuf,
+impl Deref for Server {
+    type Target = ServerProc;
+
+    fn deref(&self) -> &ServerProc {
+        &self.0
+    }
+}
+
+impl DerefMut for Server {
+    fn deref_mut(&mut self) -> &mut ServerProc {
+        &mut self.0
+    }
 }
 
 impl Server {
@@ -41,54 +39,74 @@ impl Server {
     }
 
     pub fn start_with(env: &[(&str, &str)]) -> Server {
-        let bin = server_bin();
-        let data = tempfile::tempdir().unwrap();
-        let (child, port, _) = spawn_server(&bin, data.path(), env);
-        Server {
-            child: Some(child),
-            port,
-            data,
-            bin,
-        }
-    }
-
-    pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
-
-    pub fn code(&self) -> String {
-        let out = Command::new(&self.bin)
-            .arg("pairing-code")
-            .env("OBSINK_DATA", self.data.path())
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
-
-    pub fn stop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        Server(ServerProc::start(&server_bin(), env))
     }
 
     /// Starts the server again on the same port.
     pub fn restart(&mut self) {
-        self.stop();
-        let (child, _) =
-            try_spawn_server(&self.bin, self.data.path(), self.port, &[]).expect("server exited");
-        self.child = Some(child);
+        self.0.restart(&[]);
     }
 
-    pub fn db_path(&self) -> PathBuf {
-        self.data.path().join("sync.db")
+    pub fn wipe_vault(&self) {
+        let db = rusqlite::Connection::open(self.db_path()).unwrap();
+        db.execute("DELETE FROM vault", []).unwrap();
+    }
+
+    /// Copies the data folder. Stop the server first.
+    pub fn snapshot(&self) -> tempfile::TempDir {
+        let backup = tempfile::tempdir().unwrap();
+        copy_dir(self.data.path(), backup.path());
+        backup
+    }
+
+    /// Replaces the data folder with a snapshot. Stop the server first.
+    pub fn restore(&self, backup: &tempfile::TempDir) {
+        for e in std::fs::read_dir(self.data.path()).unwrap().flatten() {
+            let _ = std::fs::remove_dir_all(e.path()).or_else(|_| std::fs::remove_file(e.path()));
+        }
+        copy_dir(backup.path(), self.data.path());
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop();
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &p);
+        } else {
+            std::fs::copy(e.path(), p).unwrap();
+        }
     }
+}
+
+pub fn pair() -> (Server, Dev, Dev) {
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let b = Dev::new(&s, "B");
+    (s, a, b)
+}
+
+pub fn json_eq(a: &str, b: &str) -> bool {
+    match (
+        serde_json::from_str::<Value>(a),
+        serde_json::from_str::<Value>(b),
+    ) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Runs the command with stderr hidden and returns its exit status.
+pub fn quiet_status(c: &mut Command) -> ExitStatus {
+    c.stderr(Stdio::null()).status().unwrap()
+}
+
+/// The Unix permission bits of a file.
+#[cfg(unix)]
+pub fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 pub fn obsink() -> Command {
@@ -112,29 +130,50 @@ pub struct Dev {
 impl Dev {
     pub fn new(server: &Server, name: &str) -> Dev {
         let d = Dev::unpaired(server, name);
-        let st = obsink()
-            .args([
-                "--config-dir",
-                d.cfg.path().to_str().unwrap(),
-                "pair",
-                "--server",
-                &server.url(),
-                "--code",
-                &server.code(),
-                "--name",
-                name,
-            ])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(st.success(), "pair failed");
-        let st = obsink()
-            .args(["--config-dir", d.cfg.path().to_str().unwrap(), "unlock"])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(st.success(), "unlock failed");
+        assert!(d.pair_status(server).success(), "pair failed");
+        assert!(d.unlock_status().success(), "unlock failed");
         d
+    }
+
+    pub fn pair_status(&self, server: &Server) -> ExitStatus {
+        quiet_status(self.cmd().args([
+            "pair",
+            "--server",
+            &server.url(),
+            "--code",
+            &server.pairing_code(),
+            "--name",
+            &self.name,
+        ]))
+    }
+
+    pub fn unlock_status(&self) -> ExitStatus {
+        self.quiet(&["unlock"])
+    }
+
+    pub fn quiet(&self, args: &[&str]) -> ExitStatus {
+        quiet_status(self.cmd().args(args))
+    }
+
+    pub fn wait_contains(&self, rel: &str, needle: &str) {
+        wait_for(
+            &format!("{rel} contains {needle:?} on {}", self.name),
+            T,
+            || self.read(rel).is_some_and(|t| t.contains(needle)),
+        );
+    }
+
+    pub fn expect_file(&self, rel: &str, content: &str) {
+        wait_for(&format!("{rel} on {}", self.name), T, || {
+            self.read(rel).as_deref() == Some(content)
+        });
+        assert_eq!(self.read(rel).as_deref(), Some(content));
+    }
+
+    pub fn expect_json(&self, rel: &str, json: &str) {
+        wait_for(&format!("{rel} on {}", self.name), T, || {
+            self.read(rel).is_some_and(|t| json_eq(&t, json))
+        });
     }
 
     pub fn unpaired(server: &Server, name: &str) -> Dev {
@@ -200,7 +239,7 @@ impl Dev {
     }
 
     pub fn once_status(&self, extra: &[&str]) -> ExitStatus {
-        self.once_cmd(extra).stderr(Stdio::null()).status().unwrap()
+        quiet_status(&mut self.once_cmd(extra))
     }
 
     pub fn once_cmd(&self, extra: &[&str]) -> Command {
