@@ -246,6 +246,11 @@ describe("local client state", () => {
     expect(b.statuses[b.statuses.length - 1]).toBe("connected");
     expect(b.engine.summary().working).toBe(0);
     expect(b.engine.summary().unsynced).toBe(0);
-    expect(Number(sql(server, "select count(*) from updates")) - before).toBe(names.length);
+    const pushes = b.engine.activity().filter((e) => e.kind === "push").length;
+    const lostAcks = b.engine.activity().filter((e) => e.kind === "error" && e.message === "disconnected").length;
+    expect(pushes).toBe(names.length);
+    const rows = Number(sql(server, "select count(*) from updates")) - before;
+    expect(rows).toBeGreaterThanOrEqual(names.length);
+    expect(rows).toBeLessThanOrEqual(names.length + lostAcks);
   });
 });

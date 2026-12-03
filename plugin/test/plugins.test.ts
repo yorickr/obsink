@@ -64,12 +64,11 @@ describe("plugin bundles", () => {
     const { h, log } = hooks();
     const b = await client("B", { syncPluginCode: true, plugins: h });
     install(a, "1.0.0");
-    await waitFor(() => version(b) === "1.0.0", "bundle on B");
+    await waitFor(() => version(b) === "1.0.0" && log.includes("bundle foo 1.0.0 A"), "bundle on B");
     expect(b.fs.text(P + "main.js")).toBe("code 1.0.0");
     expect([...(await b.fs.readBinary(P + "lib/x.wasm"))]).toEqual([0, 97, 115, 109]);
     const w = b.fs.writes.filter((p) => p.startsWith(P));
     expect(w[w.length - 1]).toBe(P + "manifest.json");
-    expect(log).toContain("bundle foo 1.0.0 A");
 
     b.fs.writes.length = 0;
     a.fs.userWrite(P + "main.js", "code 1.1.0");
