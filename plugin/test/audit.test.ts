@@ -1,41 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startServer, makeClient, makeMaster, waitFor, settle, sql, type TestServer, type TestClient } from "./harness";
+import { describe, expect, it } from "vitest";
+import { sql } from "./support/server";
+import { waitFor, settle } from "./support/client";
+import { useCluster, conflictBetween } from "./support/cluster";
 
-let server: TestServer;
-let master: Uint8Array;
-const clients: TestClient[] = [];
-
-async function pairOf(): Promise<[TestClient, TestClient]> {
-  const a = await makeClient(server, "A", master);
-  const b = await makeClient(server, "B", master);
-  clients.push(a, b);
-  await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
-  return [a, b];
-}
-
-beforeEach(async () => {
-  server = await startServer();
-  master = await makeMaster();
-});
-
-afterEach(async () => {
-  for (const c of clients.splice(0)) await c.stop().catch(() => {});
-  server.stop();
-});
+const cl = useCluster();
 
 describe("shared audit log", () => {
   it("shows the same conflict on both devices and names the other device", async () => {
-    const [a, b] = await pairOf();
-    a.engine.pause();
-    b.engine.pause();
-    await settle(200);
-    a.fs.userWrite("same.md", "from A");
-    b.fs.userWrite("same.md", "from B");
-    await settle(300);
-    a.engine.resume();
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "same.md" && r.rev > 0), "A indexed");
-    b.engine.resume();
-    await waitFor(() => [...b.fs.files.keys()].filter((p) => p.startsWith("same")).length === 2, "both versions kept");
+    const [a, b] = await cl.pairOf();
+    await conflictBetween(a, b, "same.md");
     let onA: Awaited<ReturnType<typeof a.engine.auditLog>> = [];
     await waitFor(async () => {
       onA = await a.engine.auditLog();
@@ -53,7 +26,7 @@ describe("shared audit log", () => {
   });
 
   it("records a local rename and a local delete with the device that did it", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("one.md", "x");
     await waitFor(() => b.fs.text("one.md") === "x", "note on B");
     a.fs.userRename("one.md", "two.md");
@@ -71,7 +44,7 @@ describe("shared audit log", () => {
   });
 
   it("queues events while offline and sends them after reconnect", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("q.md", "x");
     await waitFor(() => b.fs.text("q.md") === "x", "note on B");
     a.engine.pause();
@@ -83,7 +56,7 @@ describe("shared audit log", () => {
   });
 
   it("keeps paths and messages out of the database", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.engine.pause();
     b.engine.pause();
     await settle(200);
@@ -94,9 +67,9 @@ describe("shared audit log", () => {
     await waitFor(() => [...a.engine.files.values()].some((r) => r.rev > 0), "A indexed");
     b.engine.resume();
     await waitFor(async () => (await a.engine.auditLog()).some((e) => e.kind === "conflict"), "conflict logged");
-    expect(Number(sql(server, "SELECT COUNT(*) FROM audit WHERE payload IS NOT NULL"))).toBeGreaterThan(0);
+    expect(Number(sql(cl.server, "SELECT COUNT(*) FROM audit WHERE payload IS NOT NULL"))).toBeGreaterThan(0);
     const { execFileSync } = await import("node:child_process");
-    const dump = execFileSync("sqlite3", [`${server.dir}/sync.db`, ".dump"], { maxBuffer: 1 << 26 }).toString();
+    const dump = execFileSync("sqlite3", [`${cl.server.dir}/sync.db`, ".dump"], { maxBuffer: 1 << 26 }).toString();
     for (const word of ["needle", "Secret", "conflict B", "renamed from"]) expect(dump).not.toContain(word);
     const entry = (await a.engine.auditLog()).find((e) => e.kind === "conflict")!;
     expect(entry.path).toContain("needle-title");

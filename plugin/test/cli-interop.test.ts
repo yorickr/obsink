@@ -1,112 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { startServer, startIssuer, oidcEnv, oidcLogin, makeClient, makeMaster, waitFor, settle, type TestServer, type TestClient, type TestIssuer } from "./harness";
+import { describe, expect, it } from "vitest";
+import { readFileSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { waitFor, settle, oidcLogin } from "./support/client";
+import { withOidc } from "./support/issuer";
+import { useCluster, conflictBetween } from "./support/cluster";
+import { startCli } from "./support/cli";
 
-const rootDir = new URL("../../", import.meta.url).pathname;
-const targetDir = process.env.CARGO_TARGET_DIR ?? join(rootDir, "target");
-const cliBin = process.env.OBSINK_CLI_BIN ?? join(targetDir, "debug/obsink");
-const serverBin = process.env.OBSINK_SERVER_BIN ?? join(targetDir, "debug/obsink-server");
-
-function ensureCli(): void {
-  if (existsSync(cliBin)) return;
-  execFileSync("cargo", ["build", "-p", "obsink"], { cwd: rootDir, stdio: "inherit" });
-}
-
-interface Cli {
-  cfg: string;
-  folder: string;
-  proc: ChildProcess;
-  log: () => string;
-  write(rel: string, data: string | Uint8Array): void;
-  read(rel: string): string | null;
-  exists(rel: string): boolean;
-  stop(): Promise<void>;
-}
-
-let server: TestServer;
-let master: Uint8Array;
-const cleanup: (() => Promise<void> | void)[] = [];
-
-async function startCli(method: "device_key" | "oidc" = "device_key"): Promise<Cli> {
-  ensureCli();
-  const cfg = mkdtempSync(join(tmpdir(), "obsink-cli-cfg-"));
-  const folder = mkdtempSync(join(tmpdir(), "obsink-cli-vault-"));
-  const env = { ...process.env, OBSINK_NO_KEYRING: "1", RUST_LOG: "obsink=info" };
-  if (method === "oidc") {
-    execFileSync(cliBin, ["--config-dir", cfg, "login", "--server", server.url, "--name", "cli"], { env, stdio: "ignore" });
-  } else {
-    const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSINK_DATA: server.dir } }).toString().trim();
-    execFileSync(cliBin, ["--config-dir", cfg, "pair", "--server", server.url, "--code", code, "--name", "cli"], { env, stdio: "ignore" });
-  }
-  writeFileSync(join(cfg, "master.key"), Buffer.from(master).toString("hex"), { mode: 0o600 });
-  const proc = spawn(cliBin, ["--config-dir", cfg, "sync", folder, "--yes"], { env, stdio: ["ignore", "ignore", "pipe"] });
-  let log = "";
-  proc.stderr!.on("data", (d) => (log += d.toString()));
-  await waitFor(() => log.includes("initial sync done"), "cli initial sync", 20000);
-  const cli: Cli = {
-    cfg,
-    folder,
-    proc,
-    log: () => log,
-    write(rel, data) {
-      const p = join(folder, rel);
-      mkdirSync(dirname(p), { recursive: true });
-      writeFileSync(p, data);
-    },
-    read(rel) {
-      const p = join(folder, rel);
-      return existsSync(p) ? readFileSync(p, "utf8") : null;
-    },
-    exists: (rel) => existsSync(join(folder, rel)),
-    async stop() {
-      proc.kill("SIGTERM");
-      await new Promise((r) => proc.once("exit", r));
-      rmSync(cfg, { recursive: true, force: true });
-      rmSync(folder, { recursive: true, force: true });
-    },
-  };
-  cleanup.push(() => cli.stop());
-  return cli;
-}
-
-async function plugin(name: string, oidc = false): Promise<TestClient> {
-  const c = await makeClient(server, name, master, oidc ? { auth: await oidcLogin(server, name) } : {});
-  cleanup.push(() => c.stop());
-  await waitFor(() => c.engine.connected, "plugin connected");
-  return c;
-}
-
-beforeEach(async () => {
-  server = await startServer();
-  master = await makeMaster();
-});
-
-afterEach(async () => {
-  for (const f of cleanup.splice(0)) await Promise.resolve(f()).catch(() => {});
-  server.stop();
-});
+const cl = useCluster();
 
 describe("shared audit log between the CLI and the plugin engine", () => {
   it("obsink log shows a conflict that two plugin engines made, and the plugin reads an event the CLI wrote", async () => {
-    const cli = await startCli();
-    const a = await plugin("A");
-    const b = await plugin("B");
-    a.engine.pause();
-    b.engine.pause();
-    await settle(200);
-    a.fs.userWrite("same.md", "from A");
-    b.fs.userWrite("same.md", "from B");
-    await settle(300);
-    a.engine.resume();
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "same.md" && r.rev > 0), "A indexed");
-    b.engine.resume();
-    await waitFor(() => [...b.fs.files.keys()].filter((p) => p.startsWith("same")).length === 2, "both versions kept");
+    const cli = await startCli(cl, cl.master);
+    const a = await cl.client("A");
+    const b = await cl.client("B");
+    await conflictBetween(a, b, "same.md");
     await waitFor(async () => (await a.engine.auditLog()).some((e) => e.kind === "conflict"), "conflict logged");
-    const env = { ...process.env, OBSINK_NO_KEYRING: "1" };
-    const out = execFileSync(cliBin, ["--config-dir", cli.cfg, "log", "--kind", "conflict"], { env }).toString();
+    const out = cli.run(["log", "--kind", "conflict"]);
     expect(out.trim().split("\n")).toHaveLength(1);
     expect(out).toMatch(/ {2}B {2}conflict {2}same \(conflict B\)\.md/);
     expect(out).toContain("other device A");
@@ -122,8 +31,8 @@ describe("shared audit log between the CLI and the plugin engine", () => {
 
 describe("CLI and the plugin engine", () => {
   it("plugin to CLI: every file type", async () => {
-    const cli = await startCli();
-    const p = await plugin("plugin");
+    const cli = await startCli(cl, cl.master);
+    const p = await cl.client("plugin");
     const png = Uint8Array.from({ length: 4000 }, (_, i) => (i * 13) % 256);
     p.fs.userWrite("Notes/a.md", "---\ntitle: One\ntags: [a, b]\n---\nhello from plugin\n");
     p.fs.userWrite("c.canvas", '{\n\t"nodes":[\n\t\t{"id":"n1","type":"text","text":"x","x":0,"y":0,"width":5,"height":5}\n\t],\n\t"edges":[]\n}');
@@ -146,8 +55,8 @@ describe("CLI and the plugin engine", () => {
   });
 
   it("CLI to plugin: every file type", async () => {
-    const cli = await startCli();
-    const p = await plugin("plugin");
+    const cli = await startCli(cl, cl.master);
+    const p = await cl.client("plugin");
     cli.write("n.md", "---\ntitle: From CLI\n---\nbody\n");
     cli.write("b.canvas", '{\n\t"nodes":[],\n\t"edges":[]\n}');
     cli.write("j.json", '{"x":1,"y":[1,2]}');
@@ -166,8 +75,8 @@ describe("CLI and the plugin engine", () => {
   });
 
   it("concurrent text edits merge between CLI and plugin", async () => {
-    const cli = await startCli();
-    const p = await plugin("plugin");
+    const cli = await startCli(cl, cl.master);
+    const p = await cl.client("plugin");
     p.fs.userWrite("m.md", "the quick fox\n");
     await waitFor(() => cli.read("m.md") === "the quick fox\n", "base on CLI");
     p.engine.pause();
@@ -180,8 +89,8 @@ describe("CLI and the plugin engine", () => {
   });
 
   it("does not make the plugin and CLI fight over the same file", async () => {
-    const cli = await startCli();
-    const p = await plugin("plugin");
+    const cli = await startCli(cl, cl.master);
+    const p = await cl.client("plugin");
     p.fs.userWrite("s.md", "---\ntitle: A\ntags: [x, y]\n---\nbody\n");
     await waitFor(() => cli.exists("s.md"), "note on CLI");
     await settle(1500);
@@ -192,14 +101,13 @@ describe("CLI and the plugin engine", () => {
   });
 
   it("syncs with one device of each login method", async () => {
-    const issuer: TestIssuer = await startIssuer();
-    cleanup.push(() => issuer.stop());
-    server.stop();
-    server = await startServer(oidcEnv(issuer));
-    const cliKey = await startCli("device_key");
-    const cliOidc = await startCli("oidc");
-    const pKey = await plugin("p-key");
-    const pOidc = await plugin("p-oidc", true);
+    const { issuer, env } = await withOidc();
+    cl.onCleanup(() => issuer.stop());
+    await cl.replaceServer(env);
+    const cliKey = await startCli(cl, cl.master, "device_key");
+    const cliOidc = await startCli(cl, cl.master, "oidc");
+    const pKey = await cl.client("p-key");
+    const pOidc = await cl.client("p-oidc", { auth: await oidcLogin(cl.server, "p-oidc") });
     cliKey.write("k.md", "from cli key\n");
     cliOidc.write("o.md", "from cli oidc\n");
     pKey.fs.userWrite("pk.md", "from plugin key\n");

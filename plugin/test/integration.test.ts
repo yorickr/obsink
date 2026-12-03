@@ -1,32 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startServer, startIssuer, oidcEnv, oidcLogin, makeClient, makeMaster, waitFor, settle, FakeFS, type TestServer, type TestClient, type TestIssuer } from "./harness";
+import { describe, expect, it } from "vitest";
+import { withOidc } from "./support/issuer";
+import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed } from "./support/client";
+import { useCluster } from "./support/cluster";
+import { FakeFS } from "./support/fs";
 import { LoginRequired } from "../src/auth";
 
-let server: TestServer;
-let master: Uint8Array;
-const clients: TestClient[] = [];
-
-async function pairOf(): Promise<[TestClient, TestClient]> {
-  const a = await makeClient(server, "A", master);
-  const b = await makeClient(server, "B", master);
-  clients.push(a, b);
-  await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
-  return [a, b];
-}
-
-beforeEach(async () => {
-  server = await startServer();
-  master = await makeMaster();
-});
-
-afterEach(async () => {
-  for (const c of clients.splice(0)) await c.stop().catch(() => {});
-  server.stop();
-});
+const cl = useCluster();
 
 describe("two clients and the real server", () => {
   it("syncs a new note, an edit, and a delete", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("Notes/a.md", "hello");
     await waitFor(() => b.fs.text("Notes/a.md") === "hello", "note on B");
     a.fs.userWrite("Notes/a.md", "hello world");
@@ -36,7 +19,7 @@ describe("two clients and the real server", () => {
   });
 
   it("removes the folders that are empty after a remote delete", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("a/b/c.md", "c");
     a.fs.userWrite("a/b/d.md", "d");
     await waitFor(() => b.fs.text("a/b/c.md") === "c" && b.fs.text("a/b/d.md") === "d", "notes on B");
@@ -47,7 +30,7 @@ describe("two clients and the real server", () => {
   });
 
   it("keeps a folder that still has a file after a remote delete", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("a/keep.md", "k");
     a.fs.userWrite("a/b/c.md", "c");
     await waitFor(() => b.fs.text("a/keep.md") === "k" && b.fs.text("a/b/c.md") === "c", "notes on B");
@@ -58,7 +41,7 @@ describe("two clients and the real server", () => {
   });
 
   it("does not echo its own writes back as edits", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("echo.md", "one");
     await waitFor(() => b.fs.text("echo.md") === "one", "note on B");
     await settle(400);
@@ -71,7 +54,7 @@ describe("two clients and the real server", () => {
   });
 
   it("merges concurrent edits to one note at character level", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("m.md", "the quick fox");
     await waitFor(() => b.fs.text("m.md") === "the quick fox", "base on B");
     b.engine.pause();
@@ -84,7 +67,7 @@ describe("two clients and the real server", () => {
   });
 
   it("merges a rename with a concurrent edit", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("old.md", "line");
     await waitFor(() => b.fs.text("old.md") === "line", "base on B");
     b.engine.pause();
@@ -99,7 +82,7 @@ describe("two clients and the real server", () => {
   });
 
   it("applies link rewrites as ordinary edits to other notes", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("target.md", "t");
     a.fs.userWrite("linker.md", "see [[target]]");
     await waitFor(() => b.fs.text("linker.md") === "see [[target]]" && b.fs.text("target.md") === "t", "base on B");
@@ -110,7 +93,7 @@ describe("two clients and the real server", () => {
   });
 
   it("applies an external edit to a closed file as small ops", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     const body = "paragraph one\n\nparagraph two\n\nparagraph three\n";
     a.fs.userWrite("ext.md", body);
     await waitFor(() => b.fs.text("ext.md") === body, "base on B");
@@ -125,7 +108,7 @@ describe("two clients and the real server", () => {
   });
 
   it("merges frontmatter properties edited on different devices", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     const base = "---\ntitle: A\nstatus: draft\n---\nbody\n";
     a.fs.userWrite("fm.md", base);
     await waitFor(() => b.fs.text("fm.md") === base, "base on B");
@@ -140,7 +123,7 @@ describe("two clients and the real server", () => {
   });
 
   it("syncs canvas files with key-level merge", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     const node = (id: string, x = 0) => ({ id, type: "text", text: id, x, y: 0, width: 50, height: 50 });
     const canvas = (nodes: object[]) => JSON.stringify({ nodes, edges: [] });
     a.fs.userWrite("c.canvas", canvas([node("n1")]));
@@ -168,7 +151,7 @@ describe("two clients and the real server", () => {
   });
 
   it("syncs yaml and json data files per key", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("t.base", "name: x\nviews: []\n");
     a.fs.userWrite("data.json", '{\n  "a": 1\n}\n');
     await waitFor(() => !!b.fs.text("t.base")?.includes("views") && !!b.fs.text("data.json")?.includes("a"), "data on B");
@@ -189,7 +172,7 @@ describe("two clients and the real server", () => {
   });
 
   it("syncs attachments as blobs", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     const bytes = new Uint8Array(5000).map((_, i) => (i * 7) % 256);
     a.fs.userWrite("img/pic.png", bytes);
     await waitFor(() => b.fs.files.has("img/pic.png"), "blob on B");
@@ -200,7 +183,7 @@ describe("two clients and the real server", () => {
   });
 
   it("syncs .obsidian config per key but never per-device files", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite(".obsidian/appearance.json", '{\n  "theme": "obsidian"\n}\n');
     a.fs.userWrite(".obsidian/workspace.json", '{"main":1}');
     a.fs.userWrite(".obsidian/plugins/foo/data.json", '{"x":1}');
@@ -210,7 +193,7 @@ describe("two clients and the real server", () => {
   });
 
   it("does not sync plugin code unless enabled", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite(".obsidian/plugins/foo/main.js", "code");
     a.fs.userWrite(".obsidian/plugins/foo/manifest.json", '{"id":"foo","version":"1.0.0"}');
     await settle(600);
@@ -218,12 +201,12 @@ describe("two clients and the real server", () => {
   });
 
   it("keeps the server blind to paths and content", async () => {
-    const [a] = await pairOf();
+    const [a] = await cl.pairOf();
     a.fs.userWrite("Secret Folder/needle-title.md", "needle-body-needle");
-    await waitFor(() => a.engine.files.size > 0 && [...a.engine.files.values()].some((r) => r.path === "Secret Folder/needle-title.md" && r.rev > 0), "indexed");
+    await waitFor(() => indexed(a, "Secret Folder/needle-title.md"), "indexed");
     await settle(300);
     const { execFileSync } = await import("node:child_process");
-    const dump = execFileSync("sqlite3", [`${server.dir}/sync.db`, ".dump"], { maxBuffer: 1 << 26 }).toString();
+    const dump = execFileSync("sqlite3", [`${cl.server.dir}/sync.db`, ".dump"], { maxBuffer: 1 << 26 }).toString();
     expect(dump).not.toContain("needle");
     expect(dump).not.toContain("Secret");
   });
@@ -231,7 +214,7 @@ describe("two clients and the real server", () => {
 
 describe("reconnect and recovery", () => {
   it("catches up after offline edits on both sides", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("r1.md", "base\n");
     await waitFor(() => b.fs.text("r1.md") === "base\n", "base on B");
     b.engine.pause();
@@ -247,9 +230,9 @@ describe("reconnect and recovery", () => {
 
   it("restores local state from IndexedDB after a restart and syncs only what changed", async () => {
     const fsB = new FakeFS();
-    const a = await makeClient(server, "A", master);
-    const b1 = await makeClient(server, "B", master, { fs: fsB });
-    clients.push(a, b1);
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b1 = await makeClient(cl.server, "B", cl.master, { fs: fsB });
+    cl.track(a, b1);
     await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
     a.fs.userWrite("p.md", "persist");
     await waitFor(() => fsB.text("p.md") === "persist", "note on B");
@@ -258,33 +241,33 @@ describe("reconnect and recovery", () => {
     a.fs.userWrite("p.md", "persist more");
     fsB.userWrite("q.md", "written while B app closed");
     const auth = (b1.engine as any).o.auth;
-    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
-    clients.push(b2);
+    const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
+    cl.track(b2);
     await waitFor(() => fsB.text("p.md") === "persist more" && a.fs.text("q.md") === "written while B app closed", "caught up");
   });
 
   it("downloads a blob that no note links to after a restart", async () => {
     const fsB = new FakeFS();
-    const a = await makeClient(server, "A", master);
-    const b1 = await makeClient(server, "B", master, { fs: fsB });
-    clients.push(a, b1);
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b1 = await makeClient(cl.server, "B", cl.master, { fs: fsB });
+    cl.track(a, b1);
     await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
     await b1.stop();
     const bytes = new Uint8Array(4000).map((_, i) => (i * 3) % 256);
     a.fs.userWrite("files/lonely.bin", bytes);
     await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "files/lonely.bin" && r.rev > 0 && !!r.blob), "A indexed");
     const auth = (b1.engine as any).o.auth;
-    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
-    clients.push(b2);
+    const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
+    cl.track(b2);
     await waitFor(() => fsB.files.has("files/lonely.bin"), "blob on B");
     expect([...(await fsB.readBinary("files/lonely.bin"))]).toEqual([...bytes]);
   });
 
   it("does not download a blob again that was deleted locally", async () => {
     const fsB = new FakeFS();
-    const a = await makeClient(server, "A", master);
-    const b1 = await makeClient(server, "B", master, { fs: fsB });
-    clients.push(a, b1);
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b1 = await makeClient(cl.server, "B", cl.master, { fs: fsB });
+    cl.track(a, b1);
     await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
     a.fs.userWrite("gone.png", new Uint8Array(2000).fill(9));
     await waitFor(() => fsB.files.has("gone.png"), "blob on B");
@@ -292,8 +275,8 @@ describe("reconnect and recovery", () => {
     await b1.stop();
     fsB.files.delete("gone.png");
     const auth = (b1.engine as any).o.auth;
-    const b2 = await makeClient(server, "B", master, { fs: fsB, vaultId: b1.vaultId, auth });
-    clients.push(b2);
+    const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
+    cl.track(b2);
     await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "gone.png" && r.deleted), "deleted in index");
     await waitFor(() => !a.fs.files.has("gone.png"), "delete on A");
     await settle(500);
@@ -301,7 +284,7 @@ describe("reconnect and recovery", () => {
   });
 
   it("adopts a file created on two devices at the same path while offline", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.engine.pause();
     b.engine.pause();
     await settle(200);
@@ -309,7 +292,7 @@ describe("reconnect and recovery", () => {
     b.fs.userWrite("same.md", "from B");
     await settle(300);
     a.engine.resume();
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "same.md" && r.rev > 0), "A indexed");
+    await waitFor(() => indexed(a, "same.md"), "A indexed");
     b.engine.resume();
     await waitFor(() => {
       const names = [...b.fs.files.keys()].filter((p) => p.startsWith("same"));
@@ -322,11 +305,11 @@ describe("reconnect and recovery", () => {
 
 describe("compaction and history", () => {
   it("compacts through a client and restores an earlier version", async () => {
-    const a = await makeClient(server, "A", master, { compactAfter: 3 });
-    clients.push(a);
+    const a = await makeClient(cl.server, "A", cl.master, { compactAfter: 3 });
+    cl.track(a);
     await waitFor(() => a.engine.connected, "connected");
     a.fs.userWrite("h.md", "version one");
-    await waitFor(() => a.engine.files.size > 0 && [...a.engine.files.values()].some((r) => r.path === "h.md" && r.rev > 0), "indexed");
+    await waitFor(() => indexed(a, "h.md"), "indexed");
     await settle(300);
     expect(await a.engine.compactNow("h.md")).toBe(true);
     a.fs.userWrite("h.md", "version two");
@@ -346,11 +329,11 @@ describe("compaction and history", () => {
   });
 
   it("serves a new device from snapshot plus tail after compaction", async () => {
-    const a = await makeClient(server, "A", master, { compactAfter: 2 });
-    clients.push(a);
+    const a = await makeClient(cl.server, "A", cl.master, { compactAfter: 2 });
+    cl.track(a);
     await waitFor(() => a.engine.connected, "connected");
     a.fs.userWrite("s.md", "start");
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "s.md" && r.rev > 0), "indexed");
+    await waitFor(() => indexed(a, "s.md"), "indexed");
     for (let i = 0; i < 4; i++) {
       a.fs.userWrite("s.md", "start " + i);
       await settle(150);
@@ -358,30 +341,20 @@ describe("compaction and history", () => {
     await a.engine.compactNow("s.md");
     a.fs.userWrite("s.md", "final");
     await settle(300);
-    const c = await makeClient(server, "C", master);
-    clients.push(c);
+    const c = await makeClient(cl.server, "C", cl.master);
+    cl.track(c);
     await waitFor(() => c.fs.text("s.md") === "final", "new device converged");
   });
 });
 
 describe("login methods", () => {
-  let issuer: TestIssuer | null = null;
-  afterEach(() => {
-    issuer?.stop();
-    issuer = null;
-  });
-
-  async function restart(env: Record<string, string>): Promise<void> {
-    server.stop();
-    server = await startServer(env);
-  }
-
   it("an OIDC device and a device-key device sync with each other", async () => {
-    issuer = await startIssuer();
-    await restart(oidcEnv(issuer));
-    const a = await makeClient(server, "A", master);
-    const b = await makeClient(server, "B", master, { auth: await oidcLogin(server, "B") });
-    clients.push(a, b);
+    const { issuer, env } = await withOidc();
+    cl.onCleanup(() => issuer.stop());
+    await cl.replaceServer(env);
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b = await makeClient(cl.server, "B", cl.master, { auth: await oidcLogin(cl.server, "B") });
+    cl.track(a, b);
     await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
     a.fs.userWrite("from-a.md", "key");
     b.fs.userWrite("from-b.md", "oidc");
@@ -389,8 +362,8 @@ describe("login methods", () => {
   });
 
   it("keeps the socket open past the session expiry with reauth", async () => {
-    await restart({ OBSINK_SESSION_TTL_SECS: "3" });
-    const [a, b] = await pairOf();
+    await cl.replaceServer({ OBSINK_SESSION_TTL_SECS: "3" });
+    const [a, b] = await cl.pairOf();
     const before = a.statuses.filter((s) => s === "offline").length;
     await settle(4500);
     expect(a.engine.connected).toBe(true);
@@ -400,11 +373,12 @@ describe("login methods", () => {
   });
 
   it("asks to log in again when the refresh token stops working", async () => {
-    issuer = await startIssuer();
-    await restart({ ...oidcEnv(issuer), OBSINK_SESSION_TTL_SECS: "3" });
-    const auth = await oidcLogin(server, "B");
-    const b = await makeClient(server, "B", master, { auth });
-    clients.push(b);
+    const { issuer, env } = await withOidc();
+    cl.onCleanup(() => issuer.stop());
+    await cl.replaceServer({ ...env, OBSINK_SESSION_TTL_SECS: "3" });
+    const auth = await oidcLogin(cl.server, "B");
+    const b = await makeClient(cl.server, "B", cl.master, { auth });
+    cl.track(b);
     await waitFor(() => b.engine.connected, "connected");
     await fetch(`${issuer.url}/revoke-refresh`, { method: "POST" });
     await expect(auth.session(true)).rejects.toBeInstanceOf(LoginRequired);
