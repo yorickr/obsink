@@ -54,12 +54,14 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 - `.obsidian/plugins/<id>/data.json` (plugin settings) syncs as a config doc for every plugin except obsink.
 - All other files in a plugin folder sync as blobs when "Install and update plugins from other devices" is on. The toggle is off by default. With the toggle off, the device does not send, write or delete plugin files. Folders `node_modules`, `.git`, `cache` and `index` and files over 50 MB do not sync. The CLI always syncs plugin files.
+- Per plugin: with the toggle on, the settings tab shows one toggle for each plugin that is installed on the device or has a `manifest.json` on the server. `excludedPlugins` in obsink's `data.json` holds the IDs that are off. Obsink's `data.json` does not sync, so the choice is per device. The device does not send, write or delete the files of an excluded plugin. A local delete of its files does not reach the server. `data.json` of an excluded plugin still syncs.
+- Turn a plugin on again: `pluginToggled` (`plugin/src/engine.ts`) runs `scan` and then `applyBundle` for the plugin.
 - Send: a plugin file uploads after it has not changed for 3 s, and only when the plugin's `manifest.json` parses and has a `version`.
 - Receive: `applyBundle` (`plugin/src/engine.ts`) downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
 - Rollback check: a bundle with a lower `version` than the installed one is applied only when the `rev` of its `manifest.json` entry is higher than the last applied `rev` (`prev:<id>`).
 - `PluginReloader` (`plugin/src/plugins.ts`) applies the changes to the running Obsidian with the internal `app.plugins` calls:
   - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or a match of the running set to `community-plugins.json`.
-  - `community-plugins.json`: enables and disables plugins to match the list. Mobile skips plugins with `isDesktopOnly`.
+  - `community-plugins.json`: enables and disables plugins to match the list. It skips excluded plugins. Mobile skips plugins with `isDesktopOnly`.
   - Remote delete of plugin files: `disablePlugin` first.
   - `data.json`: a reload of the plugin 1 s after the write. It waits while the settings tab of that plugin is open. After 3 reloads in 5 minutes the plugin gets no more reloads and the user gets a "restart" notice.
   - `core-plugins.json`, `app.json`, `appearance.json`, `hotkeys.json`: command `app:reload` when Obsidian is in the background or the user did no input for 60 s. Otherwise a notice with a "Reload now" button.

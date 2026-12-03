@@ -24,6 +24,7 @@ export class PluginReloader implements PluginHooks {
   constructor(
     private app: App,
     private selfId: string,
+    private excluded: (id: string) => boolean,
   ) {}
 
   /** Call on user input, so app reloads wait while the user works. */
@@ -118,11 +119,11 @@ export class PluginReloader implements PluginHooks {
     await this.pm.loadManifests();
     for (const id of want) {
       const m = this.pm.manifests?.[id];
-      if (id === this.selfId || this.running(id) || !m || (Platform.isMobile && m.isDesktopOnly)) continue;
+      if (id === this.selfId || this.excluded(id) || this.running(id) || !m || (Platform.isMobile && m.isDesktopOnly)) continue;
       await this.pm.enablePlugin(id);
     }
     for (const id of Object.keys(this.pm.plugins ?? {})) {
-      if (id !== this.selfId && !want.has(id)) await this.pm.disablePlugin(id);
+      if (id !== this.selfId && !this.excluded(id) && !want.has(id)) await this.pm.disablePlugin(id);
     }
   }
 

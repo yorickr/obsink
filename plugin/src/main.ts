@@ -8,7 +8,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost } from "./editor";
-import { classify } from "./classify";
+import { PLUGIN_ID, classify, type ClassifyOptions } from "./classify";
 import { PluginReloader } from "./plugins";
 import { fromHex, toHex } from "./util";
 
@@ -17,11 +17,12 @@ interface Settings {
   deviceName: string;
   vaultId: string;
   syncPluginCode: boolean;
+  excludedPlugins: string[];
   localKeys: string;
   paused: boolean;
 }
 
-const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, localKeys: "", paused: false };
+const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, excludedPlugins: [], localKeys: "", paused: false };
 const REDIRECT_URI = "obsidian://obsink/oauth";
 const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key", vaultPin: "obsink:vault-pin" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
@@ -68,7 +69,7 @@ export default class LiveVaultSync extends Plugin {
       this.settings.deviceName = Platform.isMobile ? "mobile" : "desktop";
       await this.saveSettings();
     }
-    this.reloader = new PluginReloader(this.app, this.manifest.id);
+    this.reloader = new PluginReloader(this.app, this.manifest.id, (id) => this.settings.excludedPlugins.includes(id));
     for (const ev of ["keydown", "pointerdown"] as const) this.registerDomEvent(document, ev, () => this.reloader?.touch(), { capture: true });
     this.statusEl = this.addStatusBarItem();
     this.statusEl.style.cursor = "pointer";
@@ -225,7 +226,7 @@ export default class LiveVaultSync extends Plugin {
   async resetSyncState(pull = false): Promise<void> {
     await this.stopEngine();
     if (pull) {
-      const opts = { syncPluginCode: this.settings.syncPluginCode };
+      const opts = this.classifyOptions();
       for (const f of this.app.vault.getFiles()) if (classify(f.path, opts)) await this.app.vault.trash(f, true);
     }
     const old = this.settings.vaultId;
@@ -243,6 +244,10 @@ export default class LiveVaultSync extends Plugin {
       if (db.name === `obsink:${old}` || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
     }
     await this.startEngine();
+  }
+
+  classifyOptions(): ClassifyOptions {
+    return { pluginSync: (id) => this.settings.syncPluginCode && !this.settings.excludedPlugins.includes(id) };
   }
 
   async pauseSync(): Promise<void> {
@@ -278,7 +283,7 @@ export default class LiveVaultSync extends Plugin {
       auth,
       deviceName: this.settings.deviceName,
       vaultId: this.settings.vaultId,
-      settings: () => ({ syncPluginCode: this.settings.syncPluginCode }),
+      settings: () => this.classifyOptions(),
       localKeys: (id) => parseLocalKeys(this.settings.localKeys)[id] ?? [],
       plugins: this.reloader ?? undefined,
       onStatus: (s, d) => this.setStatus(s, d),
@@ -557,8 +562,33 @@ class SyncSettingTab extends PluginSettingTab {
         t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
           p.settings.syncPluginCode = v;
           await p.saveSettings();
+          drawPlugins();
         }),
       );
+    const list = el.createDiv();
+    const drawPlugins = () => {
+      list.empty();
+      if (!p.settings.syncPluginCode) return;
+      const manifests: Record<string, { name: string; version: string }> = (this.app as any).plugins?.manifests ?? {};
+      const ids = new Set([...Object.keys(manifests), ...(p.engine?.remotePlugins() ?? [])]);
+      ids.delete(PLUGIN_ID);
+      const name = (id: string) => manifests[id]?.name ?? id;
+      for (const id of [...ids].sort((a, b) => name(a).localeCompare(name(b)))) {
+        const m = manifests[id];
+        new Setting(list)
+          .setName(m ? m.name : id)
+          .setDesc(m ? `${m.version} · ${id}` : "not installed on this device")
+          .addToggle((t) =>
+            t.setValue(!p.settings.excludedPlugins.includes(id)).onChange(async (v) => {
+              const rest = p.settings.excludedPlugins.filter((x) => x !== id);
+              p.settings.excludedPlugins = v ? rest : [...rest, id];
+              await p.saveSettings();
+              await p.engine?.pluginToggled(id);
+            }),
+          );
+      }
+    };
+    drawPlugins();
     new Setting(el)
       .setName("Plugin settings kept on this device")
       .setDesc("One per line as plugin-id: key.path. These keys of the plugin's data.json do not sync.")
