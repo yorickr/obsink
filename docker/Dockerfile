@@ -10,7 +10,7 @@ COPY server/Cargo.toml server/Cargo.lock ./server/
 COPY server/src ./server/src
 COPY server/examples ./server/examples
 WORKDIR /src/server
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=server-release,target=/src/server/target,sharing=locked \
     mkdir /out \
     && cargo build --release && cp target/release/obsink-server /out/ \
@@ -22,7 +22,7 @@ COPY protocol/src ./protocol/src
 COPY cli/Cargo.toml cli/Cargo.lock ./cli/
 COPY cli/src ./cli/src
 WORKDIR /src/cli
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cli-release,target=/src/cli/target,sharing=locked \
     mkdir /out && cargo build --release && cp target/release/obsink /out/
 
@@ -36,7 +36,7 @@ RUN npm run build
 FROM rust AS protocol-test
 COPY protocol ./protocol
 WORKDIR /src/protocol
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=protocol-test,target=/src/protocol/target,sharing=locked \
     cargo test --features testkit && touch /done
 
@@ -44,7 +44,7 @@ FROM rust AS server-test
 COPY protocol ./protocol
 COPY server ./server
 WORKDIR /src/server
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=server-test,target=/src/server/target,sharing=locked \
     cargo test && touch /done
 
@@ -55,7 +55,7 @@ COPY --from=server-build /out/mock_issuer ./server/target/debug/examples/mock_is
 COPY --from=server-build /out/obsink-server /bin/obsink-server
 ENV OBSINK_SERVER_BIN=/bin/obsink-server
 WORKDIR /src/cli
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cli-test,target=/src/cli/target,sharing=locked \
     cargo test && touch /done
 
