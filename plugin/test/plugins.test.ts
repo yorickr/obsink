@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startServer, backupData, restoreData, makeClient, makeMaster, waitFor, settle, type ClientOptions, type TestServer, type TestClient } from "./harness";
+import { FakeFS, startServer, backupData, restoreData, makeClient, makeMaster, waitFor, settle, sql, type ClientOptions, type TestServer, type TestClient } from "./harness";
+import { ENABLED_PLUGINS, SHARED_PLUGINS, type PluginOverride } from "../src/classify";
 import { cmpVersion, dropKeys, keepKeys, type PluginHooks } from "../src/engine";
 
 let server: TestServer;
@@ -20,17 +21,27 @@ function hooks() {
     removing: async (id) => void log.push("removing " + id),
     bundleWritten: (id, info) => void log.push(`bundle ${id} ${info?.version ?? "-"} ${info?.from ?? "-"}`),
     configWritten: (path) => void log.push("config " + path),
+    sharedChanged: () => void log.push("shared"),
     caughtUp: () => {},
   };
   return { h, log };
 }
 
-function install(c: TestClient, version: string, code = "code " + version): void {
-  c.fs.userWrite(P + "main.js", code);
-  c.fs.userWrite(P + "styles.css", ".x{}");
-  c.fs.userWrite(P + "lib/x.wasm", new Uint8Array([0, 97, 115, 109]));
-  c.fs.userWrite(P + "manifest.json", JSON.stringify({ id: "foo", version }));
+/** Installs plugin `id` and turns it on in Obsidian's Community plugins tab. */
+function install(c: TestClient, version: string, code = "code " + version, id = "foo"): void {
+  const dir = `.obsidian/plugins/${id}/`;
+  c.fs.userWrite(dir + "main.js", code);
+  c.fs.userWrite(dir + "styles.css", ".x{}");
+  c.fs.userWrite(dir + "lib/x.wasm", new Uint8Array([0, 97, 115, 109]));
+  c.fs.userWrite(dir + "manifest.json", JSON.stringify({ id, version }));
+  const on = enabled(c);
+  if (!on.includes(id)) c.fs.userWrite(ENABLED_PLUGINS, JSON.stringify([...on, id]));
 }
+
+const enabled = (c: TestClient): string[] => JSON.parse(c.fs.text(ENABLED_PLUGINS) ?? "[]");
+const shared = (c: TestClient): string[] => [...c.engine.sharedPlugins()].sort();
+/** What `PluginReloader.syncEnabled` runs: the plugin is installed and runs here. */
+const runs = (c: TestClient, id: string): boolean => c.fs.files.has(`.obsidian/plugins/${id}/manifest.json`) && (c.engine as any).o.settings().pluginSync(id);
 
 const version = (c: TestClient) => (c.fs.text(P + "manifest.json") ? JSON.parse(c.fs.text(P + "manifest.json")!).version : null);
 
@@ -107,13 +118,13 @@ describe("plugin bundles", () => {
     expect(a.engine.remotePlugins()).toEqual([]);
   });
 
-  it("keeps an excluded plugin out of sync on one device", async () => {
+  it("keeps a plugin that is always off out of sync on one device", async () => {
     const a = await client("A", { syncPluginCode: true });
-    const excludedPlugins: string[] = [];
-    const b = await client("B", { syncPluginCode: true, excludedPlugins });
+    const pluginOverrides: Record<string, PluginOverride> = {};
+    const b = await client("B", { syncPluginCode: true, pluginOverrides });
     install(a, "1.0.0");
     await waitFor(() => version(b) === "1.0.0", "1.0.0 on B");
-    excludedPlugins.push("foo");
+    pluginOverrides.foo = "off";
 
     a.fs.userWrite(P + "main.js", "code 1.1.0");
     a.fs.userWrite(P + "manifest.json", JSON.stringify({ id: "foo", version: "1.1.0" }));
@@ -129,7 +140,7 @@ describe("plugin bundles", () => {
     expect(version(a)).toBe("1.1.0");
     expect(a.engine.recByPath(P + "manifest.json")?.deleted).toBe(false);
 
-    excludedPlugins.length = 0;
+    delete pluginOverrides.foo;
     await b.engine.pluginToggled(["foo"]);
     await waitFor(() => version(b) === "1.1.0", "1.1.0 on B");
     expect(b.fs.text(P + "main.js")).toBe("code 1.1.0");
@@ -177,6 +188,99 @@ describe("plugin bundles", () => {
     await waitFor(() => b3.engine.activity().some((e) => e.kind === "error" && e.message?.includes("refused foo 1.0.0")), "rollback refused");
     expect(version(b3)).toBe("2.0.0");
     expect(b3.fs.text(P + "main.js")).toBe("code 2.0.0");
+  });
+});
+
+describe("shared plugin list", () => {
+  it("installs the shared plugins when plugin sync turns on, and only those", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const ob: ClientOptions = {};
+    const b = await client("B", ob);
+    install(a, "1.0.0");
+    install(a, "2.0.0", "bar code", "bar");
+    await waitFor(() => shared(a).join() === "bar,foo" && a.engine.remotePlugins().length === 2, "both indexed");
+    await a.engine.setSharedPlugins(["foo"]);
+    await waitFor(() => shared(b).join() === "foo", "shared list on B");
+    await settle(300);
+    expect(b.fs.files.has(P + "manifest.json")).toBe(false);
+
+    ob.syncPluginCode = true;
+    await b.engine.ensureSharedPlugins();
+    await b.engine.pluginToggled(b.engine.remotePlugins());
+    await waitFor(() => version(b) === "1.0.0", "foo on B");
+    expect(runs(b, "foo")).toBe(true);
+    await settle(400);
+    expect([...b.fs.files.keys()].some((p) => p.startsWith(".obsidian/plugins/bar/"))).toBe(false);
+    expect(shared(b)).toEqual(["foo"]);
+  });
+
+  it("does not download or run a plugin that is always off here, and keeps it shared", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const b = await client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" } });
+    install(a, "1.0.0");
+    await waitFor(() => shared(b).join() === "foo" && b.engine.remotePlugins().includes("foo"), "foo shared on B");
+    await settle(600);
+    expect(b.fs.files.has(P + "manifest.json")).toBe(false);
+    expect(runs(b, "foo")).toBe(false);
+    expect(shared(a)).toEqual(["foo"]);
+  });
+
+  it("downloads and runs a plugin that is always on here without a change to the shared list", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const b = await client("B", { syncPluginCode: true, pluginOverrides: { foo: "on" } });
+    install(a, "1.0.0");
+    await waitFor(() => shared(a).join() === "foo" && !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "foo indexed");
+    await a.engine.setSharedPlugins([]);
+    await waitFor(() => version(b) === "1.0.0", "foo on B");
+    expect(runs(b, "foo")).toBe(true);
+    b.fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink"]));
+    await settle(400);
+    expect(shared(a)).toEqual([]);
+    expect(shared(b)).toEqual([]);
+  });
+
+  it("moves a plugin that is turned off in Obsidian out of the shared list", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const { h, log } = hooks();
+    const b = await client("B", { syncPluginCode: true, plugins: h });
+    install(a, "1.0.0");
+    await waitFor(() => version(b) === "1.0.0" && runs(b, "foo"), "foo runs on B");
+
+    await a.engine.writeEnabled(["obsink"]);
+    await settle(400);
+    expect(shared(a)).toEqual(["foo"]);
+
+    a.fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink", "foo"]));
+    await settle(200);
+    a.fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink"]));
+    await waitFor(() => shared(a).length === 0, "foo out of the shared list on A");
+    await waitFor(() => !runs(b, "foo") && log.includes("shared"), "foo stops on B");
+    expect(version(b)).toBe("1.0.0");
+  });
+
+  it("keeps community-plugins.json off the server", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const b = await client("B", { syncPluginCode: true });
+    install(a, "1.0.0");
+    await waitFor(() => version(b) === "1.0.0", "foo on B");
+    await settle(300);
+    expect(a.engine.recByPath(ENABLED_PLUGINS)).toBeUndefined();
+    expect(b.engine.recByPath(ENABLED_PLUGINS)).toBeUndefined();
+    expect(b.fs.files.has(ENABLED_PLUGINS)).toBe(false);
+    const pk = (key: string) => sql(server, `SELECT COUNT(*) FROM files WHERE path_key = '${(a.engine as any).o.codec.pathKey(key)}'`);
+    expect(pk(SHARED_PLUGINS)).toBe("1");
+    expect(pk(ENABLED_PLUGINS)).toBe("0");
+  });
+
+  it("creates the shared list from community-plugins.json on the first start", async () => {
+    const fs = new FakeFS();
+    fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink", "foo", "bar"]));
+    const a = await client("A", { syncPluginCode: true, fs });
+    await waitFor(() => shared(a).join() === "bar,foo", "shared list on A");
+    expect(JSON.parse(a.fs.text(SHARED_PLUGINS)!)).toEqual(["bar", "foo"]);
+    const b = await client("B", { syncPluginCode: true });
+    await waitFor(() => shared(b).join() === "bar,foo", "shared list on B");
+    expect(b.fs.files.has(ENABLED_PLUGINS)).toBe(false);
   });
 });
 

@@ -3,6 +3,20 @@ import type { FileType, Format } from "./models";
 
 export const PLUGIN_ID = "obsink";
 
+/** The plugin IDs that run on all devices. Syncs as a config file. */
+export const SHARED_PLUGINS = ".obsidian/obsink-plugins.json";
+/** The plugins that run on this device. Per device: Obsink writes it from the shared list and the overrides. */
+export const ENABLED_PLUGINS = ".obsidian/community-plugins.json";
+
+export type PluginOverride = "on" | "off";
+
+/** True when a plugin runs on this device: "on" here, or no override and in the shared list. `blocked`: a desktop-only plugin on mobile. */
+export function runsHere(id: string, shared: ReadonlySet<string>, overrides: Record<string, PluginOverride>, blocked = false): boolean {
+  if (blocked) return false;
+  const o = overrides[id];
+  return o === "on" || (o !== "off" && shared.has(id));
+}
+
 export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
 const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
 
@@ -20,6 +34,7 @@ const PER_DEVICE = new Set([
   ".obsidian/workspace-mobile.json",
   ".obsidian/workspaces.json",
   ".obsidian/cache",
+  ENABLED_PLUGINS,
 ]);
 
 const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);

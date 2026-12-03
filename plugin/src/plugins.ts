@@ -1,8 +1,7 @@
-import { Notice, Platform, type App } from "obsidian";
-import type { PluginHooks } from "./engine";
+import { Notice, type App } from "obsidian";
+import type { PluginHooks, SyncEngine } from "./engine";
 import { pluginSettingsOf } from "./classify";
 
-const ENABLED = ".obsidian/community-plugins.json";
 const CORE_CONFIG = new Set([".obsidian/core-plugins.json", ".obsidian/app.json", ".obsidian/appearance.json", ".obsidian/hotkeys.json"]);
 const SETTLE_MS = 1000;
 const TAB_RETRY_MS = 2000;
@@ -24,7 +23,8 @@ export class PluginReloader implements PluginHooks {
   constructor(
     private app: App,
     private selfId: string,
-    private settings: () => { syncPluginCode: boolean; excludedPlugins: string[] },
+    private settings: () => { syncPluginCode: boolean; runs(id: string): boolean },
+    private engine: () => SyncEngine | null,
   ) {}
 
   /** Call on user input, so app reloads wait while the user works. */
@@ -88,10 +88,13 @@ export class PluginReloader implements PluginHooks {
 
   configWritten(path: string): void {
     if (!this.caught) return void (this.changedEarly = true);
-    if (path === ENABLED) return this.schedule("enabled", () => this.syncEnabled());
     if (CORE_CONFIG.has(path)) return this.appReload();
     const id = pluginSettingsOf(path);
     if (id) this.schedule("settings:" + id, () => this.reloadSettings(id));
+  }
+
+  sharedChanged(): void {
+    if (this.caught) this.refresh();
   }
 
   caughtUp(): void {
@@ -113,39 +116,23 @@ export class PluginReloader implements PluginHooks {
     this.schedule("enabled", () => this.syncEnabled(), 0);
   }
 
-  /** The plugins that must run. With plugin code sync on: each installed plugin with its toggle on.
-   *  Else: the list in `community-plugins.json`. */
-  private async wanted(): Promise<Set<string> | null> {
-    const s = this.settings();
-    if (s.syncPluginCode) return new Set(Object.keys(this.pm.manifests ?? {}).filter((id) => !s.excludedPlugins.includes(id)));
-    try {
-      return new Set(JSON.parse(await this.app.vault.adapter.read(ENABLED)));
-    } catch {
-      return null;
-    }
-  }
-
-  /** Enables and disables plugins so the running set matches `wanted`. */
+  /** With plugin code sync on: enables the installed plugins that run here, disables the others,
+   *  and writes `community-plugins.json` with the running set. With it off: does nothing. */
   private async syncEnabled(): Promise<void> {
+    const s = this.settings();
+    if (!s.syncPluginCode) return;
     if (!this.has("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded("community plugins");
     await this.pm.loadManifests();
-    const want = await this.wanted();
-    if (!want) return;
-    const { syncPluginCode, excludedPlugins } = this.settings();
-    const excluded = (id: string) => !syncPluginCode && excludedPlugins.includes(id);
-    // Obsidian saves this in-memory set on each toggle; a stale set drops synced plugins from the file on all devices.
+    const want = new Set(Object.keys(this.pm.manifests ?? {}).filter((id) => id !== this.selfId && s.runs(id)));
+    for (const id of want) if (!this.running(id)) await this.pm.enablePlugin(id);
+    for (const id of Object.keys(this.pm.plugins ?? {})) if (id !== this.selfId && !want.has(id)) await this.pm.disablePlugin(id);
+    want.add(this.selfId);
+    await this.engine()?.writeEnabled(want);
+    // Obsidian saves this in-memory set on each toggle; a stale set writes plugins that do not run here.
     const enabled: Set<string> | undefined = this.pm.enabledPlugins;
     if (enabled instanceof Set) {
-      for (const id of [...enabled]) if (id !== this.selfId && !want.has(id)) enabled.delete(id);
+      enabled.clear();
       for (const id of want) enabled.add(id);
-    }
-    for (const id of want) {
-      const m = this.pm.manifests?.[id];
-      if (id === this.selfId || excluded(id) || this.running(id) || !m || (Platform.isMobile && m.isDesktopOnly)) continue;
-      await this.pm.enablePlugin(id);
-    }
-    for (const id of Object.keys(this.pm.plugins ?? {})) {
-      if (id !== this.selfId && !excluded(id) && !want.has(id)) await this.pm.disablePlugin(id);
     }
   }
 

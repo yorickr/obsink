@@ -12,7 +12,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 - The open note stays in the editor. Remote edits arrive as editor transactions. The cursor does not jump. Remote cursors show.
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
-- Every device downloads every file. A new or changed file downloads at once.
+- Every device downloads every file. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. `.obsidian/obsink-plugins.json` lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
 
 ## Quick start
 

@@ -13,11 +13,12 @@ pub struct Classified {
     pub format: Option<Format>,
 }
 
-const PER_DEVICE: [&str; 4] = [
+const PER_DEVICE: [&str; 5] = [
     ".obsidian/workspace.json",
     ".obsidian/workspace-mobile.json",
     ".obsidian/workspaces.json",
     ".obsidian/cache",
+    ".obsidian/community-plugins.json",
 ];
 
 pub fn is_editor_temp(name: &str) -> bool {
@@ -196,6 +197,11 @@ mod tests {
         assert!(classify(".obsidian/workspace-mobile.json").is_none());
         assert!(classify(".obsidian/workspaces.json").is_none());
         assert!(classify(".obsidian/cache/x.json").is_none());
+        assert!(classify(".obsidian/community-plugins.json").is_none());
+        assert_eq!(
+            classify(".obsidian/obsink-plugins.json").unwrap().ftype,
+            FileType::Config
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost } from "./editor";
-import { PLUGIN_ID, classify, type ClassifyOptions } from "./classify";
+import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
 import { fromHex, toHex } from "./util";
 
@@ -17,12 +17,12 @@ interface Settings {
   deviceName: string;
   vaultId: string;
   syncPluginCode: boolean;
-  excludedPlugins: string[];
+  pluginOverrides: Record<string, PluginOverride>;
   localKeys: string;
   paused: boolean;
 }
 
-const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, excludedPlugins: [], localKeys: "", paused: false };
+const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pluginOverrides: {}, localKeys: "", paused: false };
 const REDIRECT_URI = "obsidian://obsink/oauth";
 const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key", vaultPin: "obsink:vault-pin" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
@@ -60,7 +60,7 @@ export default class LiveVaultSync extends Plugin {
   loginNeeded = false;
 
   async onload(): Promise<void> {
-    this.settings = { ...DEFAULTS, ...(await this.loadData()) };
+    await this.loadSettings();
     if (!this.settings.vaultId) {
       this.settings.vaultId = toHex(crypto.getRandomValues(new Uint8Array(8)));
       await this.saveSettings();
@@ -69,7 +69,12 @@ export default class LiveVaultSync extends Plugin {
       this.settings.deviceName = Platform.isMobile ? "mobile" : "desktop";
       await this.saveSettings();
     }
-    this.reloader = new PluginReloader(this.app, this.manifest.id, () => this.settings);
+    this.reloader = new PluginReloader(
+      this.app,
+      this.manifest.id,
+      () => ({ syncPluginCode: this.settings.syncPluginCode, runs: (id) => this.runsHere(id) }),
+      () => this.engine,
+    );
     for (const ev of ["keydown", "pointerdown"] as const) this.registerDomEvent(document, ev, () => this.reloader?.touch(), { capture: true });
     this.statusEl = this.addStatusBarItem();
     this.statusEl.style.cursor = "pointer";
@@ -120,6 +125,14 @@ export default class LiveVaultSync extends Plugin {
     if (this.renderTimer) clearTimeout(this.renderTimer);
     this.reloader?.destroy();
     await this.stopEngine();
+  }
+
+  private async loadSettings(): Promise<void> {
+    const { excludedPlugins, ...data } = ((await this.loadData()) ?? {}) as Partial<Settings> & { excludedPlugins?: string[] };
+    this.settings = { ...DEFAULTS, ...data, pluginOverrides: { ...data.pluginOverrides } };
+    if (!excludedPlugins) return;
+    for (const id of excludedPlugins) this.settings.pluginOverrides[id] = "off";
+    await this.saveSettings();
   }
 
   async saveSettings(): Promise<void> {
@@ -246,8 +259,14 @@ export default class LiveVaultSync extends Plugin {
     await this.startEngine();
   }
 
+  /** True when the plugin runs on this device. */
+  runsHere(id: string, shared: ReadonlySet<string> = this.engine?.sharedPlugins() ?? new Set()): boolean {
+    const blocked = Platform.isMobile && !!(this.app as any).plugins?.manifests?.[id]?.isDesktopOnly;
+    return runsHere(id, shared, this.settings.pluginOverrides, blocked);
+  }
+
   classifyOptions(): ClassifyOptions {
-    return { pluginSync: (id) => this.settings.syncPluginCode && !this.settings.excludedPlugins.includes(id) };
+    return { pluginSync: (id) => this.settings.syncPluginCode && this.runsHere(id) };
   }
 
   async pauseSync(): Promise<void> {
@@ -285,6 +304,7 @@ export default class LiveVaultSync extends Plugin {
       vaultId: this.settings.vaultId,
       settings: () => this.classifyOptions(),
       localKeys: (id) => parseLocalKeys(this.settings.localKeys)[id] ?? [],
+      pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
       onStatus: (s, d) => this.setStatus(s, d),
       onActivity: () => {
@@ -557,18 +577,19 @@ class SyncSettingTab extends PluginSettingTab {
     const p = this.plugin;
     new Setting(el)
       .setName("Install and update plugins from other devices")
-      .setDesc("Off by default. When on, this device sends and receives the files of community plugins. A device with the passphrase can then run code on this device.")
+      .setDesc("Off by default. When on, this device sends and receives the files of the community plugins that run on it. A device with the passphrase can then run code on this device.")
       .addToggle((t) =>
         t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
           p.settings.syncPluginCode = v;
           await p.saveSettings();
           drawPlugins();
-          await p.engine?.pluginToggled(p.engine.remotePlugins());
-          await installed();
+          await p.engine?.ensureSharedPlugins();
+          await changed(p.engine?.remotePlugins() ?? []);
         }),
       );
     const list = el.createDiv();
-    const installed = async () => {
+    const changed = async (ids: string[]) => {
+      await p.engine?.pluginToggled(ids);
       await (this.app as any).plugins?.loadManifests?.();
       p.reloader?.refresh();
       drawPlugins();
@@ -577,7 +598,8 @@ class SyncSettingTab extends PluginSettingTab {
       list.empty();
       if (!p.settings.syncPluginCode) return;
       const manifests: Record<string, { name: string; version: string }> = (this.app as any).plugins?.manifests ?? {};
-      const ids = new Set([...Object.keys(manifests), ...(p.engine?.remotePlugins() ?? [])]);
+      const shared = p.engine?.sharedPlugins() ?? new Set<string>();
+      const ids = new Set([...Object.keys(manifests), ...(p.engine?.remotePlugins() ?? []), ...shared]);
       ids.delete(PLUGIN_ID);
       const name = (id: string) => manifests[id]?.name ?? id;
       for (const id of [...ids].sort((a, b) => name(a).localeCompare(name(b)))) {
@@ -586,14 +608,29 @@ class SyncSettingTab extends PluginSettingTab {
           .setName(m ? m.name : id)
           .setDesc(m ? `${m.version} · ${id}` : "not installed on this device")
           .addToggle((t) =>
-            t.setValue(!p.settings.excludedPlugins.includes(id)).onChange(async (v) => {
-              const rest = p.settings.excludedPlugins.filter((x) => x !== id);
-              p.settings.excludedPlugins = v ? rest : [...rest, id];
-              await p.saveSettings();
-              await p.engine?.pluginToggled([id]);
-              await installed();
-            }),
+            t
+              .setTooltip("Enabled on all devices")
+              .setValue(shared.has(id))
+              .onChange(async (v) => {
+                if (!p.engine) return;
+                const next = new Set(p.engine.sharedPlugins());
+                if (v) next.add(id);
+                else next.delete(id);
+                await p.engine.setSharedPlugins(next);
+                await changed([id]);
+              }),
           )
+          .addDropdown((d) => {
+            d.selectEl.title = "On this device";
+            d.addOptions({ follow: "Follow shared", on: "Always on here", off: "Always off here" })
+              .setValue(p.settings.pluginOverrides[id] ?? "follow")
+              .onChange(async (v) => {
+                if (v === "on" || v === "off") p.settings.pluginOverrides[id] = v;
+                else delete p.settings.pluginOverrides[id];
+                await p.saveSettings();
+                await changed([id]);
+              });
+          })
           .addButton((b) =>
             b
               .setButtonText("Delete")
@@ -602,9 +639,9 @@ class SyncSettingTab extends PluginSettingTab {
                 if (!p.engine || !confirm(`Delete ${name(id)} from all devices?`)) return;
                 await p.engine.deletePlugin(id);
                 await (this.app as any).plugins?.uninstallPlugin?.(id);
-                p.settings.excludedPlugins = p.settings.excludedPlugins.filter((x) => x !== id);
+                delete p.settings.pluginOverrides[id];
                 await p.saveSettings();
-                await installed();
+                await changed([]);
               }),
           );
       }
