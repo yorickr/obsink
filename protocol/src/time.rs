@@ -32,9 +32,33 @@ pub fn fmt_utc(secs: i64) -> String {
     )
 }
 
+/// Parses `30s`, `15m`, `2h` or `7d` into seconds.
+pub fn parse_duration(s: &str) -> Option<i64> {
+    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
+    let mul = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return None,
+    };
+    n.parse::<i64>().ok().filter(|n| *n >= 0)?.checked_mul(mul)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fmt_utc;
+    use super::{fmt_utc, parse_duration};
+
+    #[test]
+    fn parses_duration() {
+        assert_eq!(parse_duration("30s"), Some(30));
+        assert_eq!(parse_duration("15m"), Some(900));
+        assert_eq!(parse_duration("2h"), Some(7200));
+        assert_eq!(parse_duration("7d"), Some(604_800));
+        assert_eq!(parse_duration("7"), None);
+        assert_eq!(parse_duration("d"), None);
+        assert_eq!(parse_duration(""), None);
+    }
 
     #[test]
     fn formats_utc() {

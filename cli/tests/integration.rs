@@ -206,6 +206,48 @@ fn same_path_created_on_both_sides_makes_a_conflict_file() {
 }
 
 #[test]
+fn log_shows_a_conflict_with_the_device_and_the_other_device() {
+    let (_s, a, b) = pair();
+    a.write("seed.md", "seed\n");
+    a.once();
+    b.once();
+    a.write("same.md", "from A\n");
+    b.write("same.md", "from B\n");
+    a.once();
+    b.once();
+    a.once();
+    let log = |d: &Dev, args: &[&str]| {
+        let out = d.cmd().arg("log").args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for d in [&a, &b] {
+        let all = log(d, &["--kind", "conflict"]);
+        let lines: Vec<&str> = all.lines().collect();
+        assert_eq!(lines.len(), 1, "{}: {all}", d.name);
+        assert!(
+            lines[0].contains("  B  conflict  same (conflict B).md"),
+            "{all}"
+        );
+        assert!(lines[0].contains("other device A"), "{all}");
+        assert!(log(d, &["--kind", "conflict", "--device", "A"]).is_empty());
+        assert_eq!(log(d, &["--kind", "conflict", "--device", "B"]), all);
+        assert_eq!(log(d, &["--kind", "conflict", "--since", "1h"]), all);
+        assert!(
+            log(d, &["--since", "1h"])
+                .lines()
+                .any(|l| l.contains("  push  "))
+        );
+    }
+    let bad = a.cmd().args(["log", "--since", "soon"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
 fn same_json_on_both_sides_is_adopted_not_duplicated() {
     let (_s, a, b) = pair();
     a.write("seed.md", "seed\n");
@@ -759,7 +801,12 @@ fn unlock_refuses_wiped_vault() {
     let s = Server::start();
     let a = Dev::new(&s, "A");
     wipe_vault(&s);
-    let st = a.cmd().arg("unlock").stderr(Stdio::null()).status().unwrap();
+    let st = a
+        .cmd()
+        .arg("unlock")
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
     assert_eq!(st.code(), Some(3));
     assert!(a.cfg.path().join("master.key").exists());
     let db = rusqlite::Connection::open(s.db_path()).unwrap();
@@ -775,7 +822,12 @@ fn unlock_refuses_swapped_vault() {
     let a = Dev::new(&s, "A");
     wipe_vault(&s);
     let _b = Dev::new(&s, "B");
-    let st = a.cmd().arg("unlock").stderr(Stdio::null()).status().unwrap();
+    let st = a
+        .cmd()
+        .arg("unlock")
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
     assert_eq!(st.code(), Some(3));
 }
 
@@ -803,8 +855,14 @@ fn server_restored_from_old_backup_pulls_new_entries() {
     a.write("old.md", "note written before the data loss\n");
     a.once();
     b.once();
-    assert_eq!(b.read("old.png").as_deref(), Some("written before the data loss\n"));
-    assert_eq!(b.read("old.md").as_deref(), Some("note written before the data loss\n"));
+    assert_eq!(
+        b.read("old.png").as_deref(),
+        Some("written before the data loss\n")
+    );
+    assert_eq!(
+        b.read("old.md").as_deref(),
+        Some("note written before the data loss\n")
+    );
 
     s.stop();
     for e in std::fs::read_dir(s.data.path()).unwrap().flatten() {
@@ -817,7 +875,10 @@ fn server_restored_from_old_backup_pulls_new_entries() {
     a.write("after.md", "created after the restore\n");
     a.once();
     b.once();
-    assert_eq!(b.read("after.md").as_deref(), Some("created after the restore\n"));
+    assert_eq!(
+        b.read("after.md").as_deref(),
+        Some("created after the restore\n")
+    );
 }
 
 #[test]
@@ -840,6 +901,11 @@ fn pairing_again_clears_the_vault_pin() {
         .status()
         .unwrap();
     assert!(st.success(), "pair failed");
-    let st = a.cmd().arg("unlock").stderr(Stdio::null()).status().unwrap();
+    let st = a
+        .cmd()
+        .arg("unlock")
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
     assert_eq!(st.code(), Some(0));
 }

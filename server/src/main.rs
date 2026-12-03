@@ -9,7 +9,7 @@ use axum::routing::{get, post, put};
 use db::Db;
 use obsink_protocol::frames::Entry;
 use obsink_protocol::ids::sha256_hex;
-use obsink_protocol::time::{fmt_utc, now_secs};
+use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
 use obsink_protocol::{routes, stdout};
 use rand::random;
 use std::path::PathBuf;
@@ -42,6 +42,8 @@ pub struct Config {
     pub gc_interval_secs: u64,
     pub snapshot_retention: i64,
     pub pairing_ttl_secs: i64,
+    pub audit_retention_secs: i64,
+    pub audit_max_rows: i64,
 }
 
 pub struct AppState {
@@ -50,6 +52,43 @@ pub struct AppState {
     pub tx: broadcast::Sender<Arc<Event>>,
     pub pair_fails: AtomicU32,
     pub auth: auth::Auth,
+}
+
+impl AppState {
+    /// Appends a plaintext audit row for `device` and prunes the table.
+    pub fn audit(
+        &self,
+        device: &str,
+        kind: &str,
+        doc: Option<&str>,
+        seq: Option<i64>,
+        size: Option<i64>,
+    ) {
+        self.audit_row(device, kind, doc, seq, size, None);
+    }
+
+    pub fn audit_row(
+        &self,
+        device: &str,
+        kind: &str,
+        doc: Option<&str>,
+        seq: Option<i64>,
+        size: Option<i64>,
+        payload: Option<&[u8]>,
+    ) {
+        let now = now_secs();
+        self.db
+            .audit_add(now, device, kind, doc, seq, size, payload);
+        self.audit_prune();
+    }
+
+    pub fn audit_prune(&self) -> usize {
+        self.db.audit_prune(
+            now_secs(),
+            self.cfg.audit_retention_secs,
+            self.cfg.audit_max_rows,
+        )
+    }
 }
 
 pub fn env_num<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -100,6 +139,27 @@ pub fn gc_once(state: &AppState) -> usize {
     dead.len()
 }
 
+fn print_audit(db: &Db, since: i64) {
+    for r in db.audit_since(0, since, i64::MAX) {
+        let opt = |v: Option<i64>| v.map_or("-".to_string(), |v| v.to_string());
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.id,
+            fmt_utc(r.time),
+            r.device,
+            r.kind,
+            r.doc.as_deref().unwrap_or("-"),
+            opt(r.seq),
+            opt(r.size),
+            if r.payload.is_some() {
+                "<encrypted>"
+            } else {
+                "-"
+            },
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let cfg = Config {
@@ -109,6 +169,8 @@ async fn main() {
         gc_interval_secs: env_num("OBSINK_GC_INTERVAL_SECS", 3600u64),
         snapshot_retention: env_num("OBSINK_SNAPSHOT_RETENTION", 20i64),
         pairing_ttl_secs: 900,
+        audit_retention_secs: env_num("OBSINK_AUDIT_RETENTION_DAYS", 7i64) * 86400,
+        audit_max_rows: env_num("OBSINK_AUDIT_MAX_ROWS", 100_000i64),
     };
     std::fs::create_dir_all(cfg.data.join("blobs")).expect("create data dir");
     let db = Db::open(&cfg.data.join("sync.db")).expect("open database");
@@ -129,13 +191,24 @@ async fn main() {
         }
         ["devices", "revoke", id] => {
             if db.delete_device(id) {
+                db.audit_add(now_secs(), id, "revoke", None, None, None, None);
                 return println!("revoked {id}");
             }
             eprintln!("error: no device {id}");
             std::process::exit(1);
         }
+        ["audit"] => return print_audit(&db, 0),
+        ["audit", "--since", dur] => match parse_duration(dur) {
+            Some(secs) => return print_audit(&db, now_secs() - secs),
+            None => {
+                eprintln!("error: bad duration {dur}. Use 30s, 15m, 2h or 7d.");
+                std::process::exit(2);
+            }
+        },
         _ => {
-            eprintln!("Usage: obsink-server [pairing-code | devices list | devices revoke <id>]");
+            eprintln!(
+                "Usage: obsink-server [pairing-code | devices list | devices revoke <id> | audit [--since <dur>]]"
+            );
             std::process::exit(2);
         }
     }
@@ -173,6 +246,10 @@ async fn main() {
             let n = gc_once(&gc_state);
             if n > 0 {
                 println!("gc removed {n} blobs");
+            }
+            let n = gc_state.audit_prune();
+            if n > 0 {
+                println!("gc removed {n} audit rows");
             }
         }
     });

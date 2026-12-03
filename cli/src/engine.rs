@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::{Semaphore, mpsc, watch};
 use yrs::Doc;
 
+use crate::audit::{self, Fields};
 use crate::classify::{Classified, classify, classify_sized, format_for};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
@@ -221,6 +222,7 @@ pub struct Engine {
     blob_budget: Arc<Semaphore>,
     blob_slots: Arc<Semaphore>,
     action_done: bool,
+    audit_q: Vec<(String, String)>,
     retry_at: Instant,
     last_scan_ver: u64,
     next_scan: Instant,
@@ -283,6 +285,7 @@ impl Engine {
             blob_budget: Arc::new(Semaphore::new(BLOB_BUDGET_KB)),
             blob_slots: Arc::new(Semaphore::new(slots)),
             action_done: false,
+            audit_q: Vec::new(),
             retry_at: Instant::now(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
@@ -339,8 +342,11 @@ impl Engine {
                     break Err(e);
                 }
                 tracing::warn!("{e:#}");
+                self.audit_error(format!("{e:#}"));
             }
+            self.flush_audit().await;
             if self.cfg.once && self.is_idle() {
+                self.flush_audit().await;
                 break Ok(());
             }
         };
@@ -380,6 +386,7 @@ impl Engine {
                 self.ever_connected = true;
                 self.conn = Some(conn);
                 self.set_state("connected");
+                self.flush_audit().await;
                 match self.resync(server_rev).await {
                     Ok(()) => {
                         self.synced_once = true;
@@ -387,7 +394,10 @@ impl Engine {
                         tracing::info!("initial sync done");
                     }
                     Err(e) if e.downcast_ref::<Fatal>().is_some() => return Err(e),
-                    Err(e) => tracing::warn!("sync failed: {e:#}"),
+                    Err(e) => {
+                        tracing::warn!("sync failed: {e:#}");
+                        self.audit_error(format!("sync failed: {e:#}"));
+                    }
                 }
             }
             Event::Disconnected => {
@@ -431,7 +441,10 @@ impl Engine {
                     self.reconcile(&id).await?;
                 }
             }
-            ServerMsg::Error { message, .. } => tracing::warn!("server error: {message}"),
+            ServerMsg::Error { message, .. } => {
+                tracing::warn!("server error: {message}");
+                self.audit_error(format!("server: {message}"));
+            }
             _ => {}
         }
         Ok(())
@@ -772,6 +785,16 @@ impl Engine {
                 }
                 let _ = self.persist_doc(id);
                 tracing::debug!(upto, "snapshot sent");
+                let path = self.files.get(id).map(|r| r.path.clone());
+                self.audit(
+                    "compact",
+                    Fields {
+                        path,
+                        doc: Some(id.to_string()),
+                        upto: Some(upto),
+                        ..Fields::default()
+                    },
+                );
             }
             Ok(other) => tracing::debug!("snapshot not accepted: {other:?}"),
             Err(e) => tracing::debug!("snapshot failed: {e:#}"),
@@ -811,6 +834,16 @@ impl Engine {
             self.first_run = false;
         }
         self.root_guard()?;
+        let unpushed = self.pending_idx.len() + self.store.dirty_docs()?.len();
+        if unpushed > 0 {
+            self.audit(
+                "resync",
+                Fields {
+                    message: Some(format!("{unpushed} unpushed files after reconnect")),
+                    ..Fields::default()
+                },
+            );
+        }
         self.send_pending_index().await?;
         self.flush_blob_uploads().await?;
         self.scan_inner(true).await?;
@@ -820,6 +853,7 @@ impl Engine {
                 && let Err(e) = self.push_diff(&id).await
             {
                 tracing::warn!("push failed: {e:#}");
+                self.audit_error(format!("push failed: {e:#}"));
             }
         }
         self.pull_all().await?;
@@ -1174,6 +1208,44 @@ impl Engine {
         Ok(())
     }
 
+    // ---------- audit ----------
+
+    /// Queues an encrypted event for the shared audit log. A failure never blocks sync.
+    fn audit(&mut self, kind: &str, mut f: Fields) {
+        f.app = Some(env!("CARGO_PKG_VERSION").to_string());
+        self.audit_q
+            .push((kind.to_string(), audit::seal(&self.cfg.codec, f)));
+        if self.audit_q.len() > audit::QUEUE_LIMIT {
+            let extra = self.audit_q.len() - audit::QUEUE_LIMIT;
+            self.audit_q.drain(..extra);
+        }
+    }
+
+    fn audit_error(&mut self, message: String) {
+        self.audit(
+            "error",
+            Fields {
+                message: Some(message),
+                ..Fields::default()
+            },
+        );
+    }
+
+    async fn flush_audit(&mut self) {
+        let Some(conn) = self.conn.clone() else {
+            return;
+        };
+        while let Some((kind, payload)) = self.audit_q.first().cloned() {
+            let r = conn
+                .request(|id| ClientMsg::AuditPut { id, kind, payload })
+                .await;
+            if r.is_err() {
+                return;
+            }
+            self.audit_q.remove(0);
+        }
+    }
+
     // ---------- conflicts ----------
 
     fn unique_path(&self, path: &str) -> String {
@@ -1223,6 +1295,19 @@ impl Engine {
         let new_path = self.unique_path(&cur.path);
         tracing::info!("path conflict: keeping both files");
         tracing::debug!(from = %cur.path, to = %new_path, "conflict rename");
+        self.audit(
+            "conflict",
+            Fields {
+                path: Some(new_path.clone()),
+                doc: Some(cur.file.clone()),
+                other: Some(other.to_string()),
+                message: Some(format!(
+                    "same path as another file, renamed from {}",
+                    cur.path
+                )),
+                ..Fields::default()
+            },
+        );
         self.rename_local(&cur, &new_path)?;
         if self.by_key.get(&cur.path_key) == Some(&cur.file) {
             self.by_key.remove(&cur.path_key);
@@ -1374,6 +1459,15 @@ impl Engine {
             r.format = c.format;
         }
         self.by_key.insert(key, id.to_string());
+        self.audit(
+            "rename",
+            Fields {
+                path: Some(to.to_string()),
+                doc: Some(id.to_string()),
+                message: Some(format!("from {}", rec.path)),
+                ..Fields::default()
+            },
+        );
         self.put_index(id).await?;
         self.sched_reconcile(id, Duration::ZERO);
         Ok(())
@@ -1469,6 +1563,16 @@ impl Engine {
         r.last_hash = None;
         r.synced_blob = None;
         let key = r.path_key.clone();
+        let path = r.path.clone();
+        self.audit(
+            "delete",
+            Fields {
+                path: Some(path),
+                doc: Some(id.to_string()),
+                message: Some("local".into()),
+                ..Fields::default()
+            },
+        );
         if self.by_key.get(&key) == Some(&id.to_string()) {
             self.by_key.remove(&key);
         }
@@ -2015,6 +2119,18 @@ impl Engine {
         if rec.last_hash.as_deref() != Some(local.as_str()) {
             let alt = self.unique_path(&rec.path);
             tracing::info!("file changed on both sides, keeping both");
+            self.audit(
+                "conflict",
+                Fields {
+                    path: Some(alt.clone()),
+                    doc: Some(rec.file.clone()),
+                    message: Some(format!(
+                        "attachment changed on both sides, renamed from {}",
+                        rec.path
+                    )),
+                    ..Fields::default()
+                },
+            );
             self.root.rename(&rec.path, &alt)?;
             return self.spawn_download(id, None);
         }
@@ -2059,6 +2175,18 @@ impl Engine {
                 Some(false) => {
                     let alt = self.unique_path(&rec.path);
                     tracing::info!("same path on both sides, keeping both");
+                    self.audit(
+                        "conflict",
+                        Fields {
+                            path: Some(alt.clone()),
+                            doc: Some(rec.file.clone()),
+                            message: Some(format!(
+                                "attachment differs from the synced file, renamed from {}",
+                                rec.path
+                            )),
+                            ..Fields::default()
+                        },
+                    );
                     self.root.rename(&rec.path, &alt)?;
                     self.spawn_download(id, None)?;
                     return Ok(());
@@ -2221,6 +2349,16 @@ impl Engine {
                 self.mark_dirty(&id);
                 self.persist_doc(&id)?;
                 self.reconcile(&id).await?;
+                self.audit(
+                    "restore",
+                    Fields {
+                        path: Some(path.clone()),
+                        doc: Some(id.clone()),
+                        upto: Some(upto),
+                        ..Fields::default()
+                    },
+                );
+                self.flush_audit().await;
                 eprintln!("restored version {upto}");
             }
         }

@@ -96,12 +96,23 @@ Client to server:
 | `get_snapshot` | `id`, `doc`, `upto` | `snapshot_data {id, doc, upto, data}` or `error` |
 | `index_pull` | `after` | `index {entries, rev}` |
 | `index_put` | `id`, `entry` | `ack {id, rev}` or `reject {id, reason, file}` |
+| `audit_put` | `id`, `kind`, `payload` | `ack {id}` or `error` |
+| `audit_pull` | `id`, `after`, `limit` | `audit {id, rows, devices}` |
 | `awareness` | `data` | none |
 | `ping` | none | `pong` |
 
 Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`. `from` is the session device of the sender.
 
 `seq` is per doc, starts at 1, strictly increasing, assigned by the server. A client persists the highest `seq` it has applied per doc and sends it as `after` on reconnect. The server answers `pull` with the latest snapshot when `after < snapshot.upto`, followed by every update with `seq > max(after, snapshot.upto)`.
+
+## Audit log
+
+The server keeps one append-only `audit` table. Each row has `id`, `time` (Unix seconds), `device`, `kind`, `doc`, `seq`, `size` and `payload`. The server sets `device` from the session and `time` from its clock. A client cannot set or delete either.
+
+- Server rows have no `payload`: `push`, `snapshot`, `index_put`, `path_conflict`, `blob_put`, `pair`, `connect`, `disconnect`, `auth_ok`, `auth_fail`, `nonce_reuse`, `reauth_fail`, `oversize`, `revoke`. `doc` is a doc ID, file ID or blob hash. `seq` and `size` are set where they apply.
+- Client rows come from `audit_put {id, kind, payload}`. `kind` is one of `conflict`, `rename`, `delete`, `restore`, `compact`, `error`, `resync`. Any other kind gets `error`. `payload` is base64 of an envelope with kind `audit` and ID `audit`. It is at most 4096 bytes after decoding. The sealed plaintext is a JSON object with the optional keys `path`, `doc`, `seq`, `upto`, `other`, `message` and `app`. `other` is the file ID of the other file in a conflict. A reader finds the other device from the latest `index_put` row of that file.
+- `audit_pull` returns the newest `limit` rows (at most 5000) with `id > after`, oldest first, and `devices: [{id, name}]`.
+- The server deletes rows older than `OBSINK_AUDIT_RETENTION_DAYS` and all but the newest `OBSINK_AUDIT_MAX_ROWS`.
 
 ## State vectors with encrypted updates
 
@@ -113,6 +124,6 @@ A client that has applied all updates up to `seq = N` encodes the full doc state
 
 ## Encryption envelope (`vectors/crypto.json`)
 
-`envelope = 0x01 || nonce(24) || XChaCha20-Poly1305-IETF(key, nonce, plaintext, aad)`. The AAD is the ASCII string `kind:id` where kind is `update`, `snapshot`, `blob`, `meta` or `awareness`, and id is the doc ID, file ID, or empty.
+`envelope = 0x01 || nonce(24) || XChaCha20-Poly1305-IETF(key, nonce, plaintext, aad)`. The AAD is the ASCII string `kind:id` where kind is `update`, `snapshot`, `blob`, `meta`, `awareness` or `audit`, and id is the doc ID, file ID, or empty.
 Key: Argon2id (libsodium `crypto_pwhash`, `ALG_ARGON2ID13`) of the passphrase with the vault salt gives a 32-byte master key. Subkeys come from `crypto_kdf_derive_from_key(32, id, "obsinkv1", master)`: id 1 content key, id 2 path-key key.
 `key_check` is the envelope of the ASCII text `obsink-key-check` with AAD `meta:key_check`.

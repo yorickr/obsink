@@ -2,6 +2,15 @@
 
 The toolchain versions are pinned in `mise.toml`.
 
+## Layout
+
+- `protocol/`: shared Rust crate (`obsink-protocol`) and `PROTOCOL.md`. `protocol/vectors/` holds the vectors shared with the plugin.
+- `server/`: Rust crate `obsink-server`.
+- `cli/`: Rust crate `obsink`.
+- `plugin/`: Obsidian plugin in TypeScript. Tests are in `plugin/test/`.
+- `docker/`: compose files, Dockerfile, Caddyfile, OIDC seed script.
+- `docs/`: `architecture.md`, `flows/`, `security/`.
+
 ## Manual check of both login methods
 
 1. Start the server with device keys and OIDC on:
@@ -46,26 +55,9 @@ cd plugin && npm install && npm test
 
 The three Rust crates are one Cargo workspace with one `Cargo.lock` and one `target/` at the repo root. Run the `cargo` commands from the repo root; add `-p obsink-protocol`, `-p obsink-server` or `-p obsink` to test one crate.
 
-- `protocol/`: round trip of the frame vectors, index entry checks, and the `auth.json` signature vectors.
+Tests marked `#[ignore]` in `server/` show known bugs and run with `cargo test -- --ignored`.
 
-- `server/`: unit tests for the database. Integration tests start the real binary and use two `yrs` clients, a reconnect, compaction, blobs, and path conflicts. They also cover device-key login, nonce reuse and expiry, session expiry and `reauth`, revoke, and OIDC against a mock issuer. Raw-frame tests cover orphan docs, compaction with different `upto`, and the frame size limit. Tests marked `#[ignore]` show known bugs and run with `cargo test -- --ignored`.
-- `server/examples/mock_issuer.rs`: a mock OIDC issuer for the tests of all three parts. `cargo build --examples` builds it.
-- `plugin/test/models.test.ts`: merge rules for each file type, and the path vectors.
-- `plugin/test/crypto.test.ts`: crypto vectors, tamper checks.
-- `plugin/test/auth.test.ts`: the `auth.json` signature vectors with WebCrypto.
-- `plugin/test/editor.test.ts`: the CodeMirror binding in jsdom.
-- `plugin/test/diff.test.ts`: the line diff module.
-- `plugin/test/observability.test.ts`: the activity log, the status summary, and the per-file info against the real server.
-- `plugin/test/integration.test.ts`: two engines against the real server with encryption. It covers every file type, rename plus edit, reconnect after offline edits, restart from IndexedDB, same-path creation, compaction, history, and a check that the SQLite dump holds no path or content.
-- `plugin/test/offline.test.ts`: long-offline devices. Stale disk with fresh client state, delete against offline edits, offline attachment edit, a log of 2,000 updates without a snapshot, blob GC, and OIDC login expiry.
-- `plugin/test/recovery.test.ts`: server restored from an old backup, an undecryptable update, lost per-doc IndexedDB databases, a kill around `fs.write`, and suspend and resume during `resync`.
-- `plugin/test/hostile-server.test.ts`: vault pin, out-of-range `kdf` and salt, and blob downloads above the size limit.
-- `plugin/test/plugins.test.ts`: plugin bundles between two engines. Toggle off, write order with `manifest.json` last, delete with the `removing` hook, delete of a plugin on all devices, delete of a plugin that is off on the other device, a `manifest.json` that does not parse, a refused rollback after a server restore, and a plugin that is always off on one device. Upload of installed plugins: a plugin that does not run here uploads and does not install on the other device, an older version does not upload, a newer version uploads with `manifest.json` last, and the same version with other bytes does not upload. The shared plugin list: install on plugin sync turn-on, "Always off here" and "Always on here", a plugin turned off in `community-plugins.json`, `community-plugins.json` kept off the server, and the first-start list.
-- `plugin/test/fuzz.test.ts`: concurrent edits. Plain tests for large rewrites, same-path creation, rename cycles, a folder rename with 1,000 files, case-only rename, and array frontmatter. One `fast-check` test runs random operation lists with a fixed seed.
-
-- `cli/`: unit tests for crypto, paths, classification, and the state database. `cli/tests/vectors.rs` decodes the vectors that the plugin code wrote (`protocol/vectors/models.json`). `cli/tests/integration.rs` starts the real server and the real `obsink` binary. It covers all file types, offline edits, rename plus edit, same-path conflicts, kill and restart, the self-write filter, the delete guards, exit codes, the server database check, history and restore, and a 100 MB attachment with a memory limit.
-- `plugin/test/rust-vectors.test.ts`: reads the updates that the CLI wrote (`protocol/vectors/rust-models.json`).
-- `plugin/test/cli-interop.test.ts`: the plugin engine and the real `obsink` binary sync both ways against one server.
+Plugin and CLI tests start the real server and CLI binaries. `server/examples/mock_issuer.rs` is the mock OIDC issuer for all three parts (`cargo build --examples`). `protocol/vectors/*.json` are shared between Rust and TypeScript, so a change to a format needs regenerated vectors.
 
 Regenerate the cross-implementation vectors:
 

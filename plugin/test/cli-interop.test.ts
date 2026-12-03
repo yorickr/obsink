@@ -16,6 +16,7 @@ function ensureCli(): void {
 }
 
 interface Cli {
+  cfg: string;
   folder: string;
   proc: ChildProcess;
   log: () => string;
@@ -46,6 +47,7 @@ async function startCli(method: "device_key" | "oidc" = "device_key"): Promise<C
   proc.stderr!.on("data", (d) => (log += d.toString()));
   await waitFor(() => log.includes("initial sync done"), "cli initial sync", 20000);
   const cli: Cli = {
+    cfg,
     folder,
     proc,
     log: () => log,
@@ -85,6 +87,37 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const f of cleanup.splice(0)) await Promise.resolve(f()).catch(() => {});
   server.stop();
+});
+
+describe("shared audit log between the CLI and the plugin engine", () => {
+  it("obsink log shows a conflict that two plugin engines made, and the plugin reads an event the CLI wrote", async () => {
+    const cli = await startCli();
+    const a = await plugin("A");
+    const b = await plugin("B");
+    a.engine.pause();
+    b.engine.pause();
+    await settle(200);
+    a.fs.userWrite("same.md", "from A");
+    b.fs.userWrite("same.md", "from B");
+    await settle(300);
+    a.engine.resume();
+    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "same.md" && r.rev > 0), "A indexed");
+    b.engine.resume();
+    await waitFor(() => [...b.fs.files.keys()].filter((p) => p.startsWith("same")).length === 2, "both versions kept");
+    await waitFor(async () => (await a.engine.auditLog()).some((e) => e.kind === "conflict"), "conflict logged");
+    const env = { ...process.env, OBSINK_NO_KEYRING: "1" };
+    const out = execFileSync(cliBin, ["--config-dir", cli.cfg, "log", "--kind", "conflict"], { env }).toString();
+    expect(out.trim().split("\n")).toHaveLength(1);
+    expect(out).toMatch(/ {2}B {2}conflict {2}same \(conflict B\)\.md/);
+    expect(out).toContain("other device A");
+    cli.write("cli-note.md", "x");
+    await waitFor(() => a.fs.text("cli-note.md") === "x", "note on plugin");
+    renameSync(join(cli.folder, "cli-note.md"), join(cli.folder, "cli-moved.md"));
+    await waitFor(async () => (await a.engine.auditLog()).some((e) => e.kind === "rename" && e.path === "cli-moved.md"), "CLI rename in the plugin's audit log");
+    const rename = (await a.engine.auditLog()).find((e) => e.kind === "rename")!;
+    expect(rename.deviceName).toBe("cli");
+    expect(rename.message).toBe("from cli-note.md");
+  });
 });
 
 describe("CLI and the plugin engine", () => {

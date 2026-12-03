@@ -24,6 +24,7 @@ pub enum Kind {
     Blob,
     Meta,
     Awareness,
+    Audit,
 }
 
 impl Kind {
@@ -34,6 +35,7 @@ impl Kind {
             Kind::Blob => "blob",
             Kind::Meta => "meta",
             Kind::Awareness => "awareness",
+            Kind::Audit => "audit",
         }
     }
 }
@@ -237,6 +239,7 @@ mod tests {
             "snapshot" => Kind::Snapshot,
             "blob" => Kind::Blob,
             "meta" => Kind::Meta,
+            "audit" => Kind::Audit,
             _ => Kind::Awareness,
         }
     }

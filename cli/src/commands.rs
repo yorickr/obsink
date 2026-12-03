@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
 
+use crate::audit;
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
@@ -16,8 +17,9 @@ use crate::store::Store;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
 use crate::{paths, watcher};
 use obsink_protocol::auth::{new_signing_key, pubkey_b64};
+use obsink_protocol::frames::{ClientMsg, ServerMsg};
 use obsink_protocol::http::{KdfParams, LoginReq};
-use obsink_protocol::time::fmt_utc;
+use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
 
 #[derive(Parser)]
 #[command(
@@ -65,6 +67,18 @@ pub enum Cmd {
     },
     /// List the saved versions of a file
     History { path: PathBuf },
+    /// Show the shared audit log of the vault
+    Log {
+        /// Show only events newer than this, for example 30m, 2h or 7d
+        #[arg(long)]
+        since: Option<String>,
+        /// Show only events of this device, by name or ID
+        #[arg(long)]
+        device: Option<String>,
+        /// Show only events of this kind
+        #[arg(long)]
+        kind: Option<String>,
+    },
     /// Restore a file to an earlier version
     Restore {
         path: PathBuf,
@@ -528,6 +542,51 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub async fn log(
+    cfg: &Config,
+    since: Option<String>,
+    device: Option<String>,
+    kind: Option<String>,
+) -> Result<()> {
+    let min_time = match since {
+        Some(s) => {
+            let secs = parse_duration(&s).ok_or_else(|| Fatal {
+                code: 2,
+                msg: format!("bad duration {s}. Use 30s, 15m, 2h or 7d."),
+            })?;
+            now_secs() - secs
+        }
+        None => 0,
+    };
+    let codec = Codec::new(&cfg.master_key()?);
+    let (conn, stop) = open_session(cfg).await?;
+    let reply = conn
+        .request(|id| ClientMsg::AuditPull {
+            id,
+            after: 0,
+            limit: 5000,
+        })
+        .await;
+    let _ = stop.send(true);
+    let (rows, devices) = match reply? {
+        ServerMsg::Audit { rows, devices, .. } => (rows, devices),
+        ServerMsg::Error { message, .. } => return fatal(1, message),
+        other => return fatal(1, format!("unexpected reply: {other:?}")),
+    };
+    for e in audit::open_rows(&codec, rows, &devices) {
+        if e.time < min_time
+            || kind.as_ref().is_some_and(|k| *k != e.kind)
+            || device
+                .as_ref()
+                .is_some_and(|d| *d != e.device && *d != e.device_name)
+        {
+            continue;
+        }
+        println!("{}", audit::line(&e));
+    }
+    Ok(())
+}
+
 pub async fn restore(cfg: &Config, path: &Path, version: Option<i64>) -> Result<()> {
     let (folder, _, rel) = locate(cfg, path)?;
     run_sync(
@@ -554,6 +613,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Cmd::Sync(a) => sync(&cfg, a).await,
         Cmd::Status { folder } => status(&cfg, folder).await,
         Cmd::History { path } => history(&cfg, &path).await,
+        Cmd::Log {
+            since,
+            device,
+            kind,
+        } => log(&cfg, since, device, kind).await,
         Cmd::Restore { path, version } => restore(&cfg, &path, version).await,
     }
     .context("")

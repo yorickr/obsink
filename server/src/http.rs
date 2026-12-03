@@ -39,6 +39,7 @@ pub async fn pair(State(state): S, Json(req): Json<PairReq>) -> Response {
     }
     let id = hex::encode(random::<[u8; 8]>());
     state.db.add_device(&id, &req.name, &req.pubkey, now_secs());
+    state.audit(&id, "pair", None, None, None);
     Json(PairResp { device_id: id }).into_response()
 }
 
@@ -107,9 +108,10 @@ pub async fn blob_put(
     Path(hash): Path<String>,
     body: Bytes,
 ) -> StatusCode {
-    if let Err(c) = authed(&state, &headers) {
-        return c;
-    }
+    let sess = match authed(&state, &headers) {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST;
     };
@@ -126,6 +128,13 @@ pub async fn blob_put(
         }
     }
     state.db.record_blob(&hash, body.len() as i64, now_secs());
+    state.audit(
+        &sess.device,
+        "blob_put",
+        Some(&hash),
+        None,
+        Some(body.len() as i64),
+    );
     StatusCode::NO_CONTENT
 }
 
