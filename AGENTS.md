@@ -40,11 +40,11 @@ The server shares the network of Pocket ID, so the issuer URL `http://localhost:
 ## Tests
 
 ```
-cd protocol && cargo test --features testkit
-cd server && cargo test
-cd cli && cargo test
+cargo test --workspace --features obsink-protocol/testkit
 cd plugin && npm install && npm test
 ```
+
+The three Rust crates are one Cargo workspace with one `Cargo.lock` and one `target/` at the repo root. Run the `cargo` commands from the repo root; add `-p obsink-protocol`, `-p obsink-server` or `-p obsink` to test one crate.
 
 - `protocol/`: round trip of the frame vectors, index entry checks, and the `auth.json` signature vectors.
 
@@ -75,7 +75,7 @@ cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
 cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
 ```
 
-The plugin integration test needs the server binary. It runs `cargo build` if `server/target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary. The CLI interop test needs the CLI binary. It runs `cargo build` in `cli/` if `cli/target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary.
+The plugin integration test needs the server binary. It runs `cargo build` in the repo root if `target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary (default `target/debug/obsink-server`). The CLI interop test needs the CLI binary. It runs `cargo build -p obsink` in the repo root if `target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary (default `target/debug/obsink`).
 
 ## Docs
 

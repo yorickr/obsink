@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startServer, startIssuer, oidcEnv, oidcLogin, makeClient, makeMaster, waitFor, settle, type TestServer, type TestClient, type TestIssuer } from "./harness";
 
-const cliDir = new URL("../../cli/", import.meta.url).pathname;
-const cliBin = process.env.OBSINK_CLI_BIN ?? join(cliDir, "target/debug/obsink");
-const serverBin = process.env.OBSINK_SERVER_BIN ?? new URL("../../server/target/debug/obsink-server", import.meta.url).pathname;
+const rootDir = new URL("../../", import.meta.url).pathname;
+const targetDir = process.env.CARGO_TARGET_DIR ?? join(rootDir, "target");
+const cliBin = process.env.OBSINK_CLI_BIN ?? join(targetDir, "debug/obsink");
+const serverBin = process.env.OBSINK_SERVER_BIN ?? join(targetDir, "debug/obsink-server");
 
 function ensureCli(): void {
   if (existsSync(cliBin)) return;
-  execFileSync("cargo", ["build"], { cwd: cliDir, stdio: "inherit" });
+  execFileSync("cargo", ["build", "-p", "obsink"], { cwd: rootDir, stdio: "inherit" });
 }
 
 interface Cli {

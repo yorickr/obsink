@@ -38,32 +38,22 @@ cp "{{config_root}}/plugin/main.js" "{{config_root}}/plugin/manifest.json" "$des
 '''
 
 [tasks."build:cli"]
-dir = "cli"
-run = "cargo build --release"
+run = "cargo build --release -p obsink"
 
 [tasks.cli]
 depends = ["build:cli"]
 dir = "{{cwd}}"
-run = "{{config_root}}/cli/target/release/obsink"
+run = "{{config_root}}/target/release/obsink"
 
 [tasks."clean:plugin"]
 dir = "plugin"
 run = "rm -rf node_modules dist main.js"
 
-[tasks."clean:cli"]
-dir = "cli"
-run = "cargo clean"
-
-[tasks."clean:server"]
-dir = "server"
-run = "cargo clean"
-
-[tasks."clean:protocol"]
-dir = "protocol"
+[tasks."clean:cargo"]
 run = "cargo clean"
 
 [tasks."docker:nocache"]
 run = "docker compose build --no-cache"
 
 [tasks.clean]
-depends = ["clean:plugin", "clean:cli", "clean:server", "clean:protocol"]
+depends = ["clean:plugin", "clean:cargo"]

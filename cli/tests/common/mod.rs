@@ -10,12 +10,15 @@ pub fn server_bin() -> PathBuf {
     if let Ok(p) = std::env::var("OBSINK_SERVER_BIN") {
         return PathBuf::from(p);
     }
-    let dir = Path::new(SERVER_DIR);
-    let bin = dir.join("target/debug/obsink-server");
+    let root = Path::new(SERVER_DIR).join("..");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let bin = target.join("debug/obsink-server");
     if !bin.exists() {
         let st = Command::new("cargo")
-            .arg("build")
-            .current_dir(dir)
+            .args(["build", "-p", "obsink-server"])
+            .current_dir(&root)
             .status()
             .expect("cargo build server");
         assert!(st.success(), "server build failed");

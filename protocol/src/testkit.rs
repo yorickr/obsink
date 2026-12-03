@@ -1,7 +1,7 @@
 //! Helpers for tests that run the real server binary and the mock OIDC issuer.
 use crate::stdout::{ISSUER, LISTENING, PAIRING_CODE};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 pub fn free_port() -> u16 {
@@ -72,13 +72,17 @@ impl Drop for Issuer {
 }
 
 /// Starts the mock OpenID Connect issuer from `server/examples/mock_issuer.rs`.
-/// Builds it in `server_dir` when it is missing.
+/// Builds it from the workspace root above `server_dir` when it is missing.
 pub fn issuer(server_dir: &Path) -> Issuer {
-    let bin = server_dir.join("target/debug/examples/mock_issuer");
+    let root = server_dir.join("..");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let bin = target.join("debug/examples/mock_issuer");
     if !bin.exists() {
         let st = Command::new("cargo")
-            .args(["build", "--example", "mock_issuer"])
-            .current_dir(server_dir)
+            .args(["build", "-p", "obsink-server", "--example", "mock_issuer"])
+            .current_dir(&root)
             .status()
             .expect("cargo build mock issuer");
         assert!(st.success(), "mock issuer build failed");

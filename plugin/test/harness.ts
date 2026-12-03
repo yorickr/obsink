@@ -29,8 +29,9 @@ export interface TestServer {
   halt(signal?: NodeJS.Signals): Promise<void>;
 }
 
-const serverDir = new URL("../../server/", import.meta.url).pathname;
-const bin = process.env.OBSINK_SERVER_BIN ?? join(serverDir, "target/debug/obsink-server");
+export const rootDir = new URL("../../", import.meta.url).pathname;
+const targetDir = process.env.CARGO_TARGET_DIR ?? join(rootDir, "target");
+const bin = process.env.OBSINK_SERVER_BIN ?? join(targetDir, "debug/obsink-server");
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -42,14 +43,14 @@ function freePort(): Promise<number> {
   });
 }
 
-const issuerBin = join(serverDir, "target/debug/examples/mock_issuer");
+const issuerBin = join(targetDir, "debug/examples/mock_issuer");
 
 export function ensureServerBinary(): void {
   if (existsSync(bin) && existsSync(issuerBin)) return;
   try {
-    execFileSync("cargo", ["build", "--bins", "--examples"], { cwd: serverDir, stdio: "inherit" });
+    execFileSync("cargo", ["build", "-p", "obsink-server", "-p", "obsink", "--bins", "--examples"], { cwd: rootDir, stdio: "inherit" });
   } catch {
-    execFileSync("mise", ["exec", "--", "cargo", "build", "--bins", "--examples"], { cwd: serverDir, stdio: "inherit" });
+    execFileSync("mise", ["exec", "--", "cargo", "build", "-p", "obsink-server", "-p", "obsink", "--bins", "--examples"], { cwd: rootDir, stdio: "inherit" });
   }
 }
 
