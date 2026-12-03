@@ -1,28 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { parse } from "yaml";
-import { startServer, makeClient, makeMaster, waitFor, settle, indexed, livePaths, FakeFS, FoldingFS, type TestServer, type TestClient } from "./harness";
+import { makeClient, waitFor, settle, indexed, livePaths, type TestClient } from "./support/client";
+import { useCluster } from "./support/cluster";
+import { FakeFS, FoldingFS } from "./support/fs";
 
-let server: TestServer;
-let master: Uint8Array;
-const clients: TestClient[] = [];
-
-async function group(names: string[], fss: FakeFS[] = []): Promise<TestClient[]> {
-  const out: TestClient[] = [];
-  for (const [i, n] of names.entries()) out.push(await makeClient(server, n, master, { fs: fss[i] }));
-  clients.push(...out);
-  await waitFor(() => out.every((c) => c.engine.connected), "all connected");
-  return out;
-}
-
-async function offline(...cs: TestClient[]): Promise<void> {
-  for (const c of cs) c.engine.pause();
-  await waitFor(() => cs.every((c) => !c.engine.connected), "offline");
-}
-
-function resumeAll(...cs: TestClient[]): void {
-  for (const c of cs) c.engine.resume();
-}
+const cl = useCluster();
 
 async function converged(cs: TestClient[], ms = 30000): Promise<void> {
   const same = () => {
@@ -39,22 +22,12 @@ function folded(paths: string[]): string[] {
   return paths.map((p) => p.toLowerCase());
 }
 
-beforeEach(async () => {
-  server = await startServer();
-  master = await makeMaster();
-});
-
-afterEach(async () => {
-  for (const c of clients.splice(0)) await c.stop().catch(() => {});
-  server.stop();
-});
-
 describe("concurrent edits", () => {
   it("reports no unsynced file after a note is created and deleted while offline", async () => {
-    const [a, b] = await group(["A", "B"]);
+    const [a, b] = await cl.group(["A", "B"]);
     a.fs.userWrite("keep.md", "keep");
     await waitFor(() => b.fs.text("keep.md") === "keep" && indexed(b, "keep.md"), "base on B");
-    await offline(b);
+    await cl.offline(b);
     b.fs.userWrite("gone.md", "short lived");
     await settle(100);
     b.fs.userRemove("gone.md");
@@ -67,16 +40,16 @@ describe("concurrent edits", () => {
   });
 
   it("duplicates the replaced text when two devices rewrite the same large note", async () => {
-    const [a, b] = await group(["A", "B"]);
+    const [a, b] = await cl.group(["A", "B"]);
     const base = Array.from({ length: 150 }, (_, i) => `alpha beta gamma ${i}`).join("\n") + "\n";
     a.fs.userWrite("big.md", base);
     await waitFor(() => b.fs.text("big.md") === base && indexed(b, "big.md"), "base on B");
     await settle(300);
-    await offline(a, b);
+    await cl.offline(a, b);
     a.fs.userWrite("big.md", base.replaceAll("alpha", "ALPHA"));
     b.fs.userWrite("big.md", base.replaceAll("alpha", "first"));
     await settle(400);
-    resumeAll(a, b);
+    cl.resumeAll(a, b);
     await converged([a, b]);
     const lines = a.fs.text("big.md")!.split("\n").filter(Boolean);
     expect(lines.length).toBe(150);
@@ -85,19 +58,19 @@ describe("concurrent edits", () => {
   });
 
   it("replaces the middle section whole above DIFF_LIMIT, so both rewrites stay", async () => {
-    const [a, b] = await group(["A", "B"]);
+    const [a, b] = await cl.group(["A", "B"]);
     const base = Array.from({ length: 9000 }, (_, i) => `line ${i} of a very long note`).join("\n") + "\n";
     expect(base.length * 2).toBeGreaterThan(400_000);
     a.fs.userWrite("huge.md", base);
     await waitFor(() => b.fs.text("huge.md") === base && indexed(b, "huge.md"), "base on B", 30000);
     await settle(300);
-    await offline(a, b);
+    await cl.offline(a, b);
     const left = base.replaceAll("line", "LINE");
     const right = base.replaceAll("line", "> line");
     a.fs.userWrite("huge.md", left);
     b.fs.userWrite("huge.md", right);
     await settle(1000);
-    resumeAll(a, b);
+    cl.resumeAll(a, b);
     await converged([a, b], 60000);
     const merged = a.fs.text("huge.md")!;
     expect(merged.length).toBeGreaterThan(base.length * 1.9);
@@ -106,8 +79,8 @@ describe("concurrent edits", () => {
   }, 120000);
 
   it("keeps all 100 notes when two offline devices create 50 notes with the same paths", async () => {
-    const [a, b] = await group(["A", "B"]);
-    await offline(a, b);
+    const [a, b] = await cl.group(["A", "B"]);
+    await cl.offline(a, b);
     for (let i = 0; i < 50; i++) {
       a.fs.userWrite(`same/n${i}.md`, `from A ${i}`);
       b.fs.userWrite(`same/n${i}.md`, `from B ${i}`);
@@ -129,19 +102,19 @@ describe("concurrent edits", () => {
 
   it("keeps both texts when a fresh device holds a note at the path of a synced note", async () => {
     const fb = new FakeFS();
-    const [a] = await group(["A"]);
+    const [a] = await cl.group(["A"]);
     a.fs.userWrite("fresh.md", "from A");
     await waitFor(() => indexed(a, "fresh.md"), "A indexed");
     fb.userWrite("fresh.md", "from B");
-    const b = await makeClient(server, "B", master, { fs: fb });
-    clients.push(b);
+    const b = await makeClient(cl.server, "B", cl.master, { fs: fb });
+    cl.track(b);
     await waitFor(() => a.fs.paths().length === 2 && b.fs.paths().length === 2, "both notes on both devices", 10000);
     await converged([a, b]);
     expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual(["from A", "from B"]);
   });
 
   it("converges after a swap on one device and a chained rename on the other, in 20 rounds", async () => {
-    const [a, b] = await group(["A", "B"]);
+    const [a, b] = await cl.group(["A", "B"]);
     const want: string[] = [];
     for (let i = 0; i < 20; i++) {
       a.fs.userWrite(`x${i}.md`, `X${i}`);
@@ -149,7 +122,7 @@ describe("concurrent edits", () => {
       want.push(`X${i}`, `Y${i}`);
       await waitFor(() => b.fs.text(`x${i}.md`) === `X${i}` && b.fs.text(`y${i}.md`) === `Y${i}` && indexed(b, `x${i}.md`) && indexed(b, `y${i}.md`), "base on B");
       await settle(300);
-      await offline(a, b);
+      await cl.offline(a, b);
       a.fs.userRename(`x${i}.md`, `t${i}.md`);
       await settle(100);
       a.fs.userRename(`y${i}.md`, `x${i}.md`);
@@ -159,7 +132,7 @@ describe("concurrent edits", () => {
       await settle(100);
       b.fs.userRename(`x${i}.md`, `y${i}.md`);
       await settle(400);
-      resumeAll(a, b);
+      cl.resumeAll(a, b);
       await converged([a, b], 8000);
       expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual([...want].sort());
       expect(new Set(folded(a.fs.paths())).size).toBe(a.fs.paths().length);
@@ -169,9 +142,9 @@ describe("concurrent edits", () => {
   it("syncs the rename of a folder with 1000 files", async () => {
     const fa = new FakeFS();
     for (let i = 0; i < 1000; i++) fa.userWrite(`dir/f${i}.md`, `note ${i}`);
-    const a = await makeClient(server, "A", master, { fs: fa });
-    const b = await makeClient(server, "B", master);
-    clients.push(a, b);
+    const a = await makeClient(cl.server, "A", cl.master, { fs: fa });
+    const b = await makeClient(cl.server, "B", cl.master);
+    cl.track(a, b);
     await waitFor(() => b.fs.paths().length === 1000 && livePaths(b).length === 1000 && [...b.engine.files.values()].every((r) => r.rev > 0), "1000 notes on B", 90000);
     await settle(500);
     for (let i = 0; i < 1000; i++) a.fs.userRename(`dir/f${i}.md`, `dir2/f${i}.md`);
@@ -184,9 +157,9 @@ describe("concurrent edits", () => {
     const fa = new FakeFS();
     fa.userWrite("Dup.md", "upper");
     fa.userWrite("dup.md", "lower");
-    const a = await makeClient(server, "A", master, { fs: fa });
-    const b = await makeClient(server, "B", master, { fs: new FoldingFS() });
-    clients.push(a, b);
+    const a = await makeClient(cl.server, "A", cl.master, { fs: fa });
+    const b = await makeClient(cl.server, "B", cl.master, { fs: new FoldingFS() });
+    cl.track(a, b);
     await waitFor(() => b.fs.paths().length === 2, "two notes on B", 10000);
     await settle(1000);
     expect(b.fs.paths().map((p) => b.fs.text(p)).sort()).toEqual(["lower", "upper"]);
@@ -194,7 +167,7 @@ describe("concurrent edits", () => {
   });
 
   it("applies a case-only rename on a case-sensitive and on a case-insensitive device", async () => {
-    const [a, b] = await group(["A", "B"], [new FakeFS(), new FoldingFS()]);
+    const [a, b] = await cl.group(["A", "B"], [new FakeFS(), new FoldingFS()]);
     a.fs.userWrite("Note.md", "content");
     await waitFor(() => b.fs.text("Note.md") === "content" && indexed(b, "Note.md"), "base on B");
     await settle(300);
@@ -208,7 +181,7 @@ describe("concurrent edits", () => {
   });
 
   it("keeps one of the two arrays when both devices change the same tags list", async () => {
-    const [a, b] = await group(["A", "B"]);
+    const [a, b] = await cl.group(["A", "B"]);
     const doc = (tags: string) => `---\ntags: [${tags}]\n---\nbody\n`;
     a.fs.userWrite("fm.md", doc("a"));
     await waitFor(() => !!b.fs.text("fm.md") && indexed(b, "fm.md"), "base on B");
@@ -216,11 +189,11 @@ describe("concurrent edits", () => {
     let current = "a";
     for (let round = 0; round < 8; round++) {
       await settle(300);
-      await offline(a, b);
+      await cl.offline(a, b);
       a.fs.userWrite("fm.md", doc(`${current}, ax${round}`));
       b.fs.userWrite("fm.md", doc(`${current}, bx${round}`));
       await settle(400);
-      resumeAll(a, b);
+      cl.resumeAll(a, b);
       const tagsOf = (c: TestClient): string => {
         try {
           return JSON.stringify(parse(c.fs.text("fm.md")!.split("---")[1]).tags);
@@ -265,10 +238,8 @@ describe("random operation lists", () => {
     async () => {
       await fc.assert(
         fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 10 }), async (ops) => {
-          server.stop();
-          for (const c of clients.splice(0)) await c.stop().catch(() => {});
-          server = await startServer();
-          const cs = await group(["A", "B", "C"]);
+          await cl.reset();
+          const cs = await cl.group(["A", "B", "C"]);
           const base = ["base1.md", "base2.md", "dir/base3.md"];
           let n = 0;
           const created = new Set<string>();
@@ -282,7 +253,7 @@ describe("random operation lists", () => {
           await waitFor(() => cs.every((c) => base.every((p) => c.fs.text(p)?.startsWith("T") && indexed(c, p))), "base everywhere", 15000);
           await settle(300);
           for (const [i, c] of cs.entries()) for (const p of base) model[i].set(p.toLowerCase(), cs[0].fs.text(p)!.trim());
-          await offline(...cs);
+          await cl.offline(...cs);
           for (const op of ops) {
             const fs = cs[op.d].fs;
             const m = model[op.d];
@@ -314,7 +285,7 @@ describe("random operation lists", () => {
             await settle(60);
           }
           await settle(400);
-          resumeAll(...cs);
+          cl.resumeAll(...cs);
           await converged(cs, 40000);
           const paths = cs[0].fs.paths();
           expect(new Set(folded(paths)).size).toBe(paths.length);

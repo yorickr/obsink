@@ -1,60 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { SodiumCodec } from "../src/crypto";
-import {
-  startServer,
-  startIssuer,
-  oidcEnv,
-  oidcLogin,
-  makeClient,
-  makeMaster,
-  waitFor,
-  settle,
-  indexed,
-  fileId,
-  idbBody,
-  gatedHttp,
-  countingSocket,
-  rawClient,
-  sql,
-  FakeFS,
-  type TestServer,
-  type TestClient,
-  type TestIssuer,
-} from "./harness";
+import { sql } from "./support/server";
+import { withOidc } from "./support/issuer";
+import { oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
+import { useCluster } from "./support/cluster";
+import { rawClient } from "./support/raw";
 
-let server: TestServer;
-let master: Uint8Array;
-const clients: TestClient[] = [];
-
-async function pairOf(): Promise<[TestClient, TestClient]> {
-  const a = await makeClient(server, "A", master);
-  const b = await makeClient(server, "B", master);
-  clients.push(a, b);
-  await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
-  return [a, b];
-}
-
-async function offline(c: TestClient): Promise<void> {
-  c.engine.pause();
-  await waitFor(() => !c.engine.connected, c.name + " offline");
-}
-
-beforeEach(async () => {
-  server = await startServer();
-  master = await makeMaster();
-});
-
-afterEach(async () => {
-  for (const c of clients.splice(0)) await c.stop().catch(() => {});
-  server.stop();
-});
+const cl = useCluster();
 
 describe("long-offline device", () => {
   it("does not revert newer remote edits when an old disk copy meets fresh client state", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("stale.md", "version one");
     await waitFor(() => b.fs.text("stale.md") === "version one", "v1 on B");
     const old = b.fs.clone();
@@ -64,19 +23,19 @@ describe("long-offline device", () => {
     expect(await a.engine.compactNow("stale.md")).toBe(true);
     await b.stop();
     const auth = (b.engine as any).o.auth;
-    const c = await makeClient(server, "C", master, { fs: old, auth });
-    clients.push(c);
+    const c = await makeClient(cl.server, "C", cl.master, { fs: old, auth });
+    cl.track(c);
     await settle(2500);
     expect(a.fs.text("stale.md")).toContain("two, newer");
     expect(c.fs.text("stale.md")).toContain("two, newer");
   });
 
   it("removes a file on A that B deleted while A edited it offline, and keeps A's edits only in IndexedDB", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("del.md", "base");
     await waitFor(() => b.fs.text("del.md") === "base" && indexed(b, "del.md"), "base on B");
     const id = fileId(a, "del.md");
-    await offline(a);
+    await cl.offline(a);
     b.fs.userRemove("del.md");
     a.fs.userWrite("del.md", "base plus offline edit of A");
     await settle(300);
@@ -90,11 +49,11 @@ describe("long-offline device", () => {
   });
 
   it("loses B's offline edits when A deletes the file", async () => {
-    const [a, b] = await pairOf();
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("rev.md", "base");
     await waitFor(() => b.fs.text("rev.md") === "base" && indexed(b, "rev.md"), "base on B");
     const id = fileId(b, "rev.md");
-    await offline(b);
+    await cl.offline(b);
     a.fs.userRemove("rev.md");
     await waitFor(() => [...a.engine.files.values()].some((r) => r.file === id && r.deleted && r.rev > 0), "tombstone indexed");
     b.fs.userWrite("rev.md", "base plus offline edit of B");
@@ -109,15 +68,15 @@ describe("long-offline device", () => {
 
   it("overwrites an attachment that was edited offline with the remote one and makes no conflict copy", async () => {
     const gate = gatedHttp();
-    const a = await makeClient(server, "A", master, { http: gate.http });
-    const b = await makeClient(server, "B", master);
-    clients.push(a, b);
+    const a = await makeClient(cl.server, "A", cl.master, { http: gate.http });
+    const b = await makeClient(cl.server, "B", cl.master);
+    cl.track(a, b);
     await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
     const base = new Uint8Array(3000).map((_, i) => i % 251);
     a.fs.userWrite("att/pic.png", base);
     await waitFor(() => b.fs.files.has("att/pic.png") && indexed(a, "att/pic.png"), "blob on B");
     await settle(300);
-    await offline(a);
+    await cl.offline(a);
     gate.down = true;
     const mine = new Uint8Array(3000).fill(1);
     a.fs.userWrite("att/pic.png", mine);
@@ -136,8 +95,8 @@ describe("long-offline device", () => {
 
   it("sends one message per update after a very old log without snapshot, and compacts later", async () => {
     const count = 2000;
-    const a = await makeClient(server, "A", master);
-    clients.push(a);
+    const a = await makeClient(cl.server, "A", cl.master);
+    cl.track(a);
     await waitFor(() => a.engine.connected, "A connected");
     a.fs.userWrite("log.md", "x");
     await waitFor(() => indexed(a, "log.md"), "indexed");
@@ -147,22 +106,22 @@ describe("long-offline device", () => {
     const auth = (a.engine as any).o.auth;
     await a.stop();
 
-    const codec = await SodiumCodec.create(master);
+    const codec = await SodiumCodec.create(cl.master);
     const doc = new Y.Doc();
     Y.applyUpdate(doc, state);
     const updates: Uint8Array[] = [];
     doc.on("update", (u: Uint8Array) => updates.push(u));
     const body = doc.getText("body");
     for (let i = 0; i < count; i++) body.insert(body.length, ".");
-    const raw = await rawClient(server, auth);
+    const raw = await rawClient(cl.server, auth);
     for (let i = 0; i < count; i += 100) await Promise.all(updates.slice(i, i + 100).map((u) => raw.push(id, codec.seal("update", id, u))));
     raw.close();
-    expect(sql(server, `select seq from docseq where doc_id = '${id}'`)).toBe(String(count + 1));
-    expect(sql(server, "select count(*) from snapshots")).toBe("0");
+    expect(sql(cl.server, `select seq from docseq where doc_id = '${id}'`)).toBe(String(count + 1));
+    expect(sql(cl.server, "select count(*) from snapshots")).toBe("0");
 
     const frames = countingSocket();
-    const b = await makeClient(server, "B", master, { WebSocketCtor: frames.Ctor });
-    clients.push(b);
+    const b = await makeClient(cl.server, "B", cl.master, { WebSocketCtor: frames.Ctor });
+    cl.track(b);
     await waitFor(() => b.fs.text("log.md")?.length === count + 1, "B has the text", 60000);
     expect(frames.received["update"]).toBeGreaterThanOrEqual(count + 1);
     expect(frames.received["snapshot"] ?? 0).toBe(0);
@@ -173,8 +132,8 @@ describe("long-offline device", () => {
   }, 120000);
 
   it("starts compaction after 10 updates for a doc that never had a snapshot, not after 200", async () => {
-    const a = await makeClient(server, "A", master);
-    clients.push(a);
+    const a = await makeClient(cl.server, "A", cl.master);
+    cl.track(a);
     await waitFor(() => a.engine.connected, "A connected");
     a.fs.userWrite("young.md", "x");
     await waitFor(() => indexed(a, "young.md"), "indexed");
@@ -186,16 +145,15 @@ describe("long-offline device", () => {
   });
 
   it("keeps an attachment edit made offline on a device when the file was deleted elsewhere and its blob collected", async () => {
-    server.stop();
-    server = await startServer({ OBSINK_BLOB_RETENTION_DAYS: "0", OBSINK_GC_INTERVAL_SECS: "1" });
-    const [a, b] = await pairOf();
+    await cl.replaceServer({ OBSINK_BLOB_RETENTION_DAYS: "0", OBSINK_GC_INTERVAL_SECS: "1" });
+    const [a, b] = await cl.pairOf();
     a.fs.userWrite("gc/pic.png", new Uint8Array(2000).fill(7));
     await waitFor(() => b.fs.files.has("gc/pic.png") && indexed(a, "gc/pic.png"), "blob on B");
     await settle(300);
-    expect(readdirSync(join(server.dir, "blobs")).length).toBe(1);
-    await offline(b);
+    expect(readdirSync(join(cl.server.dir, "blobs")).length).toBe(1);
+    await cl.offline(b);
     a.fs.userRemove("gc/pic.png");
-    await waitFor(() => readdirSync(join(server.dir, "blobs")).length === 0, "blob collected", 10000);
+    await waitFor(() => readdirSync(join(cl.server.dir, "blobs")).length === 0, "blob collected", 10000);
     const edit = new Uint8Array(2000).fill(8);
     b.fs.userWrite("gc/pic.png", edit);
     await settle(300);
@@ -208,25 +166,19 @@ describe("long-offline device", () => {
 });
 
 describe("auth expiry while offline", () => {
-  let issuer: TestIssuer | null = null;
-  afterEach(() => {
-    issuer?.stop();
-    issuer = null;
-  });
-
   it("asks to log in again and completes the push after the login", async () => {
-    issuer = await startIssuer();
-    server.stop();
-    server = await startServer({ ...oidcEnv(issuer), OBSINK_SESSION_TTL_SECS: "3" });
+    const { issuer, env } = await withOidc();
+    cl.onCleanup(() => issuer.stop());
+    await cl.replaceServer({ ...env, OBSINK_SESSION_TTL_SECS: "3" });
     const tokens = new Map<string, string>();
-    const auth = await oidcLogin(server, "A", tokens);
-    const a = await makeClient(server, "A", master, { auth });
-    const b = await makeClient(server, "B", master);
-    clients.push(a, b);
+    const auth = await oidcLogin(cl.server, "A", tokens);
+    const a = await makeClient(cl.server, "A", cl.master, { auth });
+    const b = await makeClient(cl.server, "B", cl.master);
+    cl.track(a, b);
     await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
     a.fs.userWrite("auth.md", "one");
     await waitFor(() => b.fs.text("auth.md") === "one" && indexed(a, "auth.md"), "base on B");
-    await offline(a);
+    await cl.offline(a);
     await fetch(`${issuer.url}/revoke-refresh`, { method: "POST" });
     await settle(2200);
     a.fs.userWrite("auth.md", "one two");
@@ -236,7 +188,7 @@ describe("auth expiry while offline", () => {
     await waitFor(() => a.details.includes("error:log in again"), "log in again", 10000);
     expect(a.engine.connected).toBe(false);
     expect(b.fs.text("auth.md")).toBe("one");
-    await oidcLogin(server, "A", tokens);
+    await oidcLogin(cl.server, "A", tokens);
     a.engine.reconnectNow();
     await waitFor(() => a.engine.connected, "A connected again");
     await waitFor(() => b.fs.text("auth.md") === "one two" && b.fs.text("offline-new.md") === "created while logged out", "push complete on B");
