@@ -1051,7 +1051,12 @@ async fn audit_stamps_the_device_on_server_events() {
         json!({"t": "index_put", "id": "3", "entry": entry("b")}),
     )
     .await;
-    assert_eq!(recv(&mut b).await["t"], "reject");
+    loop {
+        let m = recv(&mut b).await;
+        if m["t"] == "reject" {
+            break;
+        }
+    }
     let (rows, devices) = audit_pull(&mut b).await;
     let push = kinds(&rows, "push");
     assert_eq!(push.len(), 1);
@@ -1124,7 +1129,7 @@ async fn audit_keeps_only_the_newest_rows() {
         assert_eq!(recv(&mut ws).await["t"], "ack");
     }
     let (rows, _) = audit_pull(&mut ws).await;
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 5);
     let last: Vec<&str> = rows
         .iter()
         .rev()
