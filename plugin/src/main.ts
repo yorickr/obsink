@@ -425,7 +425,10 @@ class SyncSettingTab extends PluginSettingTab {
     const el = this.containerEl;
     el.empty();
     const p = this.plugin;
+    this.offPlugins?.();
+    this.offPlugins = null;
 
+    new Setting(el).setName("Server").setHeading();
     new Setting(el).setName("Server URL").setDesc("Address of the relay server, for example https://sync.example.com").addText((t) =>
       t.setValue(p.settings.serverUrl).onChange(async (v) => {
         p.settings.serverUrl = v.trim();
@@ -444,7 +447,10 @@ class SyncSettingTab extends PluginSettingTab {
     const authEl = el.createDiv();
     this.renderAuth(authEl);
     if (!p.authConfig && p.settings.serverUrl && (!p.deviceId || p.loginNeeded)) this.loadConfig(authEl);
-    this.renderRest(el);
+    if (!p.deviceId || p.loginNeeded || !p.masterKey) return;
+    this.renderSync(el);
+    this.renderPlugins(el);
+    this.renderDanger(el);
   }
 
   private loadConfig(authEl: HTMLElement): void {
@@ -460,7 +466,7 @@ class SyncSettingTab extends PluginSettingTab {
     el.empty();
     const p = this.plugin;
     const paired = !!p.deviceId;
-    if (paired && !p.loginNeeded) return this.renderDevice(el);
+    if (paired && !p.loginNeeded) return this.renderUnlock(el);
     if (this.authError) el.createEl("p", { text: this.authError });
     const cfg = p.authConfig;
     if (!cfg) return;
@@ -500,53 +506,56 @@ class SyncSettingTab extends PluginSettingTab {
     }
   }
 
-  private renderDevice(el: HTMLElement): void {
+  private renderUnlock(el: HTMLElement): void {
     const p = this.plugin;
-    if (!p.masterKey) {
-      new Setting(el)
-        .setName("Passphrase")
-        .setDesc("Encrypts your vault. The first device sets it. The server never receives it. Losing it means losing the data.")
-        .addText((t) => {
-          t.inputEl.type = "password";
-          t.onChange((v) => (this.passphrase = v));
-        });
-      new Setting(el).addButton((b) =>
-        b.setButtonText("Unlock and start sync").setCta().onClick(async () => {
-          try {
-            await p.unlock(this.passphrase);
-            await p.startEngine();
-            new Notice("Sync started");
-            this.display();
-          } catch (e) {
-            new Notice((e as Error).message);
-          }
-        }),
-      );
-      return;
-    }
+    if (p.masterKey) return;
+    new Setting(el)
+      .setName("Passphrase")
+      .setDesc("Encrypts your vault. The first device sets it. The server never receives it. Losing it means losing the data.")
+      .addText((t) => {
+        t.inputEl.type = "password";
+        t.onChange((v) => (this.passphrase = v));
+      });
+    new Setting(el).addButton((b) =>
+      b.setButtonText("Unlock and start sync").setCta().onClick(async () => {
+        try {
+          await p.unlock(this.passphrase);
+          await p.startEngine();
+          new Notice("Sync started");
+          this.display();
+        } catch (e) {
+          new Notice((e as Error).message);
+        }
+      }),
+    );
+  }
+
+  private renderSync(el: HTMLElement): void {
+    const p = this.plugin;
+    new Setting(el).setName("Sync").setHeading();
     const how = p.method === "oidc" ? "Logged in with single sign-on" : "Paired with a device key";
     const device = new Setting(el).setName("This device").setDesc(`${how} and unlocked.`);
-    void crypto.subtle.digest("SHA-256", new Uint8Array(p.masterKey)).then((h) => {
+    void crypto.subtle.digest("SHA-256", new Uint8Array(p.masterKey!)).then((h) => {
       device.setDesc(`${how} and unlocked. Key fingerprint: ${toHex(new Uint8Array(h)).slice(0, 16)}`);
     });
     device.addButton((b) =>
-      b.setButtonText("Reconnect").onClick(() => {
-        if (p.settings.paused) return;
-        if (p.engine) p.engine.reconnectNow();
-        else void p.startEngine();
-      }),
-    ).addButton((b) =>
       b.setButtonText(p.settings.paused ? "Resume sync" : "Pause sync").onClick(async () => {
         if (p.settings.paused) await p.resumeSync();
         else await p.pauseSync();
         this.display();
       }),
     ).addButton((b) =>
-      b.setButtonText("Forget this device").setWarning().onClick(async () => {
-        await p.forget();
-        this.display();
+      b.setButtonText("Reconnect").onClick(() => {
+        if (p.settings.paused) return;
+        if (p.engine) p.engine.reconnectNow();
+        else void p.startEngine();
       }),
     );
+  }
+
+  private renderDanger(el: HTMLElement): void {
+    const p = this.plugin;
+    new Setting(el).setName("Danger zone").setHeading();
     new Setting(el)
       .setName("Reset sync state")
       .setDesc("Deletes the local sync state and uploads the whole vault again. Use this after the server data was deleted. Keeps the pairing and the passphrase.")
@@ -577,10 +586,29 @@ class SyncSettingTab extends PluginSettingTab {
           this.display();
         }),
       );
+    new Setting(el)
+      .setName("Forget this device")
+      .setDesc("Deletes the pairing and the passphrase from this device.")
+      .addButton((b) =>
+        b.setButtonText("Forget this device").setWarning().onClick(async () => {
+          await p.forget();
+          this.display();
+        }),
+      );
   }
 
-  private renderRest(el: HTMLElement): void {
+  private renderPlugins(el: HTMLElement): void {
     const p = this.plugin;
+    new Setting(el).setName("Plugins").setHeading();
+    new Setting(el)
+      .setName("Plugin settings kept on this device")
+      .setDesc("One per line as plugin-id: key.path. These keys of the plugin's data.json do not sync.")
+      .addTextArea((t) =>
+        t.setValue(p.settings.localKeys).onChange(async (v) => {
+          p.settings.localKeys = v;
+          await p.saveSettings();
+        }),
+      );
     new Setting(el)
       .setName("Install and update plugins from other devices")
       .setDesc("Off by default. When on, this device sends and receives the files of the community plugins that run on it. A device with the passphrase can then run code on this device.")
@@ -653,20 +681,10 @@ class SyncSettingTab extends PluginSettingTab {
       }
     };
     drawPlugins();
-    this.offPlugins?.();
     const pm = (this.app as any).plugins;
     if (typeof pm?.on === "function" && typeof pm.offref === "function") {
       const ref = pm.on("changed", drawPlugins);
       this.offPlugins = () => pm.offref(ref);
     }
-    new Setting(el)
-      .setName("Plugin settings kept on this device")
-      .setDesc("One per line as plugin-id: key.path. These keys of the plugin's data.json do not sync.")
-      .addTextArea((t) =>
-        t.setValue(p.settings.localKeys).onChange(async (v) => {
-          p.settings.localKeys = v;
-          await p.saveSettings();
-        }),
-      );
   }
 }
