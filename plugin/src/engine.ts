@@ -1010,11 +1010,12 @@ export class SyncEngine {
     return [...ids];
   }
 
-  /** Call after the user turns sync of one plugin on or off. On: uploads the local files and installs the server bundle. */
-  async pluginToggled(id: string): Promise<void> {
-    if (!this.o.settings().pluginSync(id)) return;
+  /** Call after the user turns plugin sync on or off. For each plugin that now syncs: uploads the local files and installs the server bundle. */
+  async pluginToggled(ids: string[]): Promise<void> {
+    const on = ids.filter((id) => this.o.settings().pluginSync(id));
+    if (!on.length) return;
     await this.scan();
-    await this.lock("bundle:" + id, () => this.applyBundle(id));
+    for (const id of on) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((e) => this.log("plugin bundle failed", id, e));
   }
 
   notifyRenamed(from: string, to: string): void {

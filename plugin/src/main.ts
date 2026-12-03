@@ -562,11 +562,17 @@ class SyncSettingTab extends PluginSettingTab {
         t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
           p.settings.syncPluginCode = v;
           await p.saveSettings();
-          p.reloader?.refresh();
           drawPlugins();
+          await p.engine?.pluginToggled(p.engine.remotePlugins());
+          await installed();
         }),
       );
     const list = el.createDiv();
+    const installed = async () => {
+      await (this.app as any).plugins?.loadManifests?.();
+      p.reloader?.refresh();
+      drawPlugins();
+    };
     const drawPlugins = () => {
       list.empty();
       if (!p.settings.syncPluginCode) return;
@@ -584,8 +590,8 @@ class SyncSettingTab extends PluginSettingTab {
               const rest = p.settings.excludedPlugins.filter((x) => x !== id);
               p.settings.excludedPlugins = v ? rest : [...rest, id];
               await p.saveSettings();
-              await p.engine?.pluginToggled(id);
-              p.reloader?.refresh();
+              await p.engine?.pluginToggled([id]);
+              await installed();
             }),
           );
       }
