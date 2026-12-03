@@ -91,6 +91,22 @@ describe("plugin bundles", () => {
     expect(log).toContain("removing foo");
   });
 
+  it("deletes a plugin with its data.json on all devices", async () => {
+    const { h: ha, log: la } = hooks();
+    const a = await client("A", { syncPluginCode: true, plugins: ha });
+    const { h: hb, log: lb } = hooks();
+    const b = await client("B", { syncPluginCode: true, plugins: hb });
+    install(a, "1.0.0");
+    a.fs.userWrite(P + "data.json", JSON.stringify({ x: 1 }));
+    await waitFor(() => version(b) === "1.0.0" && !!b.fs.text(P + "data.json"), "plugin on B");
+    await a.engine.deletePlugin("foo");
+    expect(la).toContain("removing foo");
+    expect([...a.fs.files.keys()].filter((p) => p.startsWith(P))).toEqual([]);
+    await waitFor(() => ![...b.fs.files.keys()].some((p) => p.startsWith(P)), "plugin gone on B");
+    expect(lb).toContain("removing foo");
+    expect(a.engine.remotePlugins()).toEqual([]);
+  });
+
   it("keeps an excluded plugin out of sync on one device", async () => {
     const a = await client("A", { syncPluginCode: true });
     const excludedPlugins: string[] = [];

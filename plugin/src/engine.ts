@@ -1010,6 +1010,18 @@ export class SyncEngine {
     return [...ids];
   }
 
+  /** Deletes all files of one plugin, `data.json` included, here and on the server. Each device that syncs the plugin then removes it. */
+  async deletePlugin(id: string): Promise<void> {
+    await this.o.plugins?.removing(id);
+    for (const rec of [...this.files.values()]) {
+      if (rec.deleted || (pluginFileOf(rec.path)?.id ?? pluginSettingsOf(rec.path)) !== id) continue;
+      await this.lock(rec.file, async () => {
+        await this.removeLocal(rec);
+        await this.localDeleted(rec);
+      });
+    }
+  }
+
   /** Call after the user turns plugin sync on or off. For each plugin that now syncs: uploads the local files and installs the server bundle. */
   async pluginToggled(ids: string[]): Promise<void> {
     const on = ids.filter((id) => this.o.settings().pluginSync(id));
