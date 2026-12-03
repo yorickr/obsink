@@ -410,9 +410,15 @@ class SyncSettingTab extends PluginSettingTab {
   private passphrase = "";
   private urlTimer: ReturnType<typeof setTimeout> | null = null;
   private authError = "";
+  private offPlugins: (() => void) | null = null;
 
   constructor(app: App, private plugin: LiveVaultSync) {
     super(app, plugin);
+  }
+
+  hide(): void {
+    this.offPlugins?.();
+    this.offPlugins = null;
   }
 
   display(): void {
@@ -647,6 +653,12 @@ class SyncSettingTab extends PluginSettingTab {
       }
     };
     drawPlugins();
+    this.offPlugins?.();
+    const pm = (this.app as any).plugins;
+    if (typeof pm?.on === "function" && typeof pm.offref === "function") {
+      const ref = pm.on("changed", drawPlugins);
+      this.offPlugins = () => pm.offref(ref);
+    }
     new Setting(el)
       .setName("Plugin settings kept on this device")
       .setDesc("One per line as plugin-id: key.path. These keys of the plugin's data.json do not sync.")
