@@ -21,7 +21,10 @@ export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
 const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
 
 export interface ClassifyOptions {
+  /** Plugin code sync is on: the bundle files of every installed plugin classify, for upload. */
   pluginSync(id: string): boolean;
+  /** The plugin runs on this device: its bundle downloads and installs here. */
+  pluginRuns(id: string): boolean;
 }
 
 export interface Classified {

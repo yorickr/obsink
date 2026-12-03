@@ -266,7 +266,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   classifyOptions(): ClassifyOptions {
-    return { pluginSync: (id) => this.settings.syncPluginCode && this.runsHere(id) };
+    return { pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
   }
 
   async pauseSync(): Promise<void> {

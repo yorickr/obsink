@@ -38,10 +38,19 @@ function install(c: TestClient, version: string, code = "code " + version, id = 
   if (!on.includes(id)) c.fs.userWrite(ENABLED_PLUGINS, JSON.stringify([...on, id]));
 }
 
+/** A FakeFS with plugin `foo` installed but not turned on. */
+function installedFs(version: string, code = "code " + version): FakeFS {
+  const fs = new FakeFS();
+  fs.userWrite(P + "main.js", code);
+  fs.userWrite(P + "styles.css", ".x{}");
+  fs.userWrite(P + "manifest.json", JSON.stringify({ id: "foo", version }));
+  return fs;
+}
+
 const enabled = (c: TestClient): string[] => JSON.parse(c.fs.text(ENABLED_PLUGINS) ?? "[]");
 const shared = (c: TestClient): string[] => [...c.engine.sharedPlugins()].sort();
 /** What `PluginReloader.syncEnabled` runs: the plugin is installed and runs here. */
-const runs = (c: TestClient, id: string): boolean => c.fs.files.has(`.obsidian/plugins/${id}/manifest.json`) && (c.engine as any).o.settings().pluginSync(id);
+const runs = (c: TestClient, id: string): boolean => c.fs.files.has(`.obsidian/plugins/${id}/manifest.json`) && (c.engine as any).o.settings().pluginRuns(id);
 
 const version = (c: TestClient) => (c.fs.text(P + "manifest.json") ? JSON.parse(c.fs.text(P + "manifest.json")!).version : null);
 
@@ -281,6 +290,59 @@ describe("shared plugin list", () => {
     const b = await client("B", { syncPluginCode: true });
     await waitFor(() => shared(b).join() === "bar,foo", "shared list on B");
     expect(b.fs.files.has(ENABLED_PLUGINS)).toBe(false);
+  });
+});
+
+describe("upload of installed plugins", () => {
+  it("uploads a plugin that does not run here, and the other device does not install it", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const b = await client("B", { syncPluginCode: true, fs: installedFs("1.0.0") });
+    await waitFor(() => a.engine.remotePlugins().includes("foo"), "foo listed on A");
+    await waitFor(() => b.engine.summary().unsynced === 0, "B synced");
+    await settle(600);
+    expect(shared(a)).toEqual([]);
+    expect([...a.fs.files.keys()].some((p) => p.startsWith(P))).toBe(false);
+    expect([...b.fs.files.keys()].filter((p) => p.startsWith(P)).sort()).toEqual([P + "main.js", P + "manifest.json", P + "styles.css"]);
+  });
+
+  async function serverAt2(): Promise<{ a: TestClient; rev: number }> {
+    const a = await client("A", { syncPluginCode: true });
+    install(a, "2.0.0");
+    await waitFor(() => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "2.0.0 indexed");
+    return { a, rev: a.engine.recByPath(P + "manifest.json")!.rev };
+  }
+
+  it("does not upload an older version", async () => {
+    const { a, rev } = await serverAt2();
+    const b = await client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" }, fs: installedFs("1.0.0") });
+    await waitFor(() => b.engine.remotePlugins().includes("foo"), "foo listed on B");
+    await settle(800);
+    expect(a.engine.recByPath(P + "manifest.json")!.rev).toBe(rev);
+    expect(version(a)).toBe("2.0.0");
+    expect(version(b)).toBe("1.0.0");
+  });
+
+  it("uploads a newer version, manifest.json last, and the other device installs it", async () => {
+    const { a } = await serverAt2();
+    a.fs.writes.length = 0;
+    const b = await client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" }, fs: installedFs("3.0.0") });
+    await waitFor(() => version(a) === "3.0.0", "3.0.0 on A");
+    expect(a.fs.text(P + "main.js")).toBe("code 3.0.0");
+    const w = a.fs.writes.filter((p) => p.startsWith(P));
+    expect(w[w.length - 1]).toBe(P + "manifest.json");
+    expect(version(b)).toBe("3.0.0");
+  });
+
+  it("does not upload the same version with other bytes", async () => {
+    const { a, rev } = await serverAt2();
+    const mainRev = a.engine.recByPath(P + "main.js")!.rev;
+    const b = await client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" }, fs: installedFs("2.0.0", "changed") });
+    await waitFor(() => b.engine.remotePlugins().includes("foo"), "foo listed on B");
+    b.fs.userWrite(P + "main.js", "changed again");
+    await settle(800);
+    expect(a.engine.recByPath(P + "main.js")!.rev).toBe(mainRev);
+    expect(a.engine.recByPath(P + "manifest.json")!.rev).toBe(rev);
+    expect(a.fs.text(P + "main.js")).toBe("code 2.0.0");
   });
 });
 
