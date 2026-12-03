@@ -1,4 +1,6 @@
-use obsink_protocol::frames::{Entry, VersionInfo};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use obsink_protocol::frames::{AuditDevice, AuditRow, Entry, VersionInfo};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
@@ -44,6 +46,8 @@ CREATE TABLE IF NOT EXISTS snapshots(doc_id TEXT NOT NULL, upto INTEGER NOT NULL
 CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY, type TEXT NOT NULL, path_key TEXT NOT NULL, meta TEXT NOT NULL, blob TEXT, deleted INTEGER NOT NULL, rev INTEGER NOT NULL UNIQUE);
 CREATE UNIQUE INDEX IF NOT EXISTS files_live_path ON files(path_key) WHERE deleted = 0;
 CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created INTEGER NOT NULL, unref_since INTEGER);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, device TEXT NOT NULL, kind TEXT NOT NULL, doc TEXT, seq INTEGER, size INTEGER, payload BLOB);
+CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 ";
 
 impl Db {
@@ -143,6 +147,85 @@ impl Db {
             .execute("DELETE FROM devices WHERE id = ?", params![id])
             .unwrap()
             == 1
+    }
+
+    pub fn device_name(&self, id: &str) -> Option<String> {
+        self.c()
+            .query_row("SELECT name FROM devices WHERE id = ?", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn audit_add(
+        &self,
+        now: i64,
+        device: &str,
+        kind: &str,
+        doc: Option<&str>,
+        seq: Option<i64>,
+        size: Option<i64>,
+        payload: Option<&[u8]>,
+    ) {
+        self.c()
+            .execute(
+                "INSERT INTO audit(time, device, kind, doc, seq, size, payload) VALUES(?,?,?,?,?,?,?)",
+                params![now, device, kind, doc, seq, size, payload],
+            )
+            .unwrap();
+    }
+
+    /// Deletes rows older than `retention_secs` and all but the newest `max_rows`.
+    pub fn audit_prune(&self, now: i64, retention_secs: i64, max_rows: i64) -> usize {
+        let c = self.c();
+        let old = c
+            .execute(
+                "DELETE FROM audit WHERE time < ?",
+                params![now - retention_secs],
+            )
+            .unwrap();
+        let over = c
+            .execute(
+                "DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?",
+                params![max_rows.max(1)],
+            )
+            .unwrap();
+        old + over
+    }
+
+    /// Returns the newest `limit` rows with `id > after`, oldest first.
+    pub fn audit_since(&self, after: i64, since_time: i64, limit: i64) -> Vec<AuditRow> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT id, time, device, kind, doc, seq, size, payload FROM (SELECT * FROM audit WHERE id > ? AND time >= ? ORDER BY id DESC LIMIT ?) ORDER BY id",
+            )
+            .unwrap();
+        st.query_map(params![after, since_time, limit], |r| {
+            let payload: Option<Vec<u8>> = r.get(7)?;
+            Ok(AuditRow {
+                id: r.get(0)?,
+                time: r.get(1)?,
+                device: r.get(2)?,
+                kind: r.get(3)?,
+                doc: r.get(4)?,
+                seq: r.get(5)?,
+                size: r.get(6)?,
+                payload: payload.map(|p| B64.encode(p)),
+            })
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+
+    pub fn audit_devices(&self) -> Vec<AuditDevice> {
+        self.list_devices()
+            .into_iter()
+            .map(|(id, name, _, _)| AuditDevice { id, name })
+            .collect()
     }
 
     pub fn vault_get(&self) -> Option<Vault> {
@@ -477,6 +560,35 @@ mod tests {
         let p = d.pull("doc", 4);
         assert!(p.snapshot.is_none());
         assert_eq!(p.updates.len(), 2);
+    }
+
+    #[test]
+    fn audit_prunes_by_age_and_rows() {
+        let d = db();
+        for t in [10, 20, 30, 40, 50] {
+            d.audit_add(t, "dev", "push", Some("doc"), Some(t), Some(1), None);
+        }
+        assert_eq!(d.audit_prune(60, 35, 100), 2);
+        let ids: Vec<i64> = d.audit_since(0, 0, 100).iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![3, 4, 5]);
+        assert_eq!(d.audit_prune(60, 1000, 2), 1);
+        let ids: Vec<i64> = d.audit_since(0, 0, 100).iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![4, 5]);
+        d.audit_add(70, "dev", "push", None, None, None, None);
+        assert_eq!(d.audit_since(0, 0, 100).last().unwrap().id, 6);
+    }
+
+    #[test]
+    fn audit_since_returns_newest_rows() {
+        let d = db();
+        for t in 1..=5 {
+            d.audit_add(t, "dev", "connect", None, None, None, Some(b"x"));
+        }
+        let rows = d.audit_since(0, 0, 2);
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(rows[0].payload.as_deref(), Some("eA=="));
+        assert_eq!(d.audit_since(3, 0, 100).len(), 2);
+        assert_eq!(d.audit_since(0, 4, 100).len(), 2);
     }
 
     #[test]

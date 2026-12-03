@@ -9,6 +9,8 @@
     {"t": "get_snapshot", "id": "4", "doc": "0123456789abcdef0123456789abcdef", "upto": 5},
     {"t": "index_pull", "after": 0},
     {"t": "index_put", "id": "5", "entry": {"file": "0123456789abcdef0123456789abcdef", "type": "note", "path_key": "0000000000000000000000000000000000000000000000000000000000000000", "meta": "AAEC", "blob": null, "deleted": false}},
+    {"t": "audit_put", "id": "6", "kind": "conflict", "payload": "AAEC"},
+    {"t": "audit_pull", "id": "7", "after": 0, "limit": 500},
     {"t": "awareness", "data": "AAEC"},
     {"t": "ping"}
   ],
@@ -25,6 +27,7 @@
     {"t": "snapshot_data", "id": "4", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},
     {"t": "index", "rev": 1, "entries": [{"file": "0123456789abcdef0123456789abcdef", "type": "note", "path_key": "0000000000000000000000000000000000000000000000000000000000000000", "meta": "AAEC", "blob": null, "deleted": false, "rev": 1}]},
     {"t": "index_entry", "entry": {"file": "0123456789abcdef0123456789abcdef", "type": "note", "path_key": "0000000000000000000000000000000000000000000000000000000000000000", "meta": "AAEC", "blob": null, "deleted": false, "rev": 1}},
+    {"t": "audit", "id": "7", "rows": [{"id": 1, "time": 1700000000, "device": "dev1", "kind": "push", "doc": "0123456789abcdef0123456789abcdef", "seq": 6, "size": 3}, {"id": 2, "time": 1700000001, "device": "dev1", "kind": "conflict", "payload": "AAEC"}], "devices": [{"id": "dev1", "name": "laptop"}]},
     {"t": "awareness", "from": "dev1", "data": "AAEC"},
     {"t": "error", "id": "4", "message": "no such snapshot"},
     {"t": "pong"}

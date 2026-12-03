@@ -1006,3 +1006,188 @@ async fn a_client_that_never_reads_is_closed_when_it_lags() {
         "received {got} of {total} frames"
     );
 }
+
+// ---------- audit log ----------
+
+async fn audit_pull(ws: &mut Ws) -> (Vec<Value>, Vec<Value>) {
+    send(
+        ws,
+        json!({"t": "audit_pull", "id": "ap", "after": 0, "limit": 1000}),
+    )
+    .await;
+    let m = recv(ws).await;
+    assert_eq!(m["t"], "audit");
+    (
+        m["rows"].as_array().unwrap().clone(),
+        m["devices"].as_array().unwrap().clone(),
+    )
+}
+
+fn kinds<'a>(rows: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    rows.iter().filter(|r| r["kind"] == kind).collect()
+}
+
+#[tokio::test]
+async fn audit_stamps_the_device_on_server_events() {
+    let s = start();
+    let (da, db) = (s.pair_dev("a").await, s.pair_dev("b").await);
+    let (ta, tb) = (s.login(&da).await, s.login(&db).await);
+    let (mut a, mut b) = (connect(&s, &ta).await, connect(&s, &tb).await);
+    send(
+        &mut a,
+        json!({"t": "push", "id": "1", "doc": DOC, "data": B64.encode(b"abc")}),
+    )
+    .await;
+    assert_eq!(recv(&mut a).await["seq"], 1);
+    let entry = |file: &str| json!({"file": file.repeat(32), "type": "note", "path_key": "1".repeat(64), "meta": "AAEC", "blob": null, "deleted": false});
+    send(
+        &mut a,
+        json!({"t": "index_put", "id": "2", "entry": entry("a")}),
+    )
+    .await;
+    assert_eq!(recv(&mut a).await["t"], "ack");
+    send(
+        &mut b,
+        json!({"t": "index_put", "id": "3", "entry": entry("b")}),
+    )
+    .await;
+    assert_eq!(recv(&mut b).await["t"], "reject");
+    let (rows, devices) = audit_pull(&mut b).await;
+    let push = kinds(&rows, "push");
+    assert_eq!(push.len(), 1);
+    assert_eq!(push[0]["device"], da.id.as_str());
+    assert_eq!(push[0]["doc"], DOC);
+    assert_eq!(push[0]["seq"], 1);
+    assert_eq!(push[0]["size"], 3);
+    assert!(push[0]["time"].as_i64().unwrap() > 1_600_000_000);
+    assert_eq!(kinds(&rows, "index_put")[0]["device"], da.id.as_str());
+    let conflict = kinds(&rows, "path_conflict");
+    assert_eq!(conflict[0]["device"], db.id.as_str());
+    assert_eq!(conflict[0]["doc"], "b".repeat(32));
+    let connects: Vec<_> = kinds(&rows, "connect")
+        .iter()
+        .map(|r| r["device"].clone())
+        .collect();
+    assert!(connects.contains(&json!(da.id)) && connects.contains(&json!(db.id)));
+    assert_eq!(kinds(&rows, "auth_ok").len(), 2);
+    assert_eq!(kinds(&rows, "pair").len(), 2);
+    assert!(
+        devices
+            .iter()
+            .any(|d| d["id"] == da.id.as_str() && d["name"] == "a")
+    );
+}
+
+#[tokio::test]
+async fn audit_put_checks_kind_and_size_and_stamps_device_and_time() {
+    let s = start();
+    let d = s.pair_dev("a").await;
+    let mut ws = connect(&s, &s.login(&d).await).await;
+    let put = |kind: &str, bytes: &[u8]| json!({"t": "audit_put", "id": "p", "kind": kind, "payload": B64.encode(bytes)});
+    send(&mut ws, put("push", b"x")).await;
+    assert_eq!(recv(&mut ws).await["t"], "error");
+    send(&mut ws, put("nonsense", b"x")).await;
+    assert_eq!(recv(&mut ws).await["t"], "error");
+    send(&mut ws, put("conflict", &vec![0u8; 4097])).await;
+    assert_eq!(recv(&mut ws).await["t"], "error");
+    send(
+        &mut ws,
+        json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": "!!"}),
+    )
+    .await;
+    assert_eq!(recv(&mut ws).await["t"], "error");
+    send(&mut ws, json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": B64.encode(b"sealed"), "device": "evil", "time": 5})).await;
+    assert_eq!(recv(&mut ws).await["t"], "ack");
+    send(&mut ws, put("error", &vec![1u8; 4096])).await;
+    assert_eq!(recv(&mut ws).await["t"], "ack");
+    let (rows, _) = audit_pull(&mut ws).await;
+    let c = kinds(&rows, "conflict");
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0]["device"], d.id.as_str());
+    assert!(c[0]["time"].as_i64().unwrap() > 1_600_000_000);
+    assert_eq!(c[0]["payload"], B64.encode(b"sealed"));
+    assert_eq!(kinds(&rows, "error").len(), 1);
+    assert!(kinds(&rows, "push").is_empty());
+}
+
+#[tokio::test]
+async fn audit_keeps_only_the_newest_rows() {
+    let s = start_with(&[("OBSINK_AUDIT_MAX_ROWS", "5")]);
+    let d = s.pair_dev("a").await;
+    let mut ws = connect(&s, &s.login(&d).await).await;
+    for i in 0..10u8 {
+        send(
+            &mut ws,
+            json!({"t": "audit_put", "id": "p", "kind": "error", "payload": B64.encode([i])}),
+        )
+        .await;
+        assert_eq!(recv(&mut ws).await["t"], "ack");
+    }
+    let (rows, _) = audit_pull(&mut ws).await;
+    assert_eq!(rows.len(), 6);
+    let last: Vec<&str> = rows
+        .iter()
+        .rev()
+        .take(3)
+        .map(|r| r["payload"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        last,
+        vec![B64.encode([9u8]), B64.encode([8u8]), B64.encode([7u8])]
+    );
+}
+
+#[tokio::test]
+async fn devices_cannot_delete_audit_rows() {
+    let s = start();
+    let d = s.pair_dev("a").await;
+    let mut ws = connect(&s, &s.login(&d).await).await;
+    let (before, _) = audit_pull(&mut ws).await;
+    for m in [
+        json!({"t": "audit_delete", "id": "x", "before": 99999999999i64}),
+        json!({"t": "audit_clear", "id": "x"}),
+    ] {
+        send(&mut ws, m).await;
+        assert_eq!(recv(&mut ws).await["t"], "error");
+    }
+    let (after, _) = audit_pull(&mut ws).await;
+    assert!(after.len() >= before.len());
+}
+
+#[tokio::test]
+async fn audit_records_failed_logins_revoke_and_the_admin_listing_hides_payloads() {
+    let s = start();
+    let d = s.pair_dev("a").await;
+    let other = s.pair_dev("b").await;
+    let nonce = s.challenge(&d.id).await;
+    assert_eq!(s.key_login(&d.id, &d.key, &nonce).await.status(), 200);
+    assert_eq!(s.key_login(&d.id, &d.key, &nonce).await.status(), 401);
+    let nonce = s.challenge(&d.id).await;
+    assert_eq!(s.key_login(&d.id, &other.key, &nonce).await.status(), 401);
+    let mut ws = connect(&s, &s.login(&other).await).await;
+    send(&mut ws, json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": B64.encode(b"secret-path.md")})).await;
+    assert_eq!(recv(&mut ws).await["t"], "ack");
+    assert!(s.admin(&["devices", "revoke", &d.id]).status.success());
+    let (rows, _) = audit_pull(&mut ws).await;
+    assert_eq!(kinds(&rows, "nonce_reuse")[0]["device"], d.id.as_str());
+    assert_eq!(kinds(&rows, "auth_fail")[0]["device"], d.id.as_str());
+    assert_eq!(kinds(&rows, "revoke")[0]["device"], d.id.as_str());
+    let out = String::from_utf8(s.admin(&["audit"]).stdout).unwrap();
+    assert!(out.contains("\tconflict\t"), "{out}");
+    assert!(out.contains("<encrypted>"), "{out}");
+    assert!(!out.contains("secret-path"), "{out}");
+    let none = String::from_utf8(s.admin(&["audit", "--since", "0s"]).stdout).unwrap();
+    assert!(none.lines().count() <= out.lines().count());
+    assert!(!s.admin(&["audit", "--since", "bogus"]).status.success());
+}
+
+#[tokio::test]
+async fn audit_records_an_oversize_frame() {
+    let s = start();
+    let d = s.pair_dev("a").await;
+    let token = s.login(&d).await;
+    assert!(oversize_closes(&s, &token, 64 * 1024 * 1024 + 1).await);
+    let mut ws = connect(&s, &token).await;
+    let (rows, _) = audit_pull(&mut ws).await;
+    assert_eq!(kinds(&rows, "oversize")[0]["device"], d.id.as_str());
+}

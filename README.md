@@ -63,6 +63,8 @@ Server settings, all environment variables:
 | `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
 | `OBSINK_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
 | `OBSINK_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
+| `OBSINK_AUDIT_RETENTION_DAYS` | `7` | age at which an audit log row is deleted |
+| `OBSINK_AUDIT_MAX_ROWS` | `100000` | audit log rows kept. The oldest go first |
 | `OBSINK_SESSION_TTL_SECS` | `3600` | session lifetime |
 | `OBSINK_AUTH_DEVICE_KEY` | `true` | `false` turns off pairing and device-key login |
 | `OBSINK_OIDC_ISSUER` | none | IdP issuer URL. OIDC login is on when this is set |
@@ -82,6 +84,7 @@ The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is em
 - Canvas node stacking order follows the order of the last file on each device. New nodes sort by ID.
 - Updates to a note that has an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.
 - The server can see how many devices exist and the type of each file (note, canvas, data, blob, config).
+- The shared audit log shows which device pushed, renamed, deleted or conflicted, for the last 7 days. The server sees the device, the time, the doc ID and the size of each row. Paths and messages are encrypted. Read it with the command "Show shared audit log" in the plugin, `obsink log` in the CLI, or `obsink-server audit` (plaintext columns only).
 - Version history has the granularity of snapshots, not single keystrokes.
 - The largest blob is 256 MiB.
 

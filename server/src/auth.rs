@@ -256,24 +256,31 @@ impl Auth {
         nonce
     }
 
-    fn check_device_key(&self, db: &Db, device_id: &str, nonce: &str, sig: &str) -> bool {
+    fn check_device_key(
+        &self,
+        db: &Db,
+        device_id: &str,
+        nonce: &str,
+        sig: &str,
+    ) -> Result<(), &'static str> {
         let entry = self.challenges.lock().unwrap().remove(nonce);
         let Some((dev, exp)) = entry else {
-            return false;
+            return Err("nonce_reuse");
         };
         if exp <= Instant::now() || dev != device_id {
-            return false;
+            return Err("auth_fail");
         }
         let Some(vk) = db.device_pubkey(device_id).and_then(|p| parse_pubkey(&p)) else {
-            return false;
+            return Err("auth_fail");
         };
         let (Ok(nonce), Ok(sig)) = (B64.decode(nonce), B64.decode(sig)) else {
-            return false;
+            return Err("auth_fail");
         };
         let Ok(sig) = Signature::from_slice(&sig) else {
-            return false;
+            return Err("auth_fail");
         };
-        vk.verify(&signed_message(device_id, &nonce), &sig).is_ok()
+        vk.verify(&signed_message(device_id, &nonce), &sig)
+            .map_err(|_| "auth_fail")
     }
 }
 
@@ -325,8 +332,22 @@ pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
             device_id,
             nonce,
             sig,
-        } => (a.device_key && a.check_device_key(&state.db, &device_id, &nonce, &sig))
-            .then_some((device_id, "device_key")),
+        } => {
+            let r = if a.device_key {
+                a.check_device_key(&state.db, &device_id, &nonce, &sig)
+            } else {
+                Err("auth_fail")
+            };
+            match r {
+                Ok(()) => Some((device_id, "device_key")),
+                Err(kind) => {
+                    if state.db.device_exists(&device_id) {
+                        state.audit(&device_id, kind, None, None, None);
+                    }
+                    None
+                }
+            }
+        }
         LoginReq::Oidc {
             access_token,
             device_id,
@@ -342,6 +363,7 @@ pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
     };
     match ok {
         Some((device, method)) => {
+            state.audit(&device, "auth_ok", None, None, None);
             let (session, expires) = a.issue(device, method);
             Json(LoginResp { expires, session }).into_response()
         }

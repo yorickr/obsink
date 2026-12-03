@@ -20,6 +20,36 @@ pub struct VersionInfo {
     pub size: i64,
 }
 
+/// Kinds that a device may append with `audit_put`.
+pub const AUDIT_CLIENT_KINDS: [&str; 7] = [
+    "conflict", "rename", "delete", "restore", "compact", "error", "resync",
+];
+
+/// Largest `audit_put` payload, in bytes after base64 decoding.
+pub const AUDIT_PAYLOAD_MAX: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditRow {
+    pub id: i64,
+    pub time: i64,
+    pub device: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditDevice {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -59,6 +89,16 @@ pub enum ClientMsg {
     IndexPut {
         id: String,
         entry: Entry,
+    },
+    AuditPut {
+        id: String,
+        kind: String,
+        payload: String,
+    },
+    AuditPull {
+        id: String,
+        after: i64,
+        limit: i64,
     },
     Awareness {
         data: String,
@@ -120,6 +160,11 @@ pub enum ServerMsg {
     },
     IndexEntry {
         entry: Entry,
+    },
+    Audit {
+        id: String,
+        rows: Vec<AuditRow>,
+        devices: Vec<AuditDevice>,
     },
     Awareness {
         from: String,

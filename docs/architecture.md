@@ -106,8 +106,21 @@ sequenceDiagram
 
 ## Plugin activity log
 
-- The engine keeps the last 500 sync events in memory: `push`, `pull`, `create`, `delete`, `rename`, `conflict`, `snapshot`, `restore`, `error`, `connect`, `disconnect`, `plugin`. The log holds no file content and resets on restart.
-- "Show sync activity" and a click on the status bar item open the list. "Sync info for this file" shows the state, the server sequence, the snapshot sequence, the server versions, and the last 20 events of one file.
+- The engine keeps the last 500 sync events of this device in memory: syncing, file changes, conflicts, snapshots, restores, errors, connection changes and plugin installs. The log holds no file content and resets on restart. The shared audit log (next section) keeps the events that matter across devices.
+- "Show sync activity" and a click on the status bar item open the list. The window has a second tab, "Shared audit log". The command "Show shared audit log" opens that tab. "Sync info for this file" shows the state, the server sequence, the snapshot sequence, the server versions, and the last 20 events of one file.
+
+## Audit log
+
+One log for all devices, kept on the server. It shows what happened and which device did it.
+
+- The server sets the device (from the session) and the time (its own clock) on each row. Devices can only append.
+- The server writes rows without a payload for its own events: pushes, snapshots, index updates, path conflicts, connects, disconnects, failed and repeated logins, oversize frames, pairings, blob uploads and revocations.
+- Devices send their own events. The payload is encrypted, so the server cannot read it. It holds the path, the document, the sequence, the other file of a conflict, a message and the app version. The events are conflicts, renames, deletes, restores, compactions, errors and resyncs. Only local renames and deletes are logged, because a remote change is already in the push row of the device that made it.
+- A reader finds the other device of a conflict from the latest index update row of the file that won.
+- A client queues a limited number of events in memory and sends them when the connection is open. A failed send does not block sync. When the queue is full, the oldest event is dropped.
+- Routine client push and pull events stay in the activity log of the device.
+- Pruning runs after each insert and in the garbage collection loop. It deletes rows older than `OBSINK_AUDIT_RETENTION_DAYS` (default 7) and all but the newest `OBSINK_AUDIT_MAX_ROWS` (default 100000). It needs no key.
+- Readers: the plugin tab "Shared audit log", `obsink log [--since <dur>] [--device <name or id>] [--kind <kind>]`, and `obsink-server audit [--since <dur>]` (plaintext columns, payload shown as `<encrypted>`).
 
 ## Community plugins
 

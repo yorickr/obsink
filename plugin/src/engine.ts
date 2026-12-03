@@ -11,6 +11,7 @@ import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
+import { AUDIT_QUEUE_LIMIT, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
@@ -91,6 +92,7 @@ export interface EngineOptions {
   baseUrl: string;
   auth: Auth;
   deviceName: string;
+  appVersion?: string;
   vaultId: string;
   settings: () => ClassifyOptions;
   /** The per-device plugin overrides. Null when plugin code sync is off. */
@@ -185,6 +187,8 @@ export class SyncEngine {
   private busy = 0;
   private working = new Map<string, number>();
   private events: ActivityEvent[] = [];
+  private auditQueue: { kind: AuditKind; payload: string }[] = [];
+  private auditFlushing = false;
   private lastSync: number | null = null;
   private lastError: { time: number; message: string } | null = null;
   private status: Status = "offline";
@@ -213,6 +217,7 @@ export class SyncEngine {
       },
       onOpen: () => {
         this.emit("connect");
+        void this.flushAudit();
         void this.resync();
       },
       onClose: (authFailed) => this.onClose(authFailed),
@@ -262,6 +267,35 @@ export class SyncEngine {
     if (this.events.length > ACTIVITY_LIMIT) this.events.splice(0, this.events.length - ACTIVITY_LIMIT);
     if (kind === "error") this.lastError = { time: e.time, message: o.message ?? "" };
     this.o.onActivity?.(e);
+  }
+
+  /** Queues an encrypted event for the shared audit log. A failure never blocks sync. */
+  private audit(kind: AuditKind, f: AuditFields): void {
+    this.auditQueue.push({ kind, payload: sealAudit(this.o.codec, f, this.o.appVersion) });
+    if (this.auditQueue.length > AUDIT_QUEUE_LIMIT) this.auditQueue.splice(0, this.auditQueue.length - AUDIT_QUEUE_LIMIT);
+    void this.flushAudit();
+  }
+
+  private async flushAudit(): Promise<void> {
+    if (this.auditFlushing) return;
+    this.auditFlushing = true;
+    try {
+      while (this.auditQueue.length && this.tr.connected) {
+        const m = this.auditQueue[0];
+        await this.tr.request({ t: "audit_put", kind: m.kind, payload: m.payload });
+        this.auditQueue.shift();
+      }
+    } catch {
+    } finally {
+      this.auditFlushing = false;
+    }
+  }
+
+  /** Reads the newest rows of the shared audit log from the server and decrypts them. */
+  async auditLog(limit = 500): Promise<AuditEntry[]> {
+    const r = await this.tr.request({ t: "audit_pull", after: 0, limit });
+    if (r.t !== "audit") throw new Error(r.message ?? "audit pull failed");
+    return openAudit(this.o.codec, r.rows, r.devices).reverse();
   }
 
   private pathOf(id: string): string {
@@ -372,7 +406,10 @@ export class SyncEngine {
     this.pulling.clear();
     this.busy = 0;
     this.working.clear();
-    if (authFailed) this.emit("error", { message: "authentication failed" });
+    if (authFailed) {
+      this.emit("error", { message: "authentication failed" });
+      this.audit("error", { message: "authentication failed" });
+    }
     this.emit("disconnect");
     if (!this.stopped) this.setStatus(authFailed ? "error" : "offline", authFailed ? "authentication failed" : undefined);
   }
@@ -532,6 +569,7 @@ export class SyncEngine {
       this.noteSeq(st.id, r.seq);
     } catch (e) {
       this.emit("error", { path: this.pathOf(st.id), message: (e as Error).message });
+      this.audit("error", { path: this.pathOf(st.id), doc: st.id, message: (e as Error).message });
     } finally {
       this.end(st.id);
     }
@@ -692,6 +730,8 @@ export class SyncEngine {
       if (!this.ready) {
         this.ready = true;
       }
+      const unpushed = new Set([...this.dirty, ...this.pendingIdx, ...this.blobPending]).size;
+      if (unpushed > 0) this.audit("resync", { message: `${unpushed} unpushed files after reconnect` });
       await this.sendPendingIndex();
       if (!alive()) return;
       await this.flushBlobUploads();
@@ -712,6 +752,7 @@ export class SyncEngine {
     } catch (e) {
       this.log("resync failed", e);
       this.emit("error", { message: "resync failed: " + (e as Error).message });
+      this.audit("error", { message: "resync failed: " + (e as Error).message });
     } finally {
       this.end();
     }
@@ -779,6 +820,7 @@ export class SyncEngine {
     } catch (e) {
       this.log("index put failed", e);
       this.emit("error", { path: rec.path, message: "index put failed: " + (e as Error).message });
+      this.audit("error", { path: rec.path, doc: rec.file, message: "index put failed: " + (e as Error).message });
     } finally {
       this.end(rec.file);
     }
@@ -807,6 +849,7 @@ export class SyncEngine {
     }
     const newPath = this.uniquePath(cur.path);
     this.emit("conflict", { path: newPath, message: `renamed from ${cur.path}` });
+    this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message: `same path as another file, renamed from ${cur.path}` });
     await this.renameLocal(cur.path, newPath);
     if (this.byPathKey.get(cur.pathKey) === cur.file) this.byPathKey.delete(cur.pathKey);
     cur.path = newPath;
@@ -832,6 +875,7 @@ export class SyncEngine {
 
   private async adopt(mine: FileRec, otherId: string): Promise<void> {
     this.emit("conflict", { path: mine.path, message: "adopted the remote file" });
+    this.audit("conflict", { path: mine.path, doc: mine.file, other: otherId, message: "adopted the remote file" });
     this.pendingIdx.delete(mine.file);
     this.pendingIdxVer.delete(mine.file);
     await this.o.kv.del("pidx:" + mine.file);
@@ -1122,6 +1166,7 @@ export class SyncEngine {
           return this.debounceLocal(to);
         }
         this.emit("rename", { path: to, message: `from ${rec.path}` });
+        this.audit("rename", { path: to, doc: rec.file, message: `from ${rec.path}` });
         this.byPathKey.delete(rec.pathKey);
         rec.path = to;
         rec.pathKey = this.o.codec.pathKey(to);
@@ -1163,6 +1208,7 @@ export class SyncEngine {
 
   private async localDeleted(rec: FileRec): Promise<void> {
     this.emit("delete", { path: rec.path, message: "local" });
+    this.audit("delete", { path: rec.path, doc: rec.file, message: "local" });
     rec.deleted = true;
     this.clearDirty(rec.file);
     this.byPathKey.delete(rec.pathKey);
@@ -1176,6 +1222,7 @@ export class SyncEngine {
   private async createFoldedName(path: string, type: FileType, format: Format | null): Promise<void> {
     const alt = this.uniquePath(path);
     this.emit("conflict", { path: alt, message: `renamed from ${path}` });
+    this.audit("conflict", { path: alt, message: `name differs only in case, renamed from ${path}` });
     await this.renameLocal(path, alt);
     await this.createLocal(alt, type, format);
   }
@@ -1287,6 +1334,7 @@ export class SyncEngine {
       if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
         const alt = this.uniquePath(rec.path);
         this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
+        this.audit("conflict", { path: alt, doc: rec.file, message: `disk copy differs from the synced file, renamed from ${rec.path}` });
         await this.renameLocal(rec.path, alt);
         this.debounceLocal(alt);
         disk = null;
@@ -1534,6 +1582,7 @@ export class SyncEngine {
     const lastRev = (await this.o.kv.get<number>("prev:" + id)) ?? 0;
     if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev) {
       this.emit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
+      this.audit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
       return;
     }
     for (const r of [...got.keys()].sort((a, b) => Number(a === man) - Number(b === man))) {
@@ -1575,6 +1624,7 @@ export class SyncEngine {
       }
       const alt = this.uniquePath(rec.path);
       this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
+      this.audit("conflict", { path: alt, doc: rec.file, message: `attachment differs from the synced file, renamed from ${rec.path}` });
       await this.renameLocal(rec.path, alt);
       this.debounceLocal(alt);
       await this.writeBlobLocal(rec, remote);
@@ -1675,10 +1725,12 @@ export class SyncEngine {
         if (r.t === "ack") {
           this.setSnap(id, cur);
           this.emit("snapshot", { path: this.pathOf(id), size: sealed.length, seq: cur });
+          this.audit("compact", { path: this.pathOf(id), doc: id, upto: cur });
         }
       } catch (e) {
         this.log("compaction failed", id, e);
         this.emit("error", { path: this.pathOf(id), message: "compaction failed: " + (e as Error).message });
+        this.audit("error", { path: this.pathOf(id), doc: id, message: "compaction failed: " + (e as Error).message });
       } finally {
         this.compacting.delete(id);
       }
@@ -1727,6 +1779,7 @@ export class SyncEngine {
       applyFile(st.ydoc, rec.format!, text, "restore");
     });
     this.emit("restore", { path: rec.path, size: enc.encode(text).length, seq: upto });
+    this.audit("restore", { path: rec.path, doc: rec.file, upto });
     if (!this.docs.get(rec.file)?.bound) await this.reconcile(rec.file);
   }
 }

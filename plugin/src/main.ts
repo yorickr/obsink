@@ -78,7 +78,8 @@ export default class LiveVaultSync extends Plugin {
         .finally(() => this.tab?.display());
     });
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
-    this.addCommand({ id: "show-activity", name: "Show sync activity", callback: () => this.showActivity() });
+    this.addCommand({ id: "show-activity", name: "Show sync activity", callback: () => this.showActivity("local") });
+    this.addCommand({ id: "show-audit", name: "Show shared audit log", callback: () => this.showActivity("shared") });
     this.addCommand({ id: "file-info", name: "Sync info for this file", callback: () => void this.fileInfoCommand() });
     this.addCommand({ id: "pause-sync", name: "Pause sync", callback: () => void this.pauseSync() });
     this.addCommand({ id: "resume-sync", name: "Resume sync", callback: () => void this.resumeSync() });
@@ -290,6 +291,7 @@ export default class LiveVaultSync extends Plugin {
       baseUrl: this.settings.serverUrl,
       auth,
       deviceName: this.settings.deviceName,
+      appVersion: this.manifest.version,
       vaultId: this.settings.vaultId,
       settings: () => this.classifyOptions(),
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
@@ -356,7 +358,7 @@ export default class LiveVaultSync extends Plugin {
     this.statusEl.setAttr("title", tip.join("\n"));
   }
 
-  private showActivity(): void {
+  private showActivity(tab: "local" | "shared" = "local"): void {
     const engine = this.engine;
     if (!engine) return void new Notice("Sync is not running");
     new ActivityModal(
@@ -366,6 +368,8 @@ export default class LiveVaultSync extends Plugin {
         this.activityListeners.add(fn);
         return () => this.activityListeners.delete(fn);
       },
+      () => engine.auditLog(),
+      tab,
     ).open();
   }
 

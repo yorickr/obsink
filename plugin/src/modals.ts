@@ -1,6 +1,7 @@
 import { Modal, Notice, type App } from "obsidian";
 import type { ActivityEvent, FileInfo, SyncEngine, VersionInfo } from "./engine";
 import { diffLines } from "./linediff";
+import { auditText, type AuditEntry } from "./audit";
 
 function css(el: HTMLElement, s: Partial<CSSStyleDeclaration>): void {
   Object.assign(el.style, s);
@@ -27,6 +28,8 @@ function eventRow(parent: HTMLElement, e: ActivityEvent): void {
 
 export class ActivityModal extends Modal {
   private errorsOnly = false;
+  private tab: "local" | "shared";
+  private token = 0;
   private listEl: HTMLElement | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private off: (() => void) | null = null;
@@ -35,12 +38,24 @@ export class ActivityModal extends Modal {
     app: App,
     private events: () => ActivityEvent[],
     private subscribe: (fn: () => void) => () => void,
+    private shared: () => Promise<AuditEntry[]>,
+    tab: "local" | "shared" = "local",
   ) {
     super(app);
+    this.tab = tab;
   }
 
   onOpen(): void {
     this.titleEl.setText("Sync activity");
+    const tabs = this.contentEl.createDiv();
+    css(tabs, { display: "flex", gap: "8px", marginBottom: "8px" });
+    for (const [id, label] of [["local", "This device"], ["shared", "Shared audit log"]] as const) {
+      const b = tabs.createEl("button", { text: label });
+      b.addEventListener("click", () => {
+        this.tab = id;
+        this.render();
+      });
+    }
     const bar = this.contentEl.createEl("label");
     const box = bar.createEl("input", { type: "checkbox" });
     bar.createSpan({ text: " Errors only" });
@@ -72,10 +87,33 @@ export class ActivityModal extends Modal {
 
   private render(): void {
     if (!this.listEl) return;
+    if (this.tab === "shared") return void this.renderShared(this.listEl);
     this.listEl.empty();
     const list = this.events().filter((e) => !this.errorsOnly || e.kind === "error");
     if (!list.length) this.listEl.createDiv({ text: "No events" });
     for (const e of list) eventRow(this.listEl, e);
+  }
+
+  private renderShared(el: HTMLElement): void {
+    const token = ++this.token;
+    el.empty();
+    el.createDiv({ text: "Loading" });
+    this.shared().then(
+      (rows) => {
+        if (token !== this.token || this.tab !== "shared") return;
+        el.empty();
+        const list = rows.filter((e) => !this.errorsOnly || e.kind === "error" || e.kind === "auth_fail" || e.kind === "reauth_fail");
+        if (!list.length) el.createDiv({ text: "No events" });
+        for (const e of list) {
+          const row = el.createDiv({ text: auditText(e) });
+          css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+          if (e.kind === "error" || e.kind === "auth_fail" || e.kind === "reauth_fail") row.style.color = "var(--text-error)";
+        }
+      },
+      (e) => {
+        if (token === this.token) el.setText("Cannot load the audit log: " + (e as Error).message);
+      },
+    );
   }
 }
 
