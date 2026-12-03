@@ -4,16 +4,12 @@ use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_d
 use obsink::crypto::{Codec, Kind, derive_master_key};
 use obsink::models::{Format, apply_file, content_equal, render_file};
 use obsink_protocol::http::KdfParams;
+use obsink_protocol::testkit::{jstr as s, load_vector, vector_path};
 use serde_json::Value;
 use yrs::Doc;
 
-fn vec_dir() -> String {
-    format!("{}/../protocol/vectors", env!("CARGO_MANIFEST_DIR"))
-}
-
 fn load() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(format!("{}/models.json", vec_dir())).unwrap())
-        .unwrap()
+    load_vector("models.json")
 }
 
 fn fmt(s: &str) -> Format {
@@ -24,10 +20,6 @@ fn fmt(s: &str) -> Format {
         "yaml" => Format::Yaml,
         _ => Format::Text,
     }
-}
-
-fn s<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap()
 }
 
 fn doc_from(b64: &str) -> Doc {
@@ -149,10 +141,7 @@ fn rust_edit_on_ts_state_keeps_content() {
 #[test]
 fn sealed_snapshots_open_and_apply() {
     let v = load();
-    let crypto: Value = serde_json::from_str(
-        &std::fs::read_to_string(format!("{}/crypto.json", vec_dir())).unwrap(),
-    )
-    .unwrap();
+    let crypto = load_vector("crypto.json");
     let master: [u8; 32] = hex::decode(s(&crypto, "master_key_hex"))
         .unwrap()
         .try_into()
@@ -200,7 +189,7 @@ fn write_rust_vectors() {
         }));
     }
     std::fs::write(
-        format!("{}/rust-models.json", vec_dir()),
+        vector_path("rust-models.json"),
         serde_json::to_string_pretty(&serde_json::json!({ "cases": out })).unwrap() + "\n",
     )
     .unwrap();

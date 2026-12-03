@@ -1,15 +1,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use obsink_protocol::auth::{sign, signed_message};
+use obsink_protocol::testkit::{jstr as s, load_vector, vector_path};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use serde_json::{Value, json};
-
-const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/auth.json");
-
-fn load() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(PATH).unwrap()).unwrap()
-}
+use serde_json::json;
 
 fn b64e(d: &[u8]) -> String {
     B64.encode(d)
@@ -17,10 +12,6 @@ fn b64e(d: &[u8]) -> String {
 
 fn b64d(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
     B64.decode(s)
-}
-
-fn s<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap()
 }
 
 /// Rewrites `protocol/vectors/auth.json`. P-256 signing here is deterministic (RFC 6979),
@@ -46,12 +37,12 @@ fn write_auth() {
         "sig": b64e(&sig),
         "tampered_sig": b64e(&bad),
     });
-    std::fs::write(PATH, serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+    std::fs::write(vector_path("auth.json"), serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
 }
 
 #[test]
 fn auth_vectors_verify_with_p256() {
-    let v = load();
+    let v = load_vector("auth.json");
     let nonce = b64d(s(&v, "nonce")).unwrap();
     let msg = signed_message(s(&v, "device_id"), &nonce);
     assert_eq!(hex::encode(&msg), s(&v, "message_hex"));
