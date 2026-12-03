@@ -217,6 +217,10 @@ export interface EditorAttacher {
   attachEditor(path: string, view: EditorView, user: { name: string; color: string }, stillValid: () => boolean): Promise<(() => void) | null>;
 }
 
+export function isNestedEditor(view: EditorView): boolean {
+  return !!view.dom.parentElement?.closest(".cm-editor");
+}
+
 export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: EditorView) => string | null, user: () => { name: string; color: string }): Extension {
   return ViewPlugin.fromClass(
     class {

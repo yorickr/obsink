@@ -36,7 +36,7 @@ The CM6 document is the frontmatter block followed by `body`. The binding keeps 
 
 `editorHost` is a CM6 `ViewPlugin`. `main.ts` registers it in every Obsidian editor.
 
-1. On each update it reads the file path of the view.
+1. On each update it reads the file path of the view. `main.ts` gives no path for a nested editor (`isNestedEditor` in `editor.ts`), such as a table cell in Live Preview, so only the main note editor gets a binding.
 2. If the path ends in `.md`, it calls `engine.attachEditor(path, view, user, stillValid)`.
 3. If the path changes, it detaches the old binding and attaches a new one. A `token` counter drops the result of an `attachEditor` call that is no longer current.
 4. `stillValid` is true while the view still shows the same path. The binding checks it before each action and destroys itself if it is false.

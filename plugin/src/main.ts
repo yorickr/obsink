@@ -7,7 +7,7 @@ import { Api } from "./http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth, type AuthConfig, type OidcClient, type PkceRequest } from "./auth";
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
-import { bindingHost, editorHost } from "./editor";
+import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
 import { fromHex, toHex } from "./util";
@@ -87,7 +87,7 @@ export default class LiveVaultSync extends Plugin {
       bindingHost,
       editorHost(
         () => this.engine,
-        (v) => v.state.field(editorInfoField, false)?.file?.path ?? null,
+        (v) => (isNestedEditor(v) ? null : v.state.field(editorInfoField, false)?.file?.path ?? null),
         () => ({ name: this.settings.deviceName, color: colorFor(this.settings.deviceName) }),
       ),
     ]);

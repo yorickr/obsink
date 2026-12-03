@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { EditorState, EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { bindingHost, createNoteBinding, editorHost, type NoteBindingHandle } from "../src/editor";
+import { bindingHost, createNoteBinding, editorHost, isNestedEditor, type NoteBindingHandle } from "../src/editor";
 import { applyFile, REMOTE, renderFile } from "../src/models";
 
 const views: EditorView[] = [];
@@ -152,5 +152,22 @@ describe("editor host", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(attaches).toBe(1);
     expect(doc.getText("body").toString()).toBe("hello\nworld\n");
+  });
+
+  it("attaches only to the main editor, not to nested editors such as table cells", async () => {
+    const attached: number[] = [];
+    const engine = {
+      async attachEditor(_path: string, view: EditorView) {
+        attached.push(view.state.doc.length);
+        return () => {};
+      },
+    };
+    const host = editorHost(() => engine, (v) => (isNestedEditor(v) ? null : "note.md"), () => ({ name: "a", color: "#000" }));
+    const main = new EditorView({ state: EditorState.create({ doc: "| a | b |\n", extensions: [host] }), parent: document.body });
+    views.push(main);
+    const cell = new EditorView({ state: EditorState.create({ doc: "a", extensions: [host] }), parent: main.dom });
+    views.push(cell);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(attached).toEqual([10]);
   });
 });
