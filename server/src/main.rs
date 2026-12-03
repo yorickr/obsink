@@ -135,7 +135,7 @@ async fn main() {
             std::process::exit(1);
         }
         _ => {
-            eprintln!("usage: obsink-server [pairing-code | devices list | devices revoke <id>]");
+            eprintln!("Usage: obsink-server [pairing-code | devices list | devices revoke <id>]");
             std::process::exit(2);
         }
     }
