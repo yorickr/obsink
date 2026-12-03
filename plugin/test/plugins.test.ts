@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeFS, startServer, backupData, restoreData, makeClient, makeMaster, waitFor, settle, sql, type ClientOptions, type TestServer, type TestClient } from "./harness";
 import { ENABLED_PLUGINS, SHARED_PLUGINS, type PluginOverride } from "../src/classify";
-import { cmpVersion, dropKeys, keepKeys, type PluginHooks } from "../src/engine";
+import { cmpVersion, type PluginHooks } from "../src/engine";
 
 let server: TestServer;
 let master: Uint8Array;
@@ -361,21 +361,14 @@ describe("upload of installed plugins", () => {
 });
 
 describe("plugin settings", () => {
-  it("reports remote data.json writes and keeps per-device keys local", async () => {
-    const localKeys = { foo: ["device.id"] };
-    const a = await client("A", { localKeys });
+  it("reports remote data.json writes", async () => {
+    const a = await client("A");
     const { h, log } = hooks();
-    const b = await client("B", { localKeys, plugins: h });
-    a.fs.userWrite(P + "data.json", JSON.stringify({ x: 1, device: { id: "a" } }, null, 2) + "\n");
+    const b = await client("B", { plugins: h });
+    a.fs.userWrite(P + "data.json", JSON.stringify({ x: 1 }, null, 2) + "\n");
     await waitFor(() => !!b.fs.text(P + "data.json"), "data.json on B");
-    expect(JSON.parse(b.fs.text(P + "data.json")!)).toEqual({ x: 1, device: {} });
+    expect(JSON.parse(b.fs.text(P + "data.json")!)).toEqual({ x: 1 });
     expect(log).toContain("config " + P + "data.json");
-    b.fs.userWrite(P + "data.json", JSON.stringify({ x: 1, device: { id: "b" } }, null, 2) + "\n");
-    await settle(300);
-    a.fs.userWrite(P + "data.json", JSON.stringify({ x: 2, device: { id: "a" } }, null, 2) + "\n");
-    await waitFor(() => JSON.parse(b.fs.text(P + "data.json")!).x === 2, "x on B");
-    expect(JSON.parse(b.fs.text(P + "data.json")!)).toEqual({ x: 2, device: { id: "b" } });
-    expect(JSON.parse(a.fs.text(P + "data.json")!)).toEqual({ x: 2, device: { id: "a" } });
   });
 });
 
@@ -384,11 +377,5 @@ describe("helpers", () => {
     expect(cmpVersion("1.10.0", "1.9.3")).toBe(1);
     expect(cmpVersion("1.0.0", "1.0")).toBe(0);
     expect(cmpVersion("0.9.0", "1.0.0")).toBe(-1);
-  });
-
-  it("drops and restores key paths", () => {
-    const disk = '{\n  "a": 1,\n  "d": {\n    "id": "x"\n  }\n}\n';
-    expect(dropKeys(disk, ["d.id"])).toBe('{\n  "a": 1,\n  "d": {}\n}\n');
-    expect(keepKeys('{\n  "a": 2,\n  "d": {}\n}\n', disk, ["d.id"])).toBe('{\n  "a": 2,\n  "d": {\n    "id": "x"\n  }\n}\n');
   });
 });

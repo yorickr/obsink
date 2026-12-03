@@ -76,7 +76,6 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
   - `core-plugins.json`, `app.json`, `appearance.json`, `hotkeys.json`: command `app:reload` when Obsidian is in the background or the user did no input for 60 s. Otherwise a notice with a "Reload now" button.
   - Changes before the first catch-up after start: one `app:reload` after the catch-up.
   - A missing internal call gives a "restart Obsidian" notice.
-- "Plugin settings kept on this device" lists `plugin-id: key.path` lines. These keys of `data.json` stay out of the Y.Doc (`dropKeys`, `keepKeys` in `plugin/src/engine.ts`).
 
 ## CLI mass-delete guard
 
