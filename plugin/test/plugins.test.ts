@@ -127,6 +127,20 @@ describe("plugin bundles", () => {
     expect(a.engine.remotePlugins()).toEqual([]);
   });
 
+  it("deletes a plugin on a device where it is off", async () => {
+    const a = await client("A", { syncPluginCode: true });
+    const b = await client("B", { syncPluginCode: true });
+    install(a, "1.0.0");
+    await waitFor(() => version(b) === "1.0.0", "plugin on B");
+    await a.engine.setSharedPlugins([]);
+    await waitFor(() => shared(b).length === 0, "foo off on B");
+    await a.engine.deletePlugin("foo");
+    await waitFor(() => ![...b.fs.files.keys()].some((p) => p.startsWith(P)), "plugin gone on B");
+    await b.engine.scan();
+    await settle(300);
+    expect(a.engine.remotePlugins()).toEqual([]);
+  });
+
   it("keeps a plugin that is always off out of sync on one device", async () => {
     const a = await client("A", { syncPluginCode: true });
     const pluginOverrides: Record<string, PluginOverride> = {};
