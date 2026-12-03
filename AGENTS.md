@@ -79,3 +79,5 @@ The plugin integration test needs the server binary. It runs `cargo build` if `s
 ## Docs
 
 Never write line numbers in docs (`file.rs:123`). Name the file and the function or type.
+
+After you implement a feature or a fix, find the docs that mention the changed code or behavior, and correct the parts that are out of date.
