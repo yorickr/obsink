@@ -283,7 +283,7 @@ impl Root {
         Ok(created)
     }
 
-    /// Removes empty directories above a file, but only those in `ours`. Never removes the root.
+    /// Removes empty directories above a file, from the nearest parent upward, while `ours` accepts them. Stops at the first non-empty directory. Never removes the root.
     pub fn prune_dirs(&self, rel_file: &str, ours: &dyn Fn(&str) -> bool) -> Vec<String> {
         let mut removed = Vec::new();
         let mut cur = rel_file.to_string();

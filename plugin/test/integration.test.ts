@@ -35,6 +35,28 @@ describe("two clients and the real server", () => {
     await waitFor(() => !b.fs.files.has("Notes/a.md"), "delete on B");
   });
 
+  it("removes the folders that are empty after a remote delete", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("a/b/c.md", "c");
+    a.fs.userWrite("a/b/d.md", "d");
+    await waitFor(() => b.fs.text("a/b/c.md") === "c" && b.fs.text("a/b/d.md") === "d", "notes on B");
+    a.fs.userRemove("a/b/c.md");
+    a.fs.userRemove("a/b/d.md");
+    await waitFor(() => !b.fs.files.has("a/b/c.md") && !b.fs.files.has("a/b/d.md"), "delete on B");
+    await waitFor(() => !b.fs.dirs.has("a/b") && !b.fs.dirs.has("a"), "folders gone on B");
+  });
+
+  it("keeps a folder that still has a file after a remote delete", async () => {
+    const [a, b] = await pairOf();
+    a.fs.userWrite("a/keep.md", "k");
+    a.fs.userWrite("a/b/c.md", "c");
+    await waitFor(() => b.fs.text("a/keep.md") === "k" && b.fs.text("a/b/c.md") === "c", "notes on B");
+    a.fs.userRemove("a/b/c.md");
+    await waitFor(() => !b.fs.files.has("a/b/c.md"), "delete on B");
+    await waitFor(() => !b.fs.dirs.has("a/b"), "a/b gone on B");
+    expect(b.fs.dirs.has("a")).toBe(true);
+  });
+
   it("does not echo its own writes back as edits", async () => {
     const [a, b] = await pairOf();
     a.fs.userWrite("echo.md", "one");

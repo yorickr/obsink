@@ -1,6 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { Transport } from "../src/transport";
 import { b64enc } from "../src/util";
+import { dirOf } from "../src/paths";
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -134,6 +135,7 @@ export class FakeFS implements VaultFS {
   private clock = 1;
   private listener: { modified(p: string): void; deleted(p: string): void; renamed(a: string, b: string): void } | null = null;
   writes: string[] = [];
+  dirs = new Set<string>();
 
   attach(l: FakeFS["listener"]): void {
     this.listener = l;
@@ -174,7 +176,20 @@ export class FakeFS implements VaultFS {
     this.put(p, d.slice());
   }
 
+  private addDirs(p: string): void {
+    for (let d = dirOf(p); d; d = dirOf(d)) this.dirs.add(d);
+  }
+
+  async pruneEmptyDirs(p: string): Promise<void> {
+    for (let d = dirOf(p); d; d = dirOf(d)) {
+      const pre = d + "/";
+      if ([...this.files.keys()].some((k) => k.startsWith(pre)) || [...this.dirs].some((k) => k.startsWith(pre))) return;
+      this.dirs.delete(d);
+    }
+  }
+
   private put(p: string, data: Uint8Array): void {
+    this.addDirs(p);
     this.files.set(p, { data, mtime: this.clock++ });
     this.emit(() => this.listener?.modified(p));
   }
@@ -184,6 +199,7 @@ export class FakeFS implements VaultFS {
     if (!f) throw new Error("ENOENT " + a);
     this.files.delete(a);
     this.files.set(b, f);
+    this.addDirs(b);
     this.emit(() => this.listener?.renamed(a, b));
   }
 

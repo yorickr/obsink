@@ -7,4 +7,5 @@ export interface VaultFS {
   writeBinary(path: string, data: Uint8Array): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   remove(path: string): Promise<void>;
+  pruneEmptyDirs(path: string): Promise<void>;
 }

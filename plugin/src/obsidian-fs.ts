@@ -133,6 +133,20 @@ export class ObsidianFS implements VaultFS {
     }
     return this.vault.adapter.remove(path);
   }
+
+  async pruneEmptyDirs(path: string): Promise<void> {
+    let dir = dirOf(path);
+    while (dir && dir !== ".obsidian") {
+      try {
+        const l = await this.vault.adapter.list(dir);
+        if (l.files.length || l.folders.length) return;
+        await this.vault.adapter.rmdir(dir, false);
+      } catch {
+        return;
+      }
+      dir = dirOf(dir);
+    }
+  }
 }
 
 export const obsidianHttp: Http = {

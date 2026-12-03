@@ -953,6 +953,7 @@ export class SyncEngine {
     this.selfOp("del:" + rec.path);
     try {
       if (await this.o.fs.stat(rec.path)) await this.o.fs.remove(rec.path);
+      await this.o.fs.pruneEmptyDirs(rec.path);
     } catch (e) {
       this.log("remove failed", rec.path, e);
     }

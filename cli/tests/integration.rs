@@ -324,6 +324,26 @@ fn mass_delete_guard_stops_and_allow_flag_goes_through() {
 }
 
 #[test]
+fn remote_delete_removes_folders_that_are_empty_after_it() {
+    let (_s, a, b) = pair();
+    a.write("x/y/c.md", "c\n");
+    a.write("x/y/d.md", "d\n");
+    a.write("k/keep.md", "keep\n");
+    a.write("k/m/e.md", "e\n");
+    a.once();
+    b.once();
+    assert!(b.path("x/y/c.md").exists());
+    for p in ["x/y/c.md", "x/y/d.md", "k/m/e.md"] {
+        std::fs::remove_file(a.path(p)).unwrap();
+    }
+    assert!(a.once_status(&[]).success());
+    assert!(b.once_status(&[]).success());
+    assert!(!b.path("x").exists(), "x must be gone");
+    assert!(!b.path("k/m").exists(), "k/m must be gone");
+    assert!(b.path("k/keep.md").exists());
+}
+
+#[test]
 fn missing_and_empty_root_never_look_like_delete_everything() {
     let (_s, a, b) = pair();
     for i in 0..5 {

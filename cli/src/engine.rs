@@ -1079,10 +1079,7 @@ impl Engine {
             tracing::warn!("cannot remove file: {e}");
             tracing::debug!(path = %rec.path, "remove failed");
         }
-        let store = &self.store;
-        let removed = self
-            .root
-            .prune_dirs(&rec.path, &|d| store.has_dir(d).unwrap_or(false));
+        let removed = self.root.prune_dirs(&rec.path, &|_| true);
         for d in removed {
             let _ = self.store.del_dir(&d);
         }
