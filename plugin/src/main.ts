@@ -9,6 +9,7 @@ import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost } from "./editor";
 import { classify } from "./classify";
+import { PluginReloader } from "./plugins";
 import { fromHex, toHex } from "./util";
 
 interface Settings {
@@ -16,20 +17,21 @@ interface Settings {
   deviceName: string;
   vaultId: string;
   syncPluginCode: boolean;
-  pinnedPlugins: string;
+  localKeys: string;
   paused: boolean;
 }
 
-const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pinnedPlugins: "", paused: false };
+const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, localKeys: "", paused: false };
 const REDIRECT_URI = "obsidian://obsink/oauth";
 const LS = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key", vaultPin: "obsink:vault-pin" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
 
-function parsePinned(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
+/** Lines of `plugin-id: key.path`. */
+function parseLocalKeys(text: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
   for (const line of text.split("\n")) {
-    const m = /^\s*([^@\s]+)@(\S+)\s*$/.exec(line);
-    if (m) out[m[1]] = m[2];
+    const m = /^\s*([^:\s]+)\s*:\s*(\S+)\s*$/.exec(line);
+    if (m) (out[m[1]] ??= []).push(m[2]);
   }
   return out;
 }
@@ -52,6 +54,7 @@ export default class LiveVaultSync extends Plugin {
   private activityListeners = new Set<() => void>();
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
+  private reloader: PluginReloader | null = null;
   authConfig: AuthConfig | null = null;
   loginNeeded = false;
 
@@ -65,6 +68,8 @@ export default class LiveVaultSync extends Plugin {
       this.settings.deviceName = Platform.isMobile ? "mobile" : "desktop";
       await this.saveSettings();
     }
+    this.reloader = new PluginReloader(this.app, this.manifest.id);
+    for (const ev of ["keydown", "pointerdown"] as const) this.registerDomEvent(document, ev, () => this.reloader?.touch(), { capture: true });
     this.statusEl = this.addStatusBarItem();
     this.statusEl.style.cursor = "pointer";
     this.registerDomEvent(this.statusEl, "click", () => this.showActivity());
@@ -112,6 +117,7 @@ export default class LiveVaultSync extends Plugin {
 
   async onunload(): Promise<void> {
     if (this.renderTimer) clearTimeout(this.renderTimer);
+    this.reloader?.destroy();
     await this.stopEngine();
   }
 
@@ -219,7 +225,7 @@ export default class LiveVaultSync extends Plugin {
   async resetSyncState(pull = false): Promise<void> {
     await this.stopEngine();
     if (pull) {
-      const opts = { syncPluginCode: this.settings.syncPluginCode, pinnedPlugins: parsePinned(this.settings.pinnedPlugins) };
+      const opts = { syncPluginCode: this.settings.syncPluginCode };
       for (const f of this.app.vault.getFiles()) if (classify(f.path, opts)) await this.app.vault.trash(f, true);
     }
     const old = this.settings.vaultId;
@@ -272,7 +278,9 @@ export default class LiveVaultSync extends Plugin {
       auth,
       deviceName: this.settings.deviceName,
       vaultId: this.settings.vaultId,
-      settings: () => ({ syncPluginCode: this.settings.syncPluginCode, pinnedPlugins: parsePinned(this.settings.pinnedPlugins) }),
+      settings: () => ({ syncPluginCode: this.settings.syncPluginCode }),
+      localKeys: (id) => parseLocalKeys(this.settings.localKeys)[id] ?? [],
+      plugins: this.reloader ?? undefined,
       onStatus: (s, d) => this.setStatus(s, d),
       onActivity: () => {
         this.scheduleRender();
@@ -542,17 +550,23 @@ class SyncSettingTab extends PluginSettingTab {
 
   private renderRest(el: HTMLElement): void {
     const p = this.plugin;
-    new Setting(el).setName("Sync community plugin code").setDesc("Off by default. Only plugins listed below with an exact version are synced.").addToggle((t) =>
-      t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
-        p.settings.syncPluginCode = v;
-        await p.saveSettings();
-      }),
-    );
-    new Setting(el).setName("Pinned plugin versions").setDesc("One per line as plugin-id@version").addTextArea((t) =>
-      t.setValue(p.settings.pinnedPlugins).onChange(async (v) => {
-        p.settings.pinnedPlugins = v;
-        await p.saveSettings();
-      }),
-    );
+    new Setting(el)
+      .setName("Install and update plugins from other devices")
+      .setDesc("Off by default. When on, this device sends and receives the files of community plugins. A device with the passphrase can then run code on this device.")
+      .addToggle((t) =>
+        t.setValue(p.settings.syncPluginCode).onChange(async (v) => {
+          p.settings.syncPluginCode = v;
+          await p.saveSettings();
+        }),
+      );
+    new Setting(el)
+      .setName("Plugin settings kept on this device")
+      .setDesc("One per line as plugin-id: key.path. These keys of the plugin's data.json do not sync.")
+      .addTextArea((t) =>
+        t.setValue(p.settings.localKeys).onChange(async (v) => {
+          p.settings.localKeys = v;
+          await p.saveSettings();
+        }),
+      );
   }
 }

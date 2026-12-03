@@ -4,8 +4,8 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, isPluginCodePath, type ClassifyOptions } from "./classify";
-import { applyFile, renderFile, contentEqual, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
+import { classify, pluginFileOf, pluginSettingsOf, PLUGIN_FILE_MAX, type ClassifyOptions } from "./classify";
+import { applyFile, renderFile, contentEqual, indentOf, orderLike, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -16,7 +16,7 @@ import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
 
-export type ActivityKind = "push" | "pull" | "create" | "delete" | "rename" | "conflict" | "snapshot" | "restore" | "error" | "connect" | "disconnect";
+export type ActivityKind = "push" | "pull" | "create" | "delete" | "rename" | "conflict" | "snapshot" | "restore" | "error" | "connect" | "disconnect" | "plugin";
 
 export interface ActivityEvent {
   time: number;
@@ -69,6 +69,18 @@ export interface FileRec {
   rev: number;
 }
 
+/** Calls into the running app after the engine changed plugin or config files on disk. */
+export interface PluginHooks {
+  /** Before the files of a plugin are deleted. */
+  removing(id: string): Promise<void>;
+  /** After a plugin bundle was written, or its files were deleted. */
+  bundleWritten(id: string, info: { version: string; from: string | null; update: boolean } | null): void;
+  /** After a remote change to a config file was written. */
+  configWritten(path: string): void;
+  /** After each full catch-up with the server. */
+  caughtUp(): void;
+}
+
 export interface EngineOptions {
   fs: VaultFS;
   kv: KV;
@@ -79,6 +91,10 @@ export interface EngineOptions {
   deviceName: string;
   vaultId: string;
   settings: () => ClassifyOptions;
+  /** Key paths (`a.b`) in `.obsidian/plugins/<id>/data.json` that stay on this device. */
+  localKeys?: (pluginId: string) => string[];
+  plugins?: PluginHooks;
+  pluginQuietMs?: number;
   onStatus?: (s: Status, detail?: string) => void;
   onActivity?: (e: ActivityEvent) => void;
   WebSocketCtor?: typeof WebSocket;
@@ -175,7 +191,7 @@ export class SyncEngine {
   private compacting = new Set<string>();
   private blobState = new Map<string, { blob: string; plain: string }>();
   private blobPending = new Set<string>();
-  private pluginVersions = new Map<string, string>();
+  private senders = new Map<string, string>();
 
   constructor(opts: EngineOptions) {
     this.o = opts;
@@ -684,6 +700,7 @@ export class SyncEngine {
       await this.pullAll(alive);
       if (!alive()) return;
       await this.downloadMissingBlobs(alive);
+      if (alive()) this.o.plugins?.caughtUp();
     } catch (e) {
       this.log("resync failed", e);
       this.emit("error", { message: "resync failed: " + (e as Error).message });
@@ -707,7 +724,7 @@ export class SyncEngine {
   // ---------- index ----------
 
   private metaFor(rec: FileRec): string {
-    return b64enc(this.o.codec.seal("meta", rec.file, enc.encode(JSON.stringify({ path: rec.path }))));
+    return b64enc(this.o.codec.seal("meta", rec.file, enc.encode(JSON.stringify({ path: rec.path, dev: this.o.deviceName }))));
   }
 
   private async putIndex(rec: FileRec): Promise<void> {
@@ -737,6 +754,8 @@ export class SyncEngine {
         await this.persistRec(cur);
       }
       this.indexRev = Math.max(this.indexRev, r.rev);
+      const pf = pluginFileOf(rec.path);
+      if (pf?.file === "manifest.json" && !rec.deleted) await this.o.kv.set("prev:" + pf.id, r.rev);
       if (this.pendingIdxVer.get(rec.file) === ver) {
         this.pendingIdx.delete(rec.file);
         this.pendingIdxVer.delete(rec.file);
@@ -843,7 +862,9 @@ export class SyncEngine {
     if (old && e.rev <= old.rev) return;
     let path: string;
     try {
-      path = JSON.parse(dec.decode(this.o.codec.open("meta", e.file, b64dec(e.meta)))).path;
+      const meta = JSON.parse(dec.decode(this.o.codec.open("meta", e.file, b64dec(e.meta))));
+      path = meta.path;
+      if (typeof meta.dev === "string") this.senders.set(e.file, meta.dev);
     } catch (err) {
       this.log("cannot decrypt index entry", e.file, err);
       return;
@@ -867,6 +888,14 @@ export class SyncEngine {
           this.markBlobPending(old.file, false);
           this.setStat(old.file, null);
           this.debounceLocal(old.path);
+        } else if (pluginFileOf(old.path)) {
+          if (this.o.settings().syncPluginCode) {
+            const id = pluginFileOf(old.path)!.id;
+            this.emit("delete", { path: old.path, message: "remote" });
+            await this.o.plugins?.removing(id);
+            await this.removeLocal(old);
+            this.o.plugins?.bundleWritten(id, null);
+          }
         } else {
           this.emit("delete", { path: old.path, message: "remote" });
           await this.removeLocal(old);
@@ -993,7 +1022,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(k);
         void this.localChanged(path).catch((e) => this.log("local change failed", path, e));
-      }, this.o.quietMs ?? 150),
+      }, pluginFileOf(path) ? (this.o.pluginQuietMs ?? 3000) : (this.o.quietMs ?? 150)),
     );
   }
 
@@ -1030,6 +1059,7 @@ export class SyncEngine {
   }
 
   private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
+    if (pluginFileOf(path) && ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX) return;
     const id = newFileId();
     const rec: FileRec = { file: id, type, format, pathKey: this.o.codec.pathKey(path), path, blob: null, deleted: false, rev: 0 };
     this.files.set(id, rec);
@@ -1042,7 +1072,8 @@ export class SyncEngine {
       if (isDocType(type)) {
         const raw = await this.o.fs.read(path);
         const st = await this.load(id);
-        applyFile(st.ydoc, format!, raw, LOCAL);
+        const keys = this.localKeysFor(path);
+        applyFile(st.ydoc, format!, keys.length ? dropKeys(raw, keys) : raw, LOCAL);
         this.setLastHash(id, fastHash(raw));
         const s = await this.o.fs.stat(path);
         if (s) this.setStat(id, s);
@@ -1124,9 +1155,11 @@ export class SyncEngine {
     let disk: string | null = null;
     if (exists) disk = await this.o.fs.read(rec.path);
     const format = rec.format ?? "text";
+    const keys = this.localKeysFor(rec.path);
     if (disk !== null && fastHash(disk) !== this.lastHash.get(id)) {
-      const remote = renderFile(st.ydoc, format, disk);
-      if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
+      const docDisk = keys.length ? dropKeys(disk, keys) : disk;
+      const remote = renderFile(st.ydoc, format, docDisk);
+      if (unknownHash && remote !== "" && remote !== docDisk && !contentEqual(format, remote, docDisk)) {
         const alt = this.uniquePath(rec.path);
         this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
         await this.renameLocal(rec.path, alt);
@@ -1134,10 +1167,11 @@ export class SyncEngine {
         disk = null;
       } else {
         this.log("apply disk", rec.path);
-        if (!applyFile(st.ydoc, format, disk, LOCAL)) return;
+        if (!applyFile(st.ydoc, format, docDisk, LOCAL)) return;
       }
     }
-    const rendered = renderFile(st.ydoc, format, disk);
+    let rendered = renderFile(st.ydoc, format, disk);
+    if (keys.length && disk !== null) rendered = keepKeys(rendered, disk, keys);
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));
     } else if (rendered !== disk) {
@@ -1145,6 +1179,7 @@ export class SyncEngine {
       this.tag(rec.path, rendered);
       await this.o.fs.write(rec.path, rendered);
       this.setLastHash(id, fastHash(rendered));
+      if (rec.type === "config") this.o.plugins?.configWritten(rec.path);
     } else {
       this.setLastHash(id, fastHash(rendered));
     }
@@ -1156,19 +1191,6 @@ export class SyncEngine {
 
 
   // ---------- blobs ----------
-
-  private pluginCodeOkToSend(path: string, bytes: Uint8Array): boolean {
-    const pc = isPluginCodePath(path);
-    if (!pc) return true;
-    const pinned = this.o.settings().pinnedPlugins[pc.id];
-    if (!pinned) return false;
-    try {
-      if (pc.file === "manifest.json") return JSON.parse(dec.decode(bytes)).version === pinned;
-    } catch {
-      return false;
-    }
-    return this.pluginVersions.get(pc.id) === pinned;
-  }
 
   private async localManifestVersion(id: string): Promise<string | null> {
     try {
@@ -1199,18 +1221,9 @@ export class SyncEngine {
   }
 
   private async uploadBlob(rec: FileRec): Promise<boolean> {
-    const pc = isPluginCodePath(rec.path);
-    if (pc && pc.file !== "manifest.json" && !this.pluginVersions.has(pc.id)) {
-      const v = await this.localManifestVersion(pc.id);
-      if (v) this.pluginVersions.set(pc.id, v);
-    }
+    const pf = pluginFileOf(rec.path);
+    if (pf && (((await this.o.fs.stat(rec.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.localManifestVersion(pf.id)))) return false;
     const bytes = await this.o.fs.readBinary(rec.path);
-    if (pc && pc.file === "manifest.json") {
-      try {
-        this.pluginVersions.set(pc.id, JSON.parse(dec.decode(bytes)).version);
-      } catch {}
-    }
-    if (!this.pluginCodeOkToSend(rec.path, bytes)) return false;
     const plain = await sha256Hex(bytes);
     const sealed = this.o.codec.seal("blob", rec.file, bytes);
     const hash = await sha256Hex(sealed);
@@ -1257,20 +1270,6 @@ export class SyncEngine {
   }
 
   private async writeBlobLocal(rec: FileRec, bytes: Uint8Array): Promise<void> {
-    const pc = isPluginCodePath(rec.path);
-    if (pc) {
-      const pinned = this.o.settings().pinnedPlugins[pc.id];
-      if (pc.file === "manifest.json") {
-        let version: string | undefined;
-        try {
-          version = JSON.parse(dec.decode(bytes)).version;
-        } catch {}
-        if (!pinned || version !== pinned) return;
-        this.pluginVersions.set(pc.id, version);
-      } else if (!pinned || this.pluginVersions.get(pc.id) !== pinned) {
-        return;
-      }
-    }
     const plain = await sha256Hex(bytes);
     this.setBlobState(rec.file, { blob: rec.blob!, plain });
     await this.o.fs.writeBinary(rec.path, bytes);
@@ -1281,32 +1280,89 @@ export class SyncEngine {
   private async onRemoteBlob(rec: FileRec): Promise<void> {
     const bs = this.blobState.get(rec.file);
     if (bs && bs.blob === rec.blob) return;
+    const pf = pluginFileOf(rec.path);
+    if (pf) return this.scheduleBundle(pf.id);
     const exists = !!(await this.o.fs.stat(rec.path));
     await this.lock(rec.file, async () => {
       if (exists !== !!bs) return this.reconcileBlob(rec);
-      if (isPluginCodePath(rec.path) && !isPluginCodePath(rec.path)!.file.startsWith("manifest")) {
-        const mrec = this.recByPath(`.obsidian/plugins/${isPluginCodePath(rec.path)!.id}/manifest.json`);
-        if (mrec && !this.pluginVersions.has(isPluginCodePath(rec.path)!.id)) {
-          const mb = await this.downloadBlob(mrec);
-          if (mb) await this.writeBlobLocal(mrec, mb);
-        }
-      }
       const bytes = await this.downloadBlob(rec);
       if (bytes) await this.writeBlobLocal(rec, bytes);
     });
   }
 
   private async downloadMissingBlobs(alive: () => boolean): Promise<void> {
+    const bundles = new Set<string>();
     for (const rec of [...this.files.values()]) {
       if (!alive()) return;
       if (rec.deleted || rec.type !== "blob" || !rec.blob || this.blobPending.has(rec.file)) continue;
       if (this.blobState.get(rec.file)?.blob === rec.blob) continue;
+      const pf = pluginFileOf(rec.path);
+      if (pf) {
+        bundles.add(pf.id);
+        continue;
+      }
       try {
         await this.onRemoteBlob(rec);
       } catch (e) {
         this.log("blob download failed", rec.path, e);
       }
     }
+    for (const id of bundles) if (alive()) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((e) => this.log("plugin bundle failed", id, e));
+  }
+
+  // ---------- plugin bundles ----------
+
+  private localKeysFor(path: string): string[] {
+    const id = pluginSettingsOf(path);
+    return id ? (this.o.localKeys?.(id) ?? []) : [];
+  }
+
+  private scheduleBundle(id: string): void {
+    const k = "b:" + id;
+    const t = this.timers.get(k);
+    if (t) clearTimeout(t);
+    this.timers.set(
+      k,
+      setTimeout(() => {
+        this.timers.delete(k);
+        void this.lock("bundle:" + id, () => this.applyBundle(id)).catch((e) => this.log("plugin bundle failed", id, e));
+      }, 300),
+    );
+  }
+
+  /** Writes all changed files of one plugin after all of them are downloaded, `manifest.json` last.
+   *  Refuses an older version unless its index `rev` is newer than the last applied one. */
+  private async applyBundle(id: string): Promise<void> {
+    if (!this.o.settings().syncPluginCode || this.stopped) return;
+    const recs = [...this.files.values()].filter((r) => !r.deleted && r.type === "blob" && r.blob && pluginFileOf(r.path)?.id === id);
+    const man = recs.find((r) => pluginFileOf(r.path)!.file === "manifest.json");
+    const todo = recs.filter((r) => this.blobState.get(r.file)?.blob !== r.blob && !this.blobPending.has(r.file));
+    if (!man || !todo.length) return;
+    const got = new Map<FileRec, Uint8Array>();
+    for (const r of todo) {
+      const bytes = await this.downloadBlob(r);
+      if (!bytes) return;
+      got.set(r, bytes);
+    }
+    let version: string;
+    try {
+      version = String(JSON.parse(dec.decode(got.get(man) ?? (await this.o.fs.readBinary(man.path)))).version);
+    } catch {
+      return;
+    }
+    const installed = await this.localManifestVersion(id);
+    const lastRev = (await this.o.kv.get<number>("prev:" + id)) ?? 0;
+    if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev) {
+      this.emit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
+      return;
+    }
+    for (const r of [...got.keys()].sort((a, b) => Number(a === man) - Number(b === man))) {
+      await this.lock(r.file, () => this.writeBlobLocal(r, got.get(r)!));
+    }
+    await this.o.kv.set("prev:" + id, Math.max(lastRev, man.rev));
+    const from = this.senders.get(man.file) ?? null;
+    this.emit("plugin", { path: man.path, message: `${installed ? "updated" : "installed"} ${id} ${version}${from ? " from " + from : ""}` });
+    this.o.plugins?.bundleWritten(id, { version, from, update: !!installed });
   }
 
   private async reconcileBlob(rec: FileRec): Promise<void> {
@@ -1324,6 +1380,7 @@ export class SyncEngine {
       this.setStat(rec.file, s);
       return;
     }
+    if (!bs && rec.blob && pluginFileOf(rec.path)) return this.scheduleBundle(pluginFileOf(rec.path)!.id);
     if (!bs && rec.blob) {
       const remote = await this.downloadBlob(rec);
       if (!remote) return;
@@ -1498,4 +1555,71 @@ function hexToBytes(h: string): Uint8Array {
 
 function bytesToHex(u: Uint8Array): string {
   return Array.from(u, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Compares dotted versions part by part, numbers as numbers. */
+export function cmpVersion(a: string, b: string): number {
+  const pa = a.split(/[.-]/);
+  const pb = b.split(/[.-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? "0";
+    const y = pb[i] ?? "0";
+    const d = /^\d+$/.test(x) && /^\d+$/.test(y) ? Number(x) - Number(y) : x.localeCompare(y);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
+
+function walkKey(o: any, key: string, make = false): [any, string] | null {
+  const parts = key.split(".");
+  for (const p of parts.slice(0, -1)) {
+    if (typeof o[p] !== "object" || o[p] === null) {
+      if (!make) return null;
+      o[p] = {};
+    }
+    o = o[p];
+  }
+  return [o, parts[parts.length - 1]];
+}
+
+/** The JSON text without the given key paths. */
+export function dropKeys(raw: string, keys: string[]): string {
+  let v: any;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+  if (typeof v !== "object" || v === null) return raw;
+  for (const k of keys) {
+    const w = walkKey(v, k);
+    if (w) delete w[0][w[1]];
+  }
+  const out = JSON.stringify(v, null, indentOf(raw));
+  return raw.endsWith("\n") ? out + "\n" : out;
+}
+
+/** The rendered JSON with the values of the given key paths taken from the disk text. */
+export function keepKeys(rendered: string, disk: string, keys: string[]): string {
+  let v: any;
+  let d: any;
+  try {
+    v = JSON.parse(rendered);
+    d = JSON.parse(disk);
+  } catch {
+    return rendered;
+  }
+  if (typeof v !== "object" || v === null || typeof d !== "object" || d === null) return rendered;
+  for (const k of keys) {
+    const src = walkKey(d, k);
+    if (src && src[1] in src[0]) {
+      const dst = walkKey(v, k, true)!;
+      dst[0][dst[1]] = src[0][src[1]];
+    } else {
+      const dst = walkKey(v, k);
+      if (dst) delete dst[0][dst[1]];
+    }
+  }
+  const out = JSON.stringify(orderLike(v, d), null, indentOf(disk));
+  return disk.endsWith("\n") ? out + "\n" : out;
 }

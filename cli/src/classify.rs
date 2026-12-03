@@ -4,6 +4,8 @@ use obsink_protocol::ids::FileType;
 
 pub const PLUGIN_ID: &str = "obsink";
 pub const MAX_DOC_BYTES: u64 = 50 * 1024 * 1024;
+pub const PLUGIN_FILE_MAX: u64 = 50 * 1024 * 1024;
+const PLUGIN_SKIP_DIRS: [&str; 4] = ["node_modules", ".git", "cache", "index"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Classified {
@@ -84,10 +86,19 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
         if segs.len() < 4 || *id == PLUGIN_ID {
             return None;
         }
+        if segs[3..segs.len() - 1]
+            .iter()
+            .any(|s| PLUGIN_SKIP_DIRS.contains(s))
+        {
+            return None;
+        }
         return if segs[3..].join("/") == "data.json" {
             cfg(Format::Json)
         } else {
-            None
+            Some(Classified {
+                ftype: FileType::Blob,
+                format: None,
+            })
         };
     }
     if segs.len() == 2 && ext == "json" {
@@ -105,6 +116,9 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
 /// Type for a local file of the given size. Big text-like files become blobs.
 pub fn classify_sized(raw: &str, size: u64) -> Option<Classified> {
     let c = classify(raw)?;
+    if size > PLUGIN_FILE_MAX && raw.starts_with(".obsidian/plugins/") {
+        return None;
+    }
     if size > MAX_DOC_BYTES && matches!(c.ftype, FileType::Note | FileType::Canvas | FileType::Data)
     {
         return Some(Classified {
@@ -169,9 +183,14 @@ mod tests {
             classify(".obsidian/plugins/foo/data.json").unwrap().ftype,
             FileType::Config
         );
-        assert!(classify(".obsidian/plugins/foo/main.js").is_none());
-        assert!(classify(".obsidian/plugins/foo/manifest.json").is_none());
-        assert!(classify(".obsidian/plugins/foo/styles.css").is_none());
+        for f in ["main.js", "manifest.json", "styles.css", "lib/x.wasm"] {
+            let p = format!(".obsidian/plugins/foo/{f}");
+            assert_eq!(classify(&p).unwrap().ftype, FileType::Blob, "{p}");
+        }
+        assert!(classify(".obsidian/plugins/foo/node_modules/a.js").is_none());
+        assert!(classify(".obsidian/plugins/foo/cache/a.bin").is_none());
+        assert!(classify(".obsidian/plugins/foo/.git/HEAD").is_none());
+        assert!(classify(".obsidian/plugins/obsink/main.js").is_none());
         assert!(classify(".obsidian/plugins/obsink/data.json").is_none());
         assert!(classify(".obsidian/workspace.json").is_none());
         assert!(classify(".obsidian/workspace-mobile.json").is_none());
@@ -186,5 +205,6 @@ mod tests {
             FileType::Blob
         );
         assert_eq!(classify_sized("a.md", 10).unwrap().ftype, FileType::Note);
+        assert!(classify_sized(".obsidian/plugins/foo/big.bin", PLUGIN_FILE_MAX + 1).is_none());
     }
 }

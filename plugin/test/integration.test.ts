@@ -187,7 +187,7 @@ describe("two clients and the real server", () => {
     expect(b.fs.files.has(".obsidian/workspace.json")).toBe(false);
   });
 
-  it("does not sync plugin code unless enabled and pinned", async () => {
+  it("does not sync plugin code unless enabled", async () => {
     const [a, b] = await pairOf();
     a.fs.userWrite(".obsidian/plugins/foo/main.js", "code");
     a.fs.userWrite(".obsidian/plugins/foo/manifest.json", '{"id":"foo","version":"1.0.0"}');
