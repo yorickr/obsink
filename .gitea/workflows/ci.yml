@@ -59,11 +59,8 @@ jobs:
             node -e 'const fs=require("fs");const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f));j.version=process.argv[2];fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")' "$f" "$VERSION"
           done
 
-      - name: Build
-        run: docker build -f docker/Dockerfile --target artifacts -o dist .
-
-      - name: Test
-        run: docker build -f docker/Dockerfile --target test --progress=plain .
+      - name: Build and test
+        run: docker build -f docker/Dockerfile --target ci --progress=plain -o dist .
 
       - name: Deploy images
         if: env.RELEASE == 'true'
@@ -87,4 +84,7 @@ jobs:
           name: ${{ env.VERSION }}
           target_commitish: main
           body_path: release-body.md
-          files: dist/*
+          files: |
+            dist/obsink-*
+            dist/main.js
+            dist/manifest.json
