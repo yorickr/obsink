@@ -4,10 +4,10 @@ The toolchain versions are pinned in `mise.toml`.
 
 ## Layout
 
-- `protocol/`: shared Rust crate (`obsink-protocol`) and `PROTOCOL.md`. `protocol/vectors/` holds the vectors shared with the plugin.
-- `server/`: Rust crate `obsink-server`.
-- `cli/`: Rust crate `obsink`.
-- `plugin/`: Obsidian plugin in TypeScript. Tests are in `plugin/test/`.
+- `protocol/`: shared Rust crate (`obsink-protocol`) and `PROTOCOL.md`. `protocol/vectors/` holds the vectors shared with the plugin. `protocol/src/testkit.rs` (feature `testkit`) is the shared test support: `ServerProc`, `Issuer`, `oidc_env`, `workspace_target`, `build_if_missing`, and the vector helpers `load_vector`, `vector_path`, `jstr`.
+- `server/`: Rust crate `obsink-server`. Integration tests are one test binary in `server/tests/integration/` (`common.rs` and one module per topic).
+- `cli/`: Rust crate `obsink`. Integration tests are one test binary in `cli/tests/integration/` (`common.rs` and one module per topic).
+- `plugin/`: Obsidian plugin in TypeScript. Tests are in `plugin/test/`. Shared test code is in `plugin/test/support/`: `useCluster()` (`cluster.ts`) starts a server for each test, `startCli()` is in `cli.ts`.
 - `docker/`: compose files, Dockerfile, Caddyfile, OIDC seed script.
 - `docs/`: `architecture.md`, `flows/`, `security/`.
 
