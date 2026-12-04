@@ -1136,6 +1136,12 @@ export class SyncEngine {
       } else if (old.path !== rec.path) {
         this.emit("rename", { path: rec.path, message: `from ${old.path}` });
         await this.renameLocal(old.path, rec.path);
+        this.selfOp("del:" + old.path);
+        try {
+          await this.o.fs.pruneEmptyDirs(old.path);
+        } catch (e) {
+          this.log("prune failed", old.path, e);
+        }
       }
     }
     if (old && !old.deleted && this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);

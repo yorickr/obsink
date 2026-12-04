@@ -1142,6 +1142,7 @@ impl Engine {
                 rec.synced_blob = None;
             } else if o.path != rec.path {
                 self.rename_local(o, &rec.path)?;
+                self.prune_after(&o.path);
             }
             if self.by_key.get(&o.path_key) == Some(&o.file) {
                 self.by_key.remove(&o.path_key);
@@ -1187,12 +1188,16 @@ impl Engine {
             tracing::warn!("cannot remove file: {e}");
             tracing::debug!(path = %rec.path, "remove failed");
         }
-        let removed = self.root.prune_dirs(&rec.path, &|_| true);
+        self.prune_after(&rec.path);
+        self.tags.remove(&rec.path);
+        Ok(())
+    }
+
+    fn prune_after(&mut self, path: &str) {
+        let removed = self.root.prune_dirs(path, &|_| true);
         for d in removed {
             let _ = self.store.del_dir(&d);
         }
-        self.tags.remove(&rec.path);
-        Ok(())
     }
 
     fn rename_local(&mut self, rec: &Rec, to: &str) -> Result<()> {
