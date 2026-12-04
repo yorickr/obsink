@@ -47,8 +47,10 @@ export class ActivityModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Sync activity");
+    css(this.modalEl, { width: "min(1000px, 95vw)", maxWidth: "95vw", height: "min(800px, 90vh)", maxHeight: "90vh", display: "flex", flexDirection: "column" });
+    css(this.contentEl, { flex: "1", minHeight: "0", display: "flex", flexDirection: "column" });
     const tabs = this.contentEl.createDiv();
-    css(tabs, { display: "flex", gap: "8px", marginBottom: "8px" });
+    css(tabs, { display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "8px" });
     for (const [id, label] of [["local", "This device"], ["shared", "Shared audit log"]] as const) {
       const b = tabs.createEl("button", { text: label });
       b.addEventListener("click", () => {
@@ -64,7 +66,7 @@ export class ActivityModal extends Modal {
       this.render();
     });
     this.listEl = this.contentEl.createDiv();
-    css(this.listEl, { maxHeight: "60vh", overflowY: "auto", marginTop: "8px" });
+    css(this.listEl, { flex: "1", minHeight: "0", overflowY: "auto", marginTop: "8px" });
     this.render();
     this.off = this.subscribe(() => this.schedule());
   }
