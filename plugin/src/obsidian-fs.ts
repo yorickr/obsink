@@ -140,7 +140,7 @@ export class ObsidianFS implements VaultFS {
       try {
         const l = await this.vault.adapter.list(dir);
         if (l.files.length || l.folders.length) return;
-        await this.vault.adapter.rmdir(dir, false);
+        await this.vault.adapter.rmdir(dir, true);
       } catch {
         return;
       }
