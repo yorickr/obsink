@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { cliBin } from "./support/binaries";
 import { waitFor, settle, oidcLogin, indexed } from "./support/client";
 import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
@@ -27,6 +30,28 @@ describe("shared audit log between the CLI and the plugin engine", () => {
     const rename = (await a.engine.auditLog()).find((e) => e.kind === "rename")!;
     expect(rename.deviceName).toBe("cli");
     expect(rename.message).toBe("from cli-note.md");
+  });
+});
+
+describe("path conflicts with the CLI", () => {
+  it("a note whose twin has not pushed yet is not renamed", async () => {
+    const cli = await startCli(cl, cl.master);
+    const b = await cl.client("B");
+    cli.proc.kill("SIGTERM");
+    await new Promise((r) => cli.proc.once("exit", r));
+    cli.write("same.md", "same text\n");
+    (b.engine as any).pushDiff = async () => {};
+    b.fs.userWrite("same.md", "same text\n");
+    await waitFor(() => indexed(b, "same.md"), "B indexed");
+    const run = promisify(execFile)(cliBin, ["--config-dir", cli.cfg, "sync", cli.folder, "--once", "--yes"], { env: { ...process.env, OBSINK_NO_KEYRING: "1" } });
+    await settle(1500);
+    delete (b.engine as any).pushDiff;
+    for (const id of [...(b.engine as any).dirty]) await (b.engine as any).pushDiff(await (b.engine as any).load(id));
+    await run;
+    expect(cli.run(["log", "--kind", "conflict"]).trim()).toBe("");
+    expect(cli.read("same.md")).toBe("same text\n");
+    expect(b.fs.text("same.md")).toBe("same text\n");
+    expect([...b.fs.files.keys()].filter((p) => p.startsWith("same"))).toEqual(["same.md"]);
   });
 });
 

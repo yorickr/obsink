@@ -89,12 +89,30 @@ sequenceDiagram
 |---|---|---|
 | `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
 | `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
-| `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set |
+| `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set. For the same key, the last write wins |
 | other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
+
+Device-local config, not synced:
+
+- `.obsidian/graph.json` (also `workspace.json`, `workspace-mobile.json`, `workspaces.json`, `community-plugins.json`).
+- The key `mobileToolbarCommands` in `.obsidian/app.json`. It is not read into the shared doc and not written to disk from it. The device keeps its own value. The code is `device_local_keys` in `cli/src/models.rs` and `deviceLocalKeys` in `plugin/src/models.ts`.
 
 ## Conflicts on paths
 
-- Two devices create the same path while apart: for notes and canvases both files are kept. One gets the name `name (conflict <device>).md`. For other types the files merge by key, or the newer blob wins.
+- Two devices create the same path while apart. The files have different file IDs, so the CRDT does not merge them. The server rejects the second `index_put` with `path_conflict`, or the device sees the other entry first. The device that finds the clash (`lose_collision` in the CLI, `loseCollision` in the plugin) decides:
+  - Note or canvas with identical content (`content_equal` / `contentEqual` of the local file and the other doc): the device adopts the other file. No conflict copy.
+  - Note or canvas, and the other doc has no content yet (the other device has not pushed): the answer is not decided. The device keeps its file and holds the reconcile of the other file. It decides again when the other doc has content (the CLI sends the pending `index_put` again every 5 s, the plugin decides again when the other doc receives an update). After 30 s without content, the files are treated as different.
+  - Note or canvas with different content: both files are kept. The local file is renamed to `name (conflict <device>).md` and the clash is stored as a pending conflict.
+  - `.json`, `.yaml`, `.base` and config files: the device adopts the other file. The keys of the local file are merged into it, so keys from both stay. For the same key the local value wins.
+  - Blobs: the local file is adopted when it was never uploaded, otherwise both are kept without a pending conflict.
+  - Same file ID: the CRDT merges. There is no conflict.
+  - Adopting a file that was already uploaded (`rev > 0`) also sends a delete for its file ID, so other devices do not keep a stale copy.
+- A pending conflict stores the file ID of the conflict copy, the file ID at the original path and the original path. Only the device that found the clash holds it (CLI: table `conflicts` in `state.db`, plugin: kv keys `conflict:<file>`). It ends when either file is deleted, locally or by another device, or when the user resolves it. Sync of other files continues while a conflict is pending.
+- Resolve, with "mine" = the conflict copy and "theirs" = the file at the original path:
+  - Keep mine: the file at the original path is deleted, the conflict copy is renamed back to the original path.
+  - Keep theirs: the conflict copy is deleted.
+  - Keep both: the files stay and the entry ends.
+- The plugin shows a notice with a "Resolve" button when a conflict is found. The command "Resolve sync conflicts" opens the same dialog, with a line diff of theirs against mine. The CLI has `obsink conflicts list [folder]`, `obsink conflicts diff <path>`, and `obsink conflicts keep-mine|keep-theirs|keep-both <path>`. `<path>` is the conflict copy or the original path.
 - A rename onto a taken path gets the same conflict name.
 - A local file with no live record at its path is checked before it is uploaded as a new file, in every sync. An empty file is never an old copy.
   - Deleted on the server: a deleted entry has the same `path_key` and the same content. The file is an old copy. It is removed locally and not uploaded. With different content, or when the blob of the entry was removed by `gc_blobs`, it is uploaded as a new file.

@@ -1,6 +1,6 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
 import { SyncEngine, type Status } from "./engine";
-import { ActivityModal, FileInfoModal, RestoreModal, ask } from "./modals";
+import { ActivityModal, ConflictModal, FileInfoModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
 import { unlockVault } from "./vault";
 import { Api } from "./http";
@@ -78,6 +78,7 @@ export default class LiveVaultSync extends Plugin {
         .finally(() => this.tab?.display());
     });
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
+    this.addCommand({ id: "resolve-conflicts", name: "Resolve sync conflicts", callback: () => this.showConflicts() });
     this.addCommand({ id: "show-activity", name: "Show sync activity", callback: () => this.showActivity("local") });
     this.addCommand({ id: "show-audit", name: "Show shared audit log", callback: () => this.showActivity("shared") });
     this.addCommand({ id: "file-info", name: "Sync info for this file", callback: () => void this.fileInfoCommand() });
@@ -297,7 +298,8 @@ export default class LiveVaultSync extends Plugin {
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
       onStatus: (s, d) => this.setStatus(s, d),
-      onActivity: () => {
+      onActivity: (e) => {
+        if (e.kind === "conflict" && e.pending) this.conflictNotice(e.path ?? "");
         this.scheduleRender();
         for (const fn of this.activityListeners) fn();
       },
@@ -356,6 +358,22 @@ export default class LiveVaultSync extends Plugin {
       if (sum.lastError) tip.push(`Last error: ${sum.lastError.message} (${new Date(sum.lastError.time).toLocaleTimeString()})`);
     }
     this.statusEl.setAttr("title", tip.join("\n"));
+  }
+
+  private showConflicts(): void {
+    const engine = this.engine;
+    if (!engine) return void new Notice("Sync is not running");
+    if (!engine.pendingConflicts().length) return void new Notice("No pending conflicts");
+    new ConflictModal(this.app, engine).open();
+  }
+
+  private conflictNotice(path: string): void {
+    const n = new Notice("", 0);
+    n.messageEl.createDiv({ text: `Sync conflict: ${path}` });
+    n.messageEl.createEl("button", { text: "Resolve" }).addEventListener("click", () => {
+      n.hide();
+      this.showConflicts();
+    });
   }
 
   private showActivity(tab: "local" | "shared" = "local"): void {

@@ -110,17 +110,22 @@ export function useCluster(opts: { serverEnv?: Record<string, string> } = {}): C
   return cl;
 }
 
-/** Two devices write the same path while both are offline. A syncs first, then B, so B keeps both versions. */
-export async function conflictBetween(a: TestClient, b: TestClient, path: string): Promise<void> {
-  const stem = path.replace(/\.[^.]*$/, "");
+/** Two devices write the same path while both are offline. A syncs first, then B. */
+export async function clashBetween(a: TestClient, b: TestClient, path: string, textA = "from A", textB = "from B"): Promise<void> {
   a.engine.pause();
   b.engine.pause();
   await settle(200);
-  a.fs.userWrite(path, "from A");
-  b.fs.userWrite(path, "from B");
+  a.fs.userWrite(path, textA);
+  b.fs.userWrite(path, textB);
   await settle(300);
   a.engine.resume();
   await waitFor(() => indexed(a, path), "A indexed");
   b.engine.resume();
+}
+
+/** Two devices write the same path with different content. B keeps both versions. */
+export async function conflictBetween(a: TestClient, b: TestClient, path: string): Promise<void> {
+  const stem = path.replace(/\.[^.]*$/, "");
+  await clashBetween(a, b, path);
   await waitFor(() => [...b.fs.files.keys()].filter((p) => p.startsWith(stem)).length === 2, "both versions kept");
 }

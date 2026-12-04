@@ -38,6 +38,7 @@ const PER_DEVICE = new Set([
   ".obsidian/workspaces.json",
   ".obsidian/cache",
   ENABLED_PLUGINS,
+  ".obsidian/graph.json",
 ]);
 
 const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);

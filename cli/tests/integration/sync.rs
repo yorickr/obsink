@@ -155,14 +155,40 @@ fn rename_and_concurrent_edit_merge() {
 
 /// Both devices write `same.md` offline and sync a, b, a.
 fn same_path_on_both(a: &Dev, b: &Dev, path: &str) {
+    same_path_with(a, b, path, "from A\n", "from B\n");
+}
+
+fn same_path_with(a: &Dev, b: &Dev, path: &str, ca: &str, cb: &str) {
     a.write("seed.md", "seed\n");
     a.once();
     b.once();
-    a.write(path, "from A\n");
-    b.write(path, "from B\n");
+    a.write(path, ca);
+    b.write(path, cb);
     a.once();
     b.once();
     a.once();
+}
+
+fn conflicts(d: &Dev, args: &[&str]) -> (bool, String) {
+    let out = d.cmd().arg("conflicts").args(args).output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+fn conflicts_on(d: &Dev, sub: &str, rel: &str) -> (bool, String) {
+    conflicts(d, &[sub, d.path(rel).to_str().unwrap()])
+}
+
+fn conflicts_listing(d: &Dev) -> String {
+    let (ok, out) = conflicts(d, &["list", d.folder.path().to_str().unwrap()]);
+    assert!(ok, "{out}");
+    out
+}
+
+fn visible(d: &Dev) -> Vec<String> {
+    d.files().into_iter().filter(|f| f != "seed.md").collect()
 }
 
 #[test]
@@ -181,6 +207,102 @@ fn same_path_created_on_both_sides_makes_a_conflict_file() {
         assert_eq!(d.read("same.md").as_deref(), Some("from A\n"));
         assert_eq!(d.read("same (conflict B).md").as_deref(), Some("from B\n"));
     }
+}
+
+#[test]
+fn same_path_with_identical_notes_makes_no_conflict_file() {
+    let (_s, a, b) = pair();
+    same_path_with(&a, &b, "same.md", "same\n", "same\n");
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["same.md"], "{}", d.name);
+        assert_eq!(d.read("same.md").as_deref(), Some("same\n"));
+        assert_eq!(conflicts_listing(d).trim(), "no pending conflicts");
+    }
+}
+
+#[test]
+fn same_path_with_json_on_both_sides_merges_the_keys() {
+    let (_s, a, b) = pair();
+    same_path_with(&a, &b, "data.json", "{\"a\": 1}\n", "{\"b\": 2}\n");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["data.json"], "{}", d.name);
+        d.expect_json("data.json", "{\"a\": 1, \"b\": 2}");
+    }
+}
+
+#[test]
+fn conflicts_list_and_diff_show_the_pending_conflict() {
+    let (_s, a, b) = pair();
+    same_path_on_both(&a, &b, "same.md");
+    assert_eq!(conflicts_listing(&a).trim(), "no pending conflicts");
+    let list = conflicts_listing(&b);
+    assert!(
+        list.contains("same.md") && list.contains("same (conflict B).md"),
+        "{list}"
+    );
+    let (ok, diff) = conflicts_on(&b, "diff", "same.md");
+    assert!(ok, "{diff}");
+    assert!(
+        diff.contains("-from A") && diff.contains("+from B"),
+        "{diff}"
+    );
+}
+
+#[test]
+fn conflicts_keep_mine_leaves_one_file_with_my_content() {
+    let (_s, a, b) = pair();
+    same_path_on_both(&a, &b, "same.md");
+    let (ok, out) = conflicts_on(&b, "keep-mine", "same.md");
+    assert!(ok, "{out}");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["same.md"], "{}", d.name);
+        assert_eq!(d.read("same.md").as_deref(), Some("from B\n"));
+    }
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
+}
+
+#[test]
+fn conflicts_keep_theirs_deletes_the_conflict_copy() {
+    let (_s, a, b) = pair();
+    same_path_on_both(&a, &b, "same.md");
+    let (ok, out) = conflicts_on(&b, "keep-theirs", "same (conflict B).md");
+    assert!(ok, "{out}");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["same.md"], "{}", d.name);
+        assert_eq!(d.read("same.md").as_deref(), Some("from A\n"));
+    }
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
+}
+
+#[test]
+fn conflicts_keep_both_keeps_the_files_and_clears_the_entry() {
+    let (_s, a, b) = pair();
+    same_path_on_both(&a, &b, "same.md");
+    let (ok, out) = conflicts_on(&b, "keep-both", "same.md");
+    assert!(ok, "{out}");
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d).len(), 2, "{}", d.name);
+    }
+}
+
+#[test]
+fn pending_conflict_clears_when_the_other_device_deletes_a_file() {
+    let (_s, a, b) = pair();
+    same_path_on_both(&a, &b, "same.md");
+    assert!(conflicts_listing(&b).contains("same.md"));
+    std::fs::remove_file(a.path("same.md")).unwrap();
+    a.once();
+    b.once();
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
 }
 
 #[test]
@@ -385,4 +507,37 @@ fn ignore_file_and_junk_are_not_synced() {
     a.once();
     b.once();
     assert_eq!(b.files(), ["note.md"]);
+}
+
+fn rename_then_clash(old: &str, new: &str, ca: &str, cb: &str) -> (Server, Dev, Dev) {
+    let (s, a, b) = pair();
+    a.write(old, ca);
+    a.once();
+    b.once();
+    std::fs::rename(a.path(old), a.path(new)).unwrap();
+    b.write(new, cb);
+    b.once();
+    a.once();
+    b.once();
+    (s, a, b)
+}
+
+#[test]
+fn adopting_an_uploaded_json_file_deletes_its_old_file_id() {
+    let (_s, a, b) = rename_then_clash("old.json", "settings.json", "{\"a\": 1}\n", "{\"b\": 2}\n");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(d.files(), ["settings.json"], "{}", d.name);
+        d.expect_json("settings.json", "{\"a\": 1, \"b\": 2}");
+    }
+}
+
+#[test]
+fn adopting_an_uploaded_identical_note_deletes_its_old_file_id() {
+    let (_s, a, b) = rename_then_clash("old.md", "settings.md", "same\n", "same\n");
+    for d in [&a, &b] {
+        assert_eq!(d.files(), ["settings.md"], "{}", d.name);
+        assert_eq!(d.read("settings.md").as_deref(), Some("same\n"));
+    }
 }

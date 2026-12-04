@@ -32,6 +32,13 @@ pub struct DocRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictRow {
+    pub file: String,
+    pub other: String,
+    pub orig_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
     pub kind: String,
     pub file: String,
@@ -81,7 +88,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS pending (
                 kind TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY (kind, file)
             );
-            CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY);",
+            CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS conflicts (
+                file TEXT PRIMARY KEY, other TEXT NOT NULL, orig_path TEXT NOT NULL
+            );",
         )?;
         Ok(s)
     }
@@ -249,6 +259,39 @@ impl Store {
         Ok(self
             .db
             .query_row("SELECT COUNT(*) FROM pending", [], |r| r.get(0))?)
+    }
+
+    // ---------- conflicts ----------
+
+    pub fn add_conflict(&self, file: &str, other: &str, orig_path: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO conflicts(file,other,orig_path) VALUES(?1,?2,?3)
+             ON CONFLICT(file) DO UPDATE SET other=?2,orig_path=?3",
+            params![file, other, orig_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn conflicts(&self) -> Result<Vec<ConflictRow>> {
+        let mut st = self
+            .db
+            .prepare("SELECT file,other,orig_path FROM conflicts ORDER BY rowid")?;
+        Ok(st
+            .query_map([], |r| {
+                Ok(ConflictRow {
+                    file: r.get(0)?,
+                    other: r.get(1)?,
+                    orig_path: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Deletes the conflicts in which `file` is either side.
+    pub fn del_conflicts_of(&self, file: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM conflicts WHERE file=?1 OR other=?1", [file])?;
+        Ok(())
     }
 
     // ---------- dirs ----------

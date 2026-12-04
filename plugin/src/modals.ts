@@ -1,5 +1,5 @@
 import { Modal, Notice, type App } from "obsidian";
-import type { ActivityEvent, FileInfo, SyncEngine, VersionInfo } from "./engine";
+import type { ActivityEvent, ConflictChoice, FileInfo, PendingConflict, SyncEngine, VersionInfo } from "./engine";
 import { diffLines } from "./linediff";
 import { auditText, type AuditEntry } from "./audit";
 
@@ -260,6 +260,78 @@ export class RestoreModal extends Modal {
     } catch (e) {
       new Notice("Restore failed: " + (e as Error).message);
     }
+  }
+}
+
+export class ConflictModal extends Modal {
+  private index = 0;
+  private token = 0;
+
+  constructor(
+    app: App,
+    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "resolveConflict">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Sync conflicts");
+    css(this.modalEl, { width: "min(1000px, 95vw)" });
+    void this.render();
+  }
+
+  onClose(): void {
+    this.token++;
+    this.contentEl.empty();
+  }
+
+  private async render(): Promise<void> {
+    const token = ++this.token;
+    const el = this.contentEl;
+    el.empty();
+    const list = this.engine.pendingConflicts();
+    if (!list.length) {
+      el.createDiv({ text: "No pending conflicts" });
+      return;
+    }
+    if (this.index >= list.length) this.index = 0;
+    const c = list[this.index];
+    el.createDiv({ text: `${this.index + 1} of ${list.length}: ${c.origPath}` });
+    el.createDiv({ text: `Mine is ${c.path}. Theirs is ${c.origPath}.` });
+    const diffEl = el.createDiv();
+    css(diffEl, { maxHeight: "50vh", overflow: "auto", margin: "8px 0" });
+    const row = el.createDiv({ cls: "modal-button-container" });
+    const choices: [string, ConflictChoice][] = [["Keep mine", "mine"], ["Keep theirs", "theirs"], ["Keep both", "both"]];
+    for (const [label, choice] of choices) {
+      row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(c, choice));
+    }
+    try {
+      const t = await this.engine.conflictTexts(c.file);
+      if (token !== this.token) return;
+      this.showDiff(diffEl, t.theirs, t.mine);
+    } catch (e) {
+      if (token !== this.token) return;
+      diffEl.setText((e as Error).message);
+    }
+  }
+
+  private showDiff(el: HTMLElement, theirs: string, mine: string): void {
+    for (const l of diffLines(theirs, mine)) {
+      const mark = l.op === "add" ? "+ " : l.op === "remove" ? "- " : "  ";
+      const row = el.createDiv({ text: mark + l.text });
+      css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+      if (l.op === "add") row.style.background = "var(--background-modifier-success)";
+      if (l.op === "remove") row.style.background = "var(--background-modifier-error)";
+    }
+  }
+
+  private async resolve(c: PendingConflict, choice: ConflictChoice): Promise<void> {
+    try {
+      await this.engine.resolveConflict(c.file, choice);
+    } catch (e) {
+      new Notice("Resolve failed: " + (e as Error).message);
+    }
+    await this.render();
   }
 }
 
