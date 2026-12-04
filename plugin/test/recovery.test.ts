@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { backupData, restoreData, sql } from "./support/server";
-import { makeClient, waitFor, settle, indexed, fileId } from "./support/client";
+import { readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { makeClient, waitFor, settle, indexed, fileId, type TestClient } from "./support/client";
+import { FakeFS } from "./support/fs";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
 import { KV } from "../src/store";
@@ -206,5 +209,85 @@ describe("local client state", () => {
     const rows = Number(sql(cl.server, "select count(*) from updates")) - before;
     expect(rows).toBeGreaterThanOrEqual(names.length);
     expect(rows).toBeLessThanOrEqual(names.length + lostAcks);
+  });
+});
+
+describe("old copies after a reset of the sync state", () => {
+  async function deletedOnServer(a: TestClient, path: string, content: string | Uint8Array): Promise<void> {
+    a.fs.userWrite(path, content);
+    await waitFor(() => indexed(a, path), path + " indexed");
+    await settle(400);
+    a.fs.userRemove(path);
+    await waitFor(() => sql(cl.server, "select count(*) from files where deleted = 1") === "1", path + " deleted on the server");
+  }
+
+  async function reset(files: Record<string, string | Uint8Array>): Promise<TestClient> {
+    const fs = new FakeFS();
+    for (const [p, c] of Object.entries(files)) fs.userWrite(p, c);
+    const b = await cl.client("B", { fs });
+    await settle(800);
+    return b;
+  }
+
+  it("removes an old copy of a deleted note", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const b = await reset({ "gone.md": "old text" });
+    expect(b.fs.files.has("gone.md")).toBe(false);
+    expect(sql(cl.server, "select count(*) from files")).toBe("1");
+    expect(a.fs.files.has("gone.md")).toBe(false);
+  });
+
+  it("uploads a changed copy of a deleted note as a new file", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    await reset({ "gone.md": "new text" });
+    await waitFor(() => a.fs.text("gone.md") === "new text", "new file on A");
+  });
+
+  it("removes an old copy of a deleted blob", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "pic.png", Uint8Array.from([1, 2, 3, 4]));
+    const b = await reset({ "pic.png": Uint8Array.from([1, 2, 3, 4]) });
+    expect(b.fs.files.has("pic.png")).toBe(false);
+    expect(sql(cl.server, "select count(*) from files")).toBe("1");
+  });
+
+  it("uploads a copy of a deleted blob whose server blob is gone", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "pic.png", Uint8Array.from([1, 2, 3, 4]));
+    for (const f of readdirSync(join(cl.server.dir, "blobs"))) rmSync(join(cl.server.dir, "blobs", f));
+    await reset({ "pic.png": Uint8Array.from([1, 2, 3, 4]) });
+    await waitFor(() => a.fs.files.get("pic.png")?.data.length === 4, "new file on A");
+  });
+
+  it("removes an old copy of a moved note and downloads the new path", async () => {
+    const a = await cl.client("A");
+    a.fs.userWrite("old.md", "moved text");
+    await waitFor(() => indexed(a, "old.md"), "indexed");
+    await settle(400);
+    a.fs.userRename("old.md", "new.md");
+    await waitFor(() => indexed(a, "new.md"), "renamed");
+    await settle(400);
+    const b = await reset({ "old.md": "moved text" });
+    await waitFor(() => b.fs.text("new.md") === "moved text", "new path on B");
+    expect(b.fs.paths()).toEqual(["new.md"]);
+    expect(sql(cl.server, "select count(*) from files")).toBe("1");
+  });
+
+  it("uploads a new note with the same text as a note on disk", async () => {
+    const a = await cl.client("A");
+    a.fs.userWrite("template.md", "same text");
+    await waitFor(() => indexed(a, "template.md"), "indexed");
+    await settle(400);
+    await reset({ "template.md": "same text", "copy.md": "same text" });
+    await waitFor(() => a.fs.text("copy.md") === "same text", "copy on A");
+  });
+
+  it("uploads an empty new file", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "empty.md", "");
+    await reset({ "empty.md": "" });
+    await waitFor(() => a.fs.text("empty.md") === "", "empty file on A");
   });
 });

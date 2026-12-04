@@ -19,7 +19,7 @@ export interface Cli {
 }
 
 /** Pairs or logs in a CLI device, unlocks it with `master` and waits for its first sync. It stops with the cluster. */
-export async function startCli(cl: Cluster, master: Uint8Array, method: "device_key" | "oidc" = "device_key"): Promise<Cli> {
+export async function startCli(cl: Cluster, master: Uint8Array, method: "device_key" | "oidc" = "device_key", seed: Record<string, string> = {}): Promise<Cli> {
   ensureBinaries();
   const server = cl.server;
   const cfg = mkdtempSync(join(tmpdir(), "obsink-cli-cfg-"));
@@ -32,6 +32,10 @@ export async function startCli(cl: Cluster, master: Uint8Array, method: "device_
     execFileSync(cliBin, ["--config-dir", cfg, "pair", "--server", server.url, "--code", code, "--name", "cli"], { env, stdio: "ignore" });
   }
   writeFileSync(join(cfg, "master.key"), Buffer.from(master).toString("hex"), { mode: 0o600 });
+  for (const [rel, data] of Object.entries(seed)) {
+    mkdirSync(dirname(join(folder, rel)), { recursive: true });
+    writeFileSync(join(folder, rel), data);
+  }
   const proc = spawn(cliBin, ["--config-dir", cfg, "sync", folder, "--yes"], { env, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr!.on("data", (d) => (log += d.toString()));

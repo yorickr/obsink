@@ -176,6 +176,11 @@ pub enum BlobDone {
     },
 }
 
+enum OldCopy {
+    Deleted { file: String },
+    Moved { file: String, to: String },
+}
+
 const MASS_DELETE_COUNT: usize = 20;
 const MASS_DELETE_MIN_PERCENT: usize = 5;
 const SAFETY_SCAN: Duration = Duration::from_secs(30);
@@ -964,10 +969,53 @@ impl Engine {
             }
         }
         let local_keys: HashSet<String> = local.iter().map(|p| fold_path(p)).collect();
-        let upload = local
-            .iter()
-            .filter(|p| !remote.contains_key(&fold_path(p)))
-            .count();
+        let mut temp = Vec::new();
+        for e in entries {
+            let (Ok(path), Some(ftype)) = (self.decode_meta(e), FileType::parse(&e.kind)) else {
+                continue;
+            };
+            if self.files.contains_key(&e.file)
+                || !e.deleted && (self.root.resolve(&path).is_err() || classify(&path).is_none())
+            {
+                continue;
+            }
+            temp.push(e.file.clone());
+            self.files.insert(
+                e.file.clone(),
+                Rec {
+                    file: e.file.clone(),
+                    ftype,
+                    format: format_for(&path, ftype),
+                    path,
+                    path_key: e.path_key.clone(),
+                    blob: e.blob.clone(),
+                    deleted: e.deleted,
+                    rev: 0,
+                    last_hash: None,
+                    mtime_ms: 0,
+                    size: 0,
+                    synced_blob: None,
+                    blob_pending: false,
+                },
+            );
+        }
+        let (mut upload, mut old, mut different) = (0, 0, 0);
+        for p in local.iter().filter(|p| !remote.contains_key(&fold_path(p))) {
+            let c = classify(p).unwrap();
+            let found = self.old_copy(p, &c).await;
+            let key = self.path_key(p);
+            if matches!(found, Ok(Some(_))) {
+                old += 1;
+            } else if self.files.values().any(|r| r.deleted && r.path_key == key) {
+                different += 1;
+            } else {
+                upload += 1;
+            }
+        }
+        for id in temp {
+            self.files.remove(&id);
+            self.sched.remove(&id);
+        }
         let both = local
             .iter()
             .filter(|p| remote.contains_key(&fold_path(p)))
@@ -977,7 +1025,9 @@ impl Engine {
         eprintln!("  to upload:      {upload}");
         eprintln!("  to download:    {download}");
         eprintln!("  same path on both sides: {both}");
-        eprintln!("Nothing is deleted. Same-path notes keep both versions.");
+        eprintln!("  old copies (deleted or moved on the server), removed here: {old}");
+        eprintln!("  deleted on the server, different here, uploaded as new: {different}");
+        eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
         if self.cfg.yes {
             return Ok(());
         }
@@ -1579,7 +1629,93 @@ impl Engine {
         self.put_index(id).await
     }
 
+    /// A local file with no live record that is an old copy of a file deleted or moved on the server.
+    async fn old_copy(&mut self, path: &str, c: &Classified) -> Result<Option<OldCopy>> {
+        let Some(stat) = self.root.stat(path) else {
+            return Ok(None);
+        };
+        if stat.size == 0 {
+            return Ok(None);
+        }
+        let key = self.path_key(path);
+        let name = base_of(path);
+        let mut cands: Vec<Rec> = self
+            .files
+            .values()
+            .filter(|r| r.ftype == c.ftype)
+            .filter(|r| {
+                if r.deleted {
+                    r.path_key == key
+                } else {
+                    r.path != path
+                        && (r.ftype.is_doc() || base_of(&r.path) == name)
+                        && self.root.stat(&r.path).is_none()
+                }
+            })
+            .cloned()
+            .collect();
+        if cands.is_empty() {
+            return Ok(None);
+        }
+        cands.sort_by_key(|r| !r.deleted);
+        let format = c.format.unwrap_or(Format::Text);
+        let (disk, plain) = if c.ftype.is_doc() {
+            match String::from_utf8(self.root.read(path)?) {
+                Ok(s) => (s, String::new()),
+                Err(_) => return Ok(None),
+            }
+        } else {
+            (String::new(), sha256_file(&self.root.resolve(path)?)?)
+        };
+        for r in cands {
+            let same = if c.ftype.is_doc() {
+                self.load_doc(&r.file)?;
+                if !self.docs[&r.file].has_cursor {
+                    self.pull_one(&r.file).await?;
+                }
+                let st = &self.docs[&r.file];
+                st.has_cursor
+                    && content_equal(format, &render_file(&st.doc, format, Some(&disk)), &disk)
+            } else {
+                self.remote_blob_plain_matches(&r, &plain).await == Some(true)
+            };
+            if same {
+                return Ok(Some(if r.deleted {
+                    OldCopy::Deleted { file: r.file }
+                } else {
+                    OldCopy::Moved {
+                        file: r.file,
+                        to: r.path,
+                    }
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     async fn create_local(&mut self, path: &str, c: Classified, stat: Stat) -> Result<()> {
+        if let Some(old) = self.old_copy(path, &c).await? {
+            let (file, message) = match old {
+                OldCopy::Deleted { file } => {
+                    (file, "old copy of a file deleted on the server".to_string())
+                }
+                OldCopy::Moved { file, to } => (file, format!("old copy of {to}")),
+            };
+            tracing::info!("old copy of a file deleted or moved on the server, removed here");
+            tracing::debug!(%path, "{message}");
+            self.root.remove_file(path)?;
+            self.tags.remove(path);
+            self.audit(
+                "delete",
+                Fields {
+                    path: Some(path.to_string()),
+                    doc: Some(file),
+                    message: Some(message),
+                    ..Fields::default()
+                },
+            );
+            return Ok(());
+        }
         let id = new_file_id();
         let key = self.path_key(path);
         let mut rec = Rec {

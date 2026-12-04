@@ -151,3 +151,110 @@ fn first_run_on_non_empty_folder_without_yes_fails_in_scripts() {
     b.once();
     assert_eq!(b.files(), ["a.md", "local.md"]);
 }
+
+/// A writes `path`, syncs, deletes it and syncs again. The server has the file as deleted.
+fn deleted_on_server(a: &Dev, path: &str, content: &[u8]) {
+    a.write("keep.md", "keep\n");
+    a.write(path, content);
+    a.once();
+    std::fs::remove_file(a.path(path)).unwrap();
+    a.once();
+}
+
+#[test]
+fn first_sync_removes_old_copy_of_deleted_note() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "gone.md", b"old text\n");
+    b.write("gone.md", "old text\n");
+    b.once();
+    assert!(!b.exists("gone.md"));
+    b.once();
+    a.once();
+    assert!(!a.exists("gone.md") && !b.exists("gone.md"));
+    assert_eq!(b.files(), ["keep.md"]);
+}
+
+#[test]
+fn first_sync_uploads_changed_copy_of_deleted_note() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "gone.md", b"old text\n");
+    b.write("gone.md", "new text\n");
+    b.once();
+    a.once();
+    assert_eq!(a.read("gone.md").as_deref(), Some("new text\n"));
+}
+
+#[test]
+fn first_sync_removes_old_copy_of_deleted_blob() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "pic.png", b"\x89PNG old picture");
+    b.write("pic.png", b"\x89PNG old picture");
+    b.once();
+    assert!(!b.exists("pic.png"));
+    a.once();
+    assert!(!a.exists("pic.png"));
+}
+
+#[test]
+fn first_sync_uploads_copy_of_deleted_blob_after_gc() {
+    let (s, a, b) = pair();
+    deleted_on_server(&a, "pic.png", b"\x89PNG old picture");
+    for e in std::fs::read_dir(s.data.path().join("blobs"))
+        .unwrap()
+        .flatten()
+    {
+        std::fs::remove_file(e.path()).unwrap();
+    }
+    b.write("pic.png", b"\x89PNG old picture");
+    b.once();
+    assert!(b.exists("pic.png"));
+    a.once();
+    assert_eq!(
+        a.read_bytes("pic.png").as_deref(),
+        Some(&b"\x89PNG old picture"[..])
+    );
+}
+
+#[test]
+fn first_sync_removes_old_copy_of_moved_note() {
+    let (s, a, b) = pair();
+    a.write("old.md", "moved text\n");
+    a.once();
+    std::fs::rename(a.path("old.md"), a.path("new.md")).unwrap();
+    a.once();
+    b.write("old.md", "moved text\n");
+    b.once();
+    assert_eq!(b.files(), ["new.md"]);
+    assert_eq!(b.read("new.md").as_deref(), Some("moved text\n"));
+    a.once();
+    assert_eq!(a.files(), ["new.md"]);
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    let n: i64 = db
+        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1, "no upload");
+}
+
+#[test]
+fn new_note_with_text_of_note_on_disk_is_uploaded() {
+    let (_s, a, b) = pair();
+    a.write("template.md", "same text\n");
+    a.once();
+    b.once();
+    b.write("copy.md", "same text\n");
+    b.once();
+    a.once();
+    assert_eq!(a.read("copy.md").as_deref(), Some("same text\n"));
+    assert_eq!(b.files(), ["copy.md", "template.md"]);
+}
+
+#[test]
+fn empty_new_file_is_never_an_old_copy() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "empty.md", b"");
+    b.write("empty.md", "");
+    b.once();
+    assert!(b.exists("empty.md"));
+    a.once();
+    assert_eq!(a.read("empty.md").as_deref(), Some(""));
+}

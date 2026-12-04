@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { waitFor, settle, oidcLogin } from "./support/client";
+import { waitFor, settle, oidcLogin, indexed } from "./support/client";
+import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
 import { useCluster, conflictBetween } from "./support/cluster";
 import { startCli } from "./support/cli";
@@ -72,6 +73,20 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => p.fs.files.has("renamed.md") && !p.fs.files.has("n.md"), "rename on plugin");
     rmSync(join(cli.folder, "j.json"));
     await waitFor(() => !p.fs.files.has("j.json"), "delete on plugin");
+  });
+
+  it("an old copy of a note deleted by the plugin stays deleted when a CLI with no state syncs it", async () => {
+    const p = await cl.client("plugin");
+    p.fs.userWrite("gone.md", "old text\n");
+    await waitFor(() => indexed(p, "gone.md"), "indexed");
+    await settle(400);
+    p.fs.userRemove("gone.md");
+    await waitFor(() => sql(cl.server, "select count(*) from files where deleted = 1") === "1", "deleted on the server");
+    const cli = await startCli(cl, cl.master, "device_key", { "gone.md": "old text\n" });
+    await settle(500);
+    expect(cli.exists("gone.md")).toBe(false);
+    expect(p.fs.files.has("gone.md")).toBe(false);
+    expect(sql(cl.server, "select count(*) from files")).toBe("1");
   });
 
   it("concurrent text edits merge between CLI and plugin", async () => {
