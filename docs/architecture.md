@@ -38,7 +38,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 ## Client state
 
 - The plugin keeps its state in IndexedDB.
-- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made). A remote delete removes any folder that is empty after it, not only the folders in `dirs`.
+- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made). A remote delete, rename or move removes any folder that is empty after it, not only the folders in `dirs`.
 
 ## Sync protocol
 
@@ -132,7 +132,7 @@ One log for all devices, kept on the server. It shows what happened and which de
 
 - `.obsidian/plugins/<id>/data.json` (plugin settings) syncs as a config doc for every plugin except obsink.
 - All other files in a plugin folder sync as blobs when "Install and update plugins from other devices" is on. The device uploads the files of all installed plugins. It downloads only the files of the plugins that run on it. The toggle is off by default. With the toggle off, the device does not send, write or delete plugin files, does not change which plugins run, and does not write `community-plugins.json`. Folders `node_modules`, `.git`, `cache` and `index` and files over 50 MB do not sync. The CLI always syncs plugin files.
-- A remote delete of a file also removes the folders that are empty after it, up to the vault root. `.obsidian` stays.
+- A remote delete, rename or move of a file also removes the folders that are empty after it, up to the vault root. `.obsidian` stays.
 - The device writes only the files of the plugins that run on it. A remote delete of plugin files removes the local files when the toggle is on and the override is not `"off"`. A local delete of the files of a plugin that does not run here does not reach the server. `data.json` of every plugin syncs.
 
 ### Shared list and per-device override

@@ -328,6 +328,30 @@ fn remote_delete_removes_folders_that_are_empty_after_it() {
 }
 
 #[test]
+fn remote_rename_removes_folders_that_are_empty_after_it() {
+    let (_s, a, b) = pair();
+    a.write("x/y/c.md", "c\n");
+    a.write("x/y/d.md", "d\n");
+    a.write("k/keep.md", "keep\n");
+    a.write("k/m/e.md", "e\n");
+    a.once();
+    b.once();
+    assert!(b.path("x/y/c.md").exists());
+    std::fs::create_dir_all(a.path("moved")).unwrap();
+    std::fs::rename(a.path("x/y/c.md"), a.path("moved/c.md")).unwrap();
+    std::fs::rename(a.path("x/y/d.md"), a.path("moved/d.md")).unwrap();
+    std::fs::rename(a.path("k/m/e.md"), a.path("k/e.md")).unwrap();
+    assert!(a.once_status(&[]).success());
+    assert!(b.once_status(&[]).success());
+    assert!(!b.path("x").exists(), "x must be gone");
+    assert!(!b.path("k/m").exists(), "k/m must be gone");
+    assert!(b.path("k/keep.md").exists());
+    assert!(b.path("moved/c.md").exists());
+    assert!(b.path("moved/d.md").exists());
+    assert!(b.path("k/e.md").exists());
+}
+
+#[test]
 fn history_and_restore() {
     let s = Server::start();
     let mut a = Dev::new(&s, "A");

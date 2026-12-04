@@ -29,6 +29,22 @@ describe("two clients and the real server", () => {
     await waitFor(() => !b.fs.dirs.has("a/b") && !b.fs.dirs.has("a"), "folders gone on B");
   });
 
+  it("removes the folders that are empty after a remote rename", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("x/y/c.md", "c");
+    a.fs.userWrite("x/y/d.md", "d");
+    a.fs.userWrite("k/keep.md", "keep");
+    a.fs.userWrite("k/m/e.md", "e");
+    await waitFor(() => ["x/y/c.md", "x/y/d.md", "k/keep.md", "k/m/e.md"].every((p) => b.fs.files.has(p)), "notes on B");
+    a.fs.userRename("x/y/c.md", "moved/c.md");
+    a.fs.userRename("x/y/d.md", "moved/d.md");
+    a.fs.userRename("k/m/e.md", "k/e.md");
+    await waitFor(() => ["moved/c.md", "moved/d.md", "k/e.md"].every((p) => b.fs.files.has(p)), "moves on B");
+    await waitFor(() => !b.fs.dirs.has("x/y") && !b.fs.dirs.has("x") && !b.fs.dirs.has("k/m"), "folders gone on B");
+    expect(b.fs.files.has("k/keep.md")).toBe(true);
+    expect(b.fs.dirs.has("k")).toBe(true);
+  });
+
   it("keeps a folder that still has a file after a remote delete", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("a/keep.md", "k");
