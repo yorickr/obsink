@@ -57,8 +57,10 @@ export async function startCli(cl: Cluster, master: Uint8Array, method: "device_
     },
     exists: (rel) => existsSync(join(folder, rel)),
     async stop() {
-      proc.kill("SIGTERM");
-      await new Promise((r) => proc.once("exit", r));
+      if (proc.exitCode === null && proc.signalCode === null) {
+        proc.kill("SIGTERM");
+        await new Promise((r) => proc.once("exit", r));
+      }
       rmSync(cfg, { recursive: true, force: true });
       rmSync(folder, { recursive: true, force: true });
     },

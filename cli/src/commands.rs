@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use crate::audit;
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
-use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, fatal, list_versions};
+use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, Resolve, fatal, list_versions};
 use crate::fs::Root;
 use crate::store::Store;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
@@ -86,6 +87,28 @@ pub enum Cmd {
         #[arg(long)]
         version: Option<i64>,
     },
+    /// List and resolve path conflicts
+    Conflicts {
+        #[command(subcommand)]
+        cmd: ConflictCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ConflictCmd {
+    /// List the pending conflicts of a synced folder
+    List {
+        /// The synced folder. Default: the current folder
+        folder: Option<PathBuf>,
+    },
+    /// Show the difference between the two files of a conflict
+    Diff { path: PathBuf },
+    /// Keep the conflict copy under the original path and delete the other file
+    KeepMine { path: PathBuf },
+    /// Delete the conflict copy and keep the file at the original path
+    KeepTheirs { path: PathBuf },
+    /// Keep both files and stop asking
+    KeepBoth { path: PathBuf },
 }
 
 #[derive(Args)]
@@ -604,6 +627,117 @@ pub async fn restore(cfg: &Config, path: &Path, version: Option<i64>) -> Result<
     .await
 }
 
+fn pending_conflicts(dir: &Path) -> Result<Vec<(crate::store::ConflictRow, Option<String>)>> {
+    let db = dir.join("state.db");
+    if !db.exists() {
+        return Ok(Vec::new());
+    }
+    let store = Store::open(&db)?;
+    let files = store.files()?;
+    Ok(store
+        .conflicts()?
+        .into_iter()
+        .map(|c| {
+            let mine = files
+                .iter()
+                .find(|f| f.file == c.file && !f.deleted)
+                .map(|f| f.path.clone());
+            (c, mine)
+        })
+        .collect())
+}
+
+pub async fn conflicts_list(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
+    let folder = folder.unwrap_or_else(|| PathBuf::from("."));
+    let (_, dir, _) = locate(cfg, &folder)?;
+    let list = pending_conflicts(&dir)?;
+    if list.is_empty() {
+        println!("no pending conflicts");
+    }
+    for (c, mine) in list {
+        match mine {
+            Some(m) => println!("{}  (conflict copy: {m})", c.orig_path),
+            None => println!("{}  (conflict copy is gone)", c.orig_path),
+        }
+    }
+    Ok(())
+}
+
+pub async fn conflicts_diff(cfg: &Config, path: &Path) -> Result<()> {
+    let (folder, dir, rel) = locate(cfg, path)?;
+    let key = paths::fold_path(&paths::normalize_path(&rel).map_err(|_| anyhow!("bad path"))?);
+    let (c, mine) = pending_conflicts(&dir)?
+        .into_iter()
+        .find(|(c, mine)| {
+            paths::fold_path(&c.orig_path) == key
+                || mine.as_ref().is_some_and(|m| paths::fold_path(m) == key)
+        })
+        .ok_or_else(|| Fatal {
+            code: 1,
+            msg: "no pending conflict for this path".into(),
+        })?;
+    let mine = mine.ok_or_else(|| Fatal {
+        code: 1,
+        msg: "the conflict copy is gone".into(),
+    })?;
+    let theirs = std::fs::read_to_string(folder.join(&c.orig_path))?;
+    let ours = std::fs::read_to_string(folder.join(&mine))?;
+    println!("--- {} (theirs)", c.orig_path);
+    println!("+++ {mine} (mine)");
+    print!("{}", line_diff(&theirs, &ours));
+    Ok(())
+}
+
+/// Line diff as ` `, `-` and `+` lines. Each distinct line becomes one private-use character.
+fn line_diff(a: &str, b: &str) -> String {
+    const BASE: u32 = 0xF0000;
+    fn enc(t: &str, ids: &mut HashMap<String, char>, lines: &mut Vec<String>) -> String {
+        t.split_inclusive('\n')
+            .map(|l| {
+                *ids.entry(l.to_string()).or_insert_with(|| {
+                    lines.push(l.to_string());
+                    char::from_u32(BASE + lines.len() as u32 - 1).unwrap_or('\u{FFFD}')
+                })
+            })
+            .collect()
+    }
+    let mut ids = HashMap::new();
+    let mut lines = Vec::new();
+    let ea = enc(a, &mut ids, &mut lines);
+    let eb = enc(b, &mut ids, &mut lines);
+    let mut out = String::new();
+    for chunk in dissimilar::diff(&ea, &eb) {
+        let (mark, text) = match chunk {
+            dissimilar::Chunk::Equal(t) => (' ', t),
+            dissimilar::Chunk::Delete(t) => ('-', t),
+            dissimilar::Chunk::Insert(t) => ('+', t),
+        };
+        for c in text.chars() {
+            let line = &lines[(c as u32 - BASE) as usize];
+            out.push(mark);
+            out.push_str(line);
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+pub async fn conflicts_resolve(cfg: &Config, path: &Path, resolve: Resolve) -> Result<()> {
+    let (folder, _, rel) = locate(cfg, path)?;
+    run_sync(
+        cfg,
+        &folder,
+        true,
+        true,
+        false,
+        2,
+        Some(Action::Conflict { path: rel, resolve }),
+    )
+    .await
+}
+
 pub async fn dispatch(cli: Cli) -> Result<()> {
     let cfg = Config::new(cli.config_dir);
     match cli.cmd {
@@ -619,6 +753,19 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             kind,
         } => log(&cfg, since, device, kind).await,
         Cmd::Restore { path, version } => restore(&cfg, &path, version).await,
+        Cmd::Conflicts { cmd } => match cmd {
+            ConflictCmd::List { folder } => conflicts_list(&cfg, folder).await,
+            ConflictCmd::Diff { path } => conflicts_diff(&cfg, &path).await,
+            ConflictCmd::KeepMine { path } => {
+                conflicts_resolve(&cfg, &path, Resolve::KeepMine).await
+            }
+            ConflictCmd::KeepTheirs { path } => {
+                conflicts_resolve(&cfg, &path, Resolve::KeepTheirs).await
+            }
+            ConflictCmd::KeepBoth { path } => {
+                conflicts_resolve(&cfg, &path, Resolve::KeepBoth).await
+            }
+        },
     }
     .context("")
     .map_err(|e| match e.downcast::<Fatal>() {

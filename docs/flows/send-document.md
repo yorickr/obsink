@@ -42,7 +42,7 @@ sequenceDiagram
     S->>DB: type changed? path_key used by other live file?
     alt path_key used
         S-->>E: reject {reason: "path_conflict", file}
-        E->>E: rename to "name (conflict DEVICE).md"
+        E->>E: same content: adopt the other file. Different content: rename to "name (conflict DEVICE).md" and store a pending conflict
     else ok
         S->>DB: upsert files, rev = MAX(rev) + 1
         S-->>O: index_entry {entry}

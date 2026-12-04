@@ -5,7 +5,7 @@ import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
 import { classify, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
-import { applyFile, renderFile, contentEqual, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
+import { applyFile, applyFileAt, renderFile, renderFileAt, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -26,7 +26,18 @@ export interface ActivityEvent {
   size?: number;
   seq?: number;
   message?: string;
+  /** A "conflict" event for a clash that waits for the user. */
+  pending?: boolean;
 }
+
+/** Two files with the same path and different content. `file` is the renamed copy, `other` the file at `origPath`. */
+export interface PendingConflict {
+  file: string;
+  other: string;
+  origPath: string;
+}
+
+export type ConflictChoice = "mine" | "theirs" | "both";
 
 export interface VersionInfo {
   upto: number;
@@ -107,6 +118,7 @@ export interface EngineOptions {
   compactAfter?: number;
   quietMs?: number;
   evictMs?: number;
+  collisionWaitMs?: number;
   log?: (...a: unknown[]) => void;
 }
 
@@ -181,6 +193,10 @@ export class SyncEngine {
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
   private indexWaiter: ((ok: boolean) => void) | null = null;
+  private conflicts = new Map<string, PendingConflict>();
+  private collisionHold = new Set<string>();
+  private collisionSince = new Map<string, number>();
+  private undecided = new Map<string, string>();
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
   private readyRev: number | null = null;
@@ -263,7 +279,7 @@ export class SyncEngine {
     }
   }
 
-  private emit(kind: ActivityKind, o: { path?: string; size?: number; seq?: number; message?: string } = {}): void {
+  private emit(kind: ActivityKind, o: { path?: string; size?: number; seq?: number; message?: string; pending?: boolean } = {}): void {
     const e: ActivityEvent = { time: Date.now(), kind, ...o };
     this.events.push(e);
     if (this.events.length > ACTIVITY_LIMIT) this.events.splice(0, this.events.length - ACTIVITY_LIMIT);
@@ -361,6 +377,7 @@ export class SyncEngine {
       this.pendingIdxVer.set(k.slice(5), v);
     }
     for (const [k] of await kv.entries("dirty:")) this.dirty.add(k.slice(6));
+    for (const [, c] of await kv.entries<PendingConflict>("conflict:")) this.conflicts.set(c.file, c);
     for (const [k, v] of await kv.entries<{ blob: string; plain: string }>("bs:")) this.blobState.set(k.slice(3), v);
     for (const [k] of await kv.entries("bup:")) this.blobPending.add(k.slice(4));
     for (const [k, v] of await kv.entries<number>("snap:")) this.snapUpto.set(k.slice(5), v);
@@ -657,6 +674,7 @@ export class SyncEngine {
     }
     if (!this.pulling.has(m.doc)) this.scheduleReconcile(m.doc);
     this.maybeCompact(st);
+    if (this.undecided.has(m.doc)) this.retryCollision(m.doc);
   }
 
   private async onSynced(doc: string, seq: number): Promise<void> {
@@ -845,23 +863,165 @@ export class SyncEngine {
   }
 
   private async loseCollision(cur: FileRec, otherId: string): Promise<void> {
-    if (cur.rev === 0 && cur.type !== "note" && cur.type !== "canvas") {
+    if (cur.deleted || this.files.get(cur.file) !== cur || this.conflicts.get(cur.file)?.other === otherId) return;
+    if (cur.type === "data" || cur.type === "config" || (cur.type === "blob" && cur.rev === 0)) {
+      this.collisionHold.delete(otherId);
       await this.adopt(cur, otherId);
       return;
     }
-    const newPath = this.uniquePath(cur.path);
-    this.emit("conflict", { path: newPath, message: `renamed from ${cur.path}` });
-    this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message: `same path as another file, renamed from ${cur.path}` });
-    await this.renameLocal(cur.path, newPath);
-    if (this.byPathKey.get(cur.pathKey) === cur.file) this.byPathKey.delete(cur.pathKey);
-    cur.path = newPath;
-    cur.pathKey = this.o.codec.pathKey(newPath);
-    this.byPathKey.set(cur.pathKey, cur.file);
-    await this.putIndex(cur);
-    if (this.files.has(otherId)) {
-      void this.pull(otherId);
-      this.scheduleReconcile(otherId);
+    this.collisionHold.add(otherId);
+    let held = false;
+    try {
+      if (cur.type === "note" || cur.type === "canvas") {
+        const same = await this.sameContent(cur, otherId);
+        if (same === "equal") {
+          this.collisionHold.delete(otherId);
+          await this.adopt(cur, otherId);
+          return;
+        }
+        if (same === "undecided") {
+          const wait = this.o.collisionWaitMs ?? 30000;
+          let since = this.collisionSince.get(cur.file);
+          if (since === undefined) {
+            since = Date.now();
+            this.collisionSince.set(cur.file, since);
+            const t = setTimeout(() => this.retryCollision(otherId), wait + 50);
+            (t as any).unref?.();
+          }
+          if (Date.now() - since < wait) {
+            held = true;
+            this.undecided.set(otherId, cur.file);
+            return;
+          }
+        }
+      }
+      const origPath = cur.path;
+      const newPath = this.uniquePath(cur.path);
+      const message = `same path as another file, renamed from ${cur.path}`;
+      this.emit("conflict", { path: newPath, message, pending: cur.type !== "blob" });
+      this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message });
+      await this.moveRec(cur, newPath);
+      if (cur.type !== "blob") await this.addConflict({ file: cur.file, other: otherId, origPath });
+    } finally {
+      if (!held) {
+        this.collisionHold.delete(otherId);
+        this.collisionSince.delete(cur.file);
+        this.undecided.delete(otherId);
+      }
     }
+    const other = this.files.get(otherId);
+    if (other && !other.deleted) {
+      if (isDocType(other.type)) {
+        void this.pull(otherId);
+        this.scheduleReconcile(otherId);
+      } else {
+        await this.onRemoteBlob(other);
+      }
+    }
+  }
+
+  private retryCollision(otherId: string): void {
+    const mineId = this.undecided.get(otherId);
+    if (!mineId) return;
+    const mine = this.files.get(mineId);
+    if (!mine || mine.deleted) {
+      this.undecided.delete(otherId);
+      this.collisionSince.delete(mineId);
+      this.collisionHold.delete(otherId);
+      return;
+    }
+    void this.lock(mineId, () => this.loseCollision(mine, otherId)).catch((e) => this.log("collision failed", e));
+  }
+
+  /** Moves a file on disk and in the index to `newPath`. */
+  private async moveRec(rec: FileRec, newPath: string): Promise<void> {
+    await this.renameLocal(rec.path, newPath);
+    if (this.byPathKey.get(rec.pathKey) === rec.file) this.byPathKey.delete(rec.pathKey);
+    rec.path = newPath;
+    rec.pathKey = this.o.codec.pathKey(newPath);
+    rec.format = classify(newPath, this.o.settings())?.format ?? rec.format;
+    this.byPathKey.set(rec.pathKey, rec.file);
+    await this.putIndex(rec);
+  }
+
+  /** Compares the local file `cur` with the live file `otherId`. Pulls the other file. */
+  private async sameContent(cur: FileRec, otherId: string): Promise<"equal" | "different" | "undecided"> {
+    await this.learn(otherId);
+    const other = this.files.get(otherId);
+    if (!other || other.deleted || other.type !== cur.type || !this.tr.connected) return "different";
+    if (!(await this.o.fs.stat(cur.path))) return "different";
+    const disk = await this.o.fs.read(cur.path);
+    const fmt = other.format ?? "text";
+    await this.pull(otherId);
+    const st = await this.load(otherId);
+    const rendered = renderFile(st.ydoc, fmt, null);
+    if ((this.cursors.get(otherId) ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
+    return contentEqual(fmt, rendered, disk) ? "equal" : "different";
+  }
+
+  /** Makes the index entry of `id` known, from the server if needed. */
+  private async learn(id: string): Promise<void> {
+    if (this.files.has(id)) return;
+    await new Promise<void>((resolve) => {
+      this.indexWaiter = () => resolve();
+      if (!this.tr.send({ t: "index_pull", after: Math.max(0, this.indexRev - 1) })) resolve();
+    });
+  }
+
+  private async addConflict(c: PendingConflict): Promise<void> {
+    this.conflicts.set(c.file, c);
+    await this.o.kv.set("conflict:" + c.file, c);
+  }
+
+  private async clearConflictsOf(id: string): Promise<void> {
+    for (const c of [...this.conflicts.values()]) {
+      if (c.file !== id && c.other !== id) continue;
+      this.conflicts.delete(c.file);
+      await this.o.kv.del("conflict:" + c.file);
+    }
+  }
+
+  /** The unresolved path conflicts whose conflict copy still exists. */
+  pendingConflicts(): (PendingConflict & { path: string })[] {
+    const out: (PendingConflict & { path: string })[] = [];
+    for (const c of this.conflicts.values()) {
+      const mine = this.files.get(c.file);
+      if (mine && !mine.deleted) out.push({ ...c, path: mine.path });
+    }
+    return out;
+  }
+
+  /** The text of the conflict copy and of the file at the original path. */
+  async conflictTexts(file: string): Promise<{ mine: string; theirs: string }> {
+    const c = this.conflicts.get(file);
+    const mine = this.files.get(file);
+    const theirs = c && this.files.get(c.other);
+    if (!c || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    return { mine: await this.currentText(mine.path), theirs: await this.currentText(theirs.path) };
+  }
+
+  async resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
+    const c = this.conflicts.get(file);
+    if (!c) throw new Error("conflict is gone");
+    const mine = this.files.get(file);
+    const theirs = this.files.get(c.other);
+    if (choice === "theirs" && mine && !mine.deleted) {
+      await this.lock(mine.file, async () => {
+        await this.removeLocal(mine);
+        await this.localDeleted(mine);
+      });
+    }
+    if (choice === "mine") {
+      if (theirs && !theirs.deleted) {
+        await this.lock(theirs.file, async () => {
+          await this.removeLocal(theirs);
+          await this.localDeleted(theirs);
+        });
+      }
+      if (mine && !mine.deleted) await this.lock(mine.file, () => this.moveRec(mine, c.origPath));
+    }
+    this.conflicts.delete(file);
+    await this.o.kv.del("conflict:" + file);
   }
 
   private uniquePath(path: string): string {
@@ -878,32 +1038,50 @@ export class SyncEngine {
   private async adopt(mine: FileRec, otherId: string): Promise<void> {
     this.emit("conflict", { path: mine.path, message: "adopted the remote file" });
     this.audit("conflict", { path: mine.path, doc: mine.file, other: otherId, message: "adopted the remote file" });
-    this.pendingIdx.delete(mine.file);
-    this.pendingIdxVer.delete(mine.file);
-    await this.o.kv.del("pidx:" + mine.file);
-    this.files.delete(mine.file);
-    if (this.byPathKey.get(mine.pathKey) === mine.file) this.byPathKey.delete(mine.pathKey);
-    await this.o.kv.del("index:" + mine.file);
-    this.cursors.delete(mine.file);
-    await this.o.kv.del("cur:" + mine.file);
-    this.dirty.delete(mine.file);
-    await this.o.kv.del("dirty:" + mine.file);
-    await this.o.kv.del("sv:" + mine.file);
-    this.setLastHash(mine.file, undefined);
-    this.setBlobState(mine.file, null);
-    this.markBlobPending(mine.file, false);
+    if (mine.rev > 0) {
+      await this.tombstone(mine);
+    } else {
+      this.pendingIdx.delete(mine.file);
+      this.pendingIdxVer.delete(mine.file);
+      await this.o.kv.del("pidx:" + mine.file);
+      this.files.delete(mine.file);
+      if (this.byPathKey.get(mine.pathKey) === mine.file) this.byPathKey.delete(mine.pathKey);
+      await this.o.kv.del("index:" + mine.file);
+      this.cursors.delete(mine.file);
+      await this.o.kv.del("cur:" + mine.file);
+      this.dirty.delete(mine.file);
+      await this.o.kv.del("dirty:" + mine.file);
+      await this.o.kv.del("sv:" + mine.file);
+      this.setLastHash(mine.file, undefined);
+      this.setBlobState(mine.file, null);
+      this.markBlobPending(mine.file, false);
+    }
     const st = this.docs.get(mine.file);
     if (st) await this.unload(st);
-    if (!this.files.has(otherId)) {
-      await new Promise<void>((resolve) => {
-        this.indexWaiter = () => resolve();
-        if (!this.tr.send({ t: "index_pull", after: Math.max(0, this.indexRev - 1) })) resolve();
-      });
-    }
+    await this.learn(otherId);
     const other = this.files.get(otherId);
     if (!other) return;
-    await this.pull(otherId);
+    const merge = mine.type === "data" || mine.type === "config";
+    if (merge && !this.lastHash.has(otherId)) this.setLastHash(otherId, "adopted");
+    if (merge) this.collisionHold.add(otherId);
+    try {
+      await this.pull(otherId);
+      if (merge) await this.mergeIntoDisk(other);
+    } finally {
+      this.collisionHold.delete(otherId);
+    }
     await this.reconcile(otherId);
+  }
+
+  /** Writes the keys of the shared document that the file on disk lacks into the file on disk. */
+  private async mergeIntoDisk(rec: FileRec): Promise<void> {
+    if (!rec.format || !(await this.o.fs.stat(rec.path))) return;
+    const disk = await this.o.fs.read(rec.path);
+    const st = await this.load(rec.file);
+    const merged = mergeData(rec.format, renderFile(st.ydoc, rec.format, disk), disk);
+    if (merged === null || merged === disk || contentEqual(rec.format, merged, disk)) return;
+    this.tag(rec.path, merged);
+    await this.o.fs.write(rec.path, merged);
   }
 
   private async applyEntry(e: any): Promise<void> {
@@ -965,13 +1143,17 @@ export class SyncEngine {
     const holder = holderId && holderId !== rec.file ? this.files.get(holderId) : undefined;
     this.files.set(rec.file, rec);
     if (!rec.deleted) this.byPathKey.set(rec.pathKey, rec.file);
+    if (rec.deleted) await this.clearConflictsOf(rec.file);
     await this.persistRec(rec);
+    let collided = false;
     if (holder && !holder.deleted && this.pendingIdx.has(holder.file)) {
-      const job = this.lock(holder.file, () => this.loseCollision(holder, rec.file)).catch((e) => this.log("collision failed", e));
-      if (holder.type === "note" || holder.type === "canvas") await job;
+      collided = isDocType(rec.type);
+      if (collided) this.collisionHold.add(rec.file);
+      void this.lock(holder.file, () => this.loseCollision(holder, rec.file)).catch((e) => this.log("collision failed", e));
     }
     if (rec.deleted) return;
     if (!old || old.deleted) this.emit("create", { path: rec.path, message: "remote" });
+    if (collided) return;
     if (isDocType(rec.type)) {
       if (!old || old.deleted) {
         if (this.tr.connected) void this.pull(rec.file);
@@ -1211,9 +1393,15 @@ export class SyncEngine {
   private async localDeleted(rec: FileRec): Promise<void> {
     this.emit("delete", { path: rec.path, message: "local" });
     this.audit("delete", { path: rec.path, doc: rec.file, message: "local" });
+    await this.tombstone(rec);
+  }
+
+  /** Marks the file deleted and sends the delete to the server. */
+  private async tombstone(rec: FileRec): Promise<void> {
     rec.deleted = true;
+    await this.clearConflictsOf(rec.file);
     this.clearDirty(rec.file);
-    this.byPathKey.delete(rec.pathKey);
+    if (this.byPathKey.get(rec.pathKey) === rec.file) this.byPathKey.delete(rec.pathKey);
     this.setLastHash(rec.file, undefined);
     this.setStat(rec.file, null);
     this.setBlobState(rec.file, null);
@@ -1253,7 +1441,7 @@ export class SyncEngine {
       if (isDocType(type)) {
         const raw = await this.o.fs.read(path);
         const st = await this.load(id);
-        applyFile(st.ydoc, format!, raw, LOCAL);
+        applyFileAt(st.ydoc, path, format!, raw, LOCAL);
         this.setLastHash(id, fastHash(raw));
         const s = await this.o.fs.stat(path);
         if (s) this.setStat(id, s);
@@ -1292,7 +1480,7 @@ export class SyncEngine {
       if (doc) {
         if (!this.cursors.has(r.file)) await this.pull(r.file);
         const st = await this.load(r.file);
-        same = this.cursors.has(r.file) && contentEqual(fmt, renderFile(st.ydoc, fmt, disk), disk);
+        same = this.cursors.has(r.file) && contentEqual(fmt, renderFileAt(st.ydoc, r.path, fmt, disk), disk);
       } else {
         const bytes = await this.downloadBlob(r);
         same = !!bytes && (await sha256Hex(bytes)) === plain;
@@ -1362,6 +1550,7 @@ export class SyncEngine {
     if (!rec || rec.deleted || this.stopped) return;
     if (!isDocType(rec.type)) return this.reconcileBlob(rec);
     if (!classify(rec.path, this.o.settings())) return;
+    if (this.collisionHold.has(id)) return;
     const st = await this.load(id);
     if (st.bound) return;
     const exists = !!(await this.o.fs.stat(rec.path));
@@ -1376,7 +1565,7 @@ export class SyncEngine {
     if (exists) disk = await this.o.fs.read(rec.path);
     const format = rec.format ?? "text";
     if (disk !== null && fastHash(disk) !== this.lastHash.get(id)) {
-      const remote = renderFile(st.ydoc, format, disk);
+      const remote = renderFileAt(st.ydoc, rec.path, format, disk);
       if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
         const alt = this.uniquePath(rec.path);
         this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
@@ -1386,10 +1575,10 @@ export class SyncEngine {
         disk = null;
       } else {
         this.log("apply disk", rec.path);
-        if (!applyFile(st.ydoc, format, disk, LOCAL)) return;
+        if (!applyFileAt(st.ydoc, rec.path, format, disk, LOCAL)) return;
       }
     }
-    const rendered = renderFile(st.ydoc, format, disk);
+    const rendered = renderFileAt(st.ydoc, rec.path, format, disk);
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));
     } else if (rendered !== disk) {

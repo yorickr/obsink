@@ -192,6 +192,20 @@ describe("two clients and the real server", () => {
     expect(b.fs.files.has(".obsidian/workspace.json")).toBe(false);
   });
 
+  it("keeps graph.json and mobileToolbarCommands on the device", async () => {
+    const [a, b] = await cl.pairOf();
+    b.fs.userWrite(".obsidian/app.json", '{\n  "showLineNumber": false,\n  "mobileToolbarCommands": ["b"]\n}\n');
+    await waitFor(() => indexed(b, ".obsidian/app.json") && !!a.fs.text(".obsidian/app.json"), "app.json on A");
+    expect(a.fs.text(".obsidian/app.json")).not.toContain("mobileToolbarCommands");
+    a.fs.userWrite(".obsidian/graph.json", '{"scale":1}');
+    a.fs.userWrite(".obsidian/app.json", '{\n  "showLineNumber": true,\n  "mobileToolbarCommands": ["a"]\n}\n');
+    await waitFor(() => JSON.parse(b.fs.text(".obsidian/app.json") ?? "{}").showLineNumber === true, "shared key on B");
+    await settle(400);
+    expect(JSON.parse(b.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["b"]);
+    expect(JSON.parse(a.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["a"]);
+    expect(b.fs.files.has(".obsidian/graph.json")).toBe(false);
+  });
+
   it("does not sync plugin code unless enabled", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite(".obsidian/plugins/foo/main.js", "code");

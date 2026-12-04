@@ -58,6 +58,7 @@ export interface ClientOptions {
   pluginOverrides?: Record<string, PluginOverride>;
   plugins?: PluginHooks;
   compactAfter?: number;
+  collisionWaitMs?: number;
   codec?: Codec;
   start?: boolean;
   http?: Http;
@@ -170,6 +171,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     quietMs: 20,
     evictMs: 60000,
     compactAfter: o.compactAfter,
+    collisionWaitMs: o.collisionWaitMs,
     log: process.env.OBSINK_DEBUG ? (...a) => console.log(`[${name}]`, ...a) : undefined,
   });
   fs.attach({

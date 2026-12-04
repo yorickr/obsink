@@ -15,7 +15,9 @@ use crate::codec::{
 };
 use crate::crypto::{Codec, Kind};
 use crate::fs::{Root, Stat, sha256_file};
-use crate::models::{Format, apply_file, content_equal, render_file};
+use crate::models::{
+    Format, apply_file, apply_file_at, content_equal, merge_data, render_file, render_file_at,
+};
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
@@ -48,6 +50,14 @@ pub fn fatal<T>(code: i32, msg: impl Into<String>) -> Result<T> {
 #[derive(Debug, Clone)]
 pub enum Action {
     Restore { path: String, upto: Option<i64> },
+    Conflict { path: String, resolve: Resolve },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolve {
+    KeepMine,
+    KeepTheirs,
+    KeepBoth,
 }
 
 pub struct EngineCfg {
@@ -186,6 +196,13 @@ const MASS_DELETE_MIN_PERCENT: usize = 5;
 const SAFETY_SCAN: Duration = Duration::from_secs(30);
 const NEW_DOC_DELAY: Duration = Duration::from_millis(1500);
 const TAG_TTL: Duration = Duration::from_secs(5);
+const COLLISION_WAIT: Duration = Duration::from_secs(30);
+
+enum Same {
+    Equal,
+    Different,
+    Undecided,
+}
 const RENAME_WINDOW: Duration = Duration::from_millis(1500);
 const BLOB_BUDGET_KB: usize = 256 * 1024;
 
@@ -222,6 +239,8 @@ pub struct Engine {
     sched: HashMap<String, Instant>,
     parked: Vec<Parked>,
     blob_inflight: HashSet<String>,
+    collision_hold: HashSet<String>,
+    collision_since: HashMap<String, Instant>,
     blob_tx: mpsc::UnboundedSender<BlobDone>,
     blob_rx: Option<mpsc::UnboundedReceiver<BlobDone>>,
     blob_budget: Arc<Semaphore>,
@@ -285,6 +304,8 @@ impl Engine {
             sched: HashMap::new(),
             parked: Vec::new(),
             blob_inflight: HashSet::new(),
+            collision_hold: HashSet::new(),
+            collision_since: HashMap::new(),
             blob_tx,
             blob_rx: Some(blob_rx),
             blob_budget: Arc::new(Semaphore::new(BLOB_BUDGET_KB)),
@@ -1126,6 +1147,9 @@ impl Engine {
                 self.by_key.remove(&o.path_key);
             }
         }
+        if rec.deleted {
+            self.store.del_conflicts_of(&rec.file)?;
+        }
         let holder_id = if rec.deleted {
             None
         } else {
@@ -1339,7 +1363,28 @@ impl Engine {
         let Some(cur) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        if cur.rev == 0 && cur.ftype != FileType::Note && cur.ftype != FileType::Canvas {
+        let adopt = match cur.ftype {
+            FileType::Data | FileType::Config => true,
+            FileType::Blob => cur.rev == 0,
+            FileType::Note | FileType::Canvas => match self.same_content(&cur, other).await? {
+                Same::Equal => true,
+                Same::Different => false,
+                Same::Undecided => {
+                    let since = *self
+                        .collision_since
+                        .entry(id.to_string())
+                        .or_insert_with(Instant::now);
+                    if since.elapsed() < COLLISION_WAIT {
+                        self.collision_hold.insert(other.to_string());
+                        return Ok(());
+                    }
+                    false
+                }
+            },
+        };
+        self.collision_since.remove(id);
+        self.collision_hold.remove(other);
+        if adopt {
             return self.adopt(id, other).await;
         }
         let new_path = self.unique_path(&cur.path);
@@ -1358,19 +1403,10 @@ impl Engine {
                 ..Fields::default()
             },
         );
-        self.rename_local(&cur, &new_path)?;
-        if self.by_key.get(&cur.path_key) == Some(&cur.file) {
-            self.by_key.remove(&cur.path_key);
+        self.move_rec(id, &new_path).await?;
+        if cur.ftype != FileType::Blob {
+            self.store.add_conflict(id, other, &cur.path)?;
         }
-        let key = self.path_key(&new_path);
-        {
-            let r = self.files.get_mut(id).unwrap();
-            r.path = new_path.clone();
-            r.path_key = key.clone();
-            r.format = format_for(&new_path, r.ftype);
-        }
-        self.by_key.insert(key, id.to_string());
-        self.put_index(id).await?;
         if self.files.get(other).is_some_and(|r| !r.deleted) {
             if self.files[other].ftype.is_doc() {
                 self.pull_one(other).await?;
@@ -1382,26 +1418,112 @@ impl Engine {
         Ok(())
     }
 
-    async fn adopt(&mut self, mine: &str, other: &str) -> Result<()> {
-        let Some(m) = self.files.remove(mine) else {
+    /// Moves a file on disk and in the index to `new_path`.
+    async fn move_rec(&mut self, id: &str, new_path: &str) -> Result<()> {
+        let Some(cur) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        self.pending_idx.remove(mine);
-        if self.by_key.get(&m.path_key) == Some(&m.file) {
-            self.by_key.remove(&m.path_key);
+        self.rename_local(&cur, new_path)?;
+        if self.by_key.get(&cur.path_key) == Some(&cur.file) {
+            self.by_key.remove(&cur.path_key);
         }
-        self.store.delete_file(mine)?;
-        self.docs.remove(mine);
-        self.blob_inflight.remove(mine);
-        if !self.files.contains_key(other)
-            && let Some(conn) = self.conn.clone()
+        let key = self.path_key(new_path);
         {
+            let r = self.files.get_mut(id).unwrap();
+            r.path = new_path.to_string();
+            r.path_key = key.clone();
+            r.format = format_for(new_path, r.ftype);
+        }
+        self.by_key.insert(key, id.to_string());
+        self.put_index(id).await
+    }
+
+    /// Compares the local file `cur` with the live file `other`.
+    async fn same_content(&mut self, cur: &Rec, other: &str) -> Result<Same> {
+        self.learn_file(other).await?;
+        let Some(o) = self.files.get(other).cloned() else {
+            return Ok(Same::Different);
+        };
+        if o.deleted || o.ftype != cur.ftype {
+            return Ok(Same::Different);
+        }
+        let Some(disk) = self
+            .root
+            .read(&cur.path)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        else {
+            return Ok(Same::Different);
+        };
+        let format = o.format.unwrap_or(Format::Text);
+        self.pull_one(other).await?;
+        let rendered = render_file(&self.docs[other].doc, format, None);
+        if self.docs[other].seq == 0 && rendered.trim().is_empty() && !disk.trim().is_empty() {
+            return Ok(Same::Undecided);
+        }
+        Ok(if content_equal(format, &rendered, &disk) {
+            Same::Equal
+        } else {
+            Same::Different
+        })
+    }
+
+    /// Makes the index entry of `id` known, from the server if needed.
+    async fn learn_file(&mut self, id: &str) -> Result<()> {
+        if self.files.contains_key(id) {
+            return Ok(());
+        }
+        if let Some(conn) = self.conn.clone() {
             let (rev, entries) = conn.index_pull(self.index_rev.saturating_sub(1)).await?;
             for e in &entries {
                 let _ = Box::pin(self.apply_entry(e)).await;
             }
             self.set_index_rev(rev)?;
         }
+        Ok(())
+    }
+
+    /// Writes the keys of the shared document that the file on disk lacks into the file on disk.
+    fn merge_into_disk(&mut self, o: &Rec) -> Result<()> {
+        let Some(format) = o.format else {
+            return Ok(());
+        };
+        let Some(disk) = self
+            .root
+            .read(&o.path)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        else {
+            return Ok(());
+        };
+        let remote = render_file(&self.docs[&o.file].doc, format, Some(&disk));
+        let Some(merged) = merge_data(format, &remote, &disk) else {
+            return Ok(());
+        };
+        if merged != disk && !content_equal(format, &merged, &disk) {
+            self.tag(&o.path, &sha256_hex(merged.as_bytes()));
+            self.root.write_atomic(&o.path, merged.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    async fn adopt(&mut self, mine: &str, other: &str) -> Result<()> {
+        let Some(m) = self.files.get(mine).cloned() else {
+            return Ok(());
+        };
+        if m.rev > 0 {
+            self.tombstone(mine).await?;
+        } else {
+            self.files.remove(mine);
+            self.pending_idx.remove(mine);
+            if self.by_key.get(&m.path_key) == Some(&m.file) {
+                self.by_key.remove(&m.path_key);
+            }
+            self.store.delete_file(mine)?;
+        }
+        self.docs.remove(mine);
+        self.blob_inflight.remove(mine);
+        self.learn_file(other).await?;
         let Some(o) = self.files.get(other).cloned() else {
             return Ok(());
         };
@@ -1410,6 +1532,9 @@ impl Engine {
         }
         if o.ftype.is_doc() {
             self.pull_one(other).await?;
+            if matches!(m.ftype, FileType::Data | FileType::Config) {
+                self.merge_into_disk(&o)?;
+            }
             self.reconcile(other).await?;
         } else {
             self.on_remote_blob(other).await?;
@@ -1603,16 +1728,12 @@ impl Engine {
     }
 
     async fn local_deleted(&mut self, id: &str) -> Result<()> {
-        let Some(r) = self.files.get_mut(id) else {
+        let Some(r) = self.files.get(id) else {
             return Ok(());
         };
         if r.deleted {
             return Ok(());
         }
-        r.deleted = true;
-        r.last_hash = None;
-        r.synced_blob = None;
-        let key = r.path_key.clone();
         let path = r.path.clone();
         self.audit(
             "delete",
@@ -1623,6 +1744,25 @@ impl Engine {
                 ..Fields::default()
             },
         );
+        self.tombstone(id).await
+    }
+
+    /// Marks the file deleted and sends the delete to the server.
+    async fn tombstone(&mut self, id: &str) -> Result<()> {
+        let Some(r) = self.files.get_mut(id) else {
+            return Ok(());
+        };
+        r.deleted = true;
+        r.last_hash = None;
+        r.synced_blob = None;
+        let key = r.path_key.clone();
+        self.store.del_conflicts_of(id)?;
+        if let Some(mut d) = self.store.doc(id)?
+            && d.dirty
+        {
+            d.dirty = false;
+            self.store.put_doc(id, &d)?;
+        }
         if self.by_key.get(&key) == Some(&id.to_string()) {
             self.by_key.remove(&key);
         }
@@ -1675,7 +1815,11 @@ impl Engine {
                 }
                 let st = &self.docs[&r.file];
                 st.has_cursor
-                    && content_equal(format, &render_file(&st.doc, format, Some(&disk)), &disk)
+                    && content_equal(
+                        format,
+                        &render_file_at(&st.doc, &r.path, format, Some(&disk)),
+                        &disk,
+                    )
             } else {
                 self.remote_blob_plain_matches(&r, &plain).await == Some(true)
             };
@@ -1741,7 +1885,7 @@ impl Engine {
                 return Ok(());
             };
             let doc = new_doc_for_client(self.client_id);
-            if !apply_file(&doc, c.format.unwrap_or(Format::Text), &raw, LOCAL) {
+            if !apply_file_at(&doc, path, c.format.unwrap_or(Format::Text), &raw, LOCAL) {
                 tracing::warn!("file does not parse, not synced yet");
                 tracing::debug!(%path, "parse failed");
                 return Ok(());
@@ -1902,7 +2046,7 @@ impl Engine {
         let Some(rec) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        if rec.deleted {
+        if rec.deleted || self.collision_hold.contains(id) {
             return Ok(());
         }
         if !rec.ftype.is_doc() {
@@ -1943,12 +2087,14 @@ impl Engine {
             {
                 let st = self.docs.get_mut(id).unwrap();
                 let mut ok = true;
-                local_edit = detect_change(&st.doc, || ok = apply_file(&st.doc, format, d, LOCAL));
+                local_edit = detect_change(&st.doc, || {
+                    ok = apply_file_at(&st.doc, &rec.path, format, d, LOCAL)
+                });
                 if !ok {
                     return Ok(());
                 }
             }
-            let rendered = render_file(&self.docs[id].doc, format, disk.as_deref());
+            let rendered = render_file_at(&self.docs[id].doc, &rec.path, format, disk.as_deref());
             let mut new_hash = disk_hash.clone();
             match &disk {
                 Some(d) if *d == rendered => {}
@@ -2497,7 +2643,48 @@ impl Engine {
                 self.flush_audit().await;
                 eprintln!("restored version {upto}");
             }
+            Action::Conflict { path, resolve } => self.resolve_conflict(&path, resolve).await?,
         }
+        Ok(())
+    }
+
+    async fn resolve_conflict(&mut self, path: &str, resolve: Resolve) -> Result<()> {
+        let n = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
+        let key = fold_path(&n);
+        let row = self
+            .store
+            .conflicts()?
+            .into_iter()
+            .find(|c| {
+                fold_path(&c.orig_path) == key
+                    || self
+                        .files
+                        .get(&c.file)
+                        .is_some_and(|r| !r.deleted && fold_path(&r.path) == key)
+            })
+            .ok_or_else(|| anyhow!("no pending conflict for this path"))?;
+        let mine = self
+            .files
+            .get(&row.file)
+            .filter(|r| !r.deleted)
+            .cloned()
+            .ok_or_else(|| anyhow!("the conflict copy no longer exists"))?;
+        match resolve {
+            Resolve::KeepBoth => {}
+            Resolve::KeepTheirs => {
+                self.remove_local(&mine)?;
+                self.local_deleted(&row.file).await?;
+            }
+            Resolve::KeepMine => {
+                if let Some(theirs) = self.files.get(&row.other).filter(|r| !r.deleted).cloned() {
+                    self.remove_local(&theirs)?;
+                    self.local_deleted(&row.other).await?;
+                }
+                self.move_rec(&row.file, &row.orig_path).await?;
+            }
+        }
+        self.store.del_conflicts_of(&row.file)?;
+        eprintln!("resolved {}", row.orig_path);
         Ok(())
     }
 

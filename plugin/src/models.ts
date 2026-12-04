@@ -280,6 +280,86 @@ export function renderFile(doc: Y.Doc, format: Format, hint: string | null): str
   }
 }
 
+function mergeValues(remote: unknown, local: unknown): unknown {
+  if (!isObj(remote) || !isObj(local)) return local;
+  const out: Obj = { ...remote };
+  for (const [k, v] of Object.entries(local)) out[k] = k in out ? mergeValues(out[k], v) : v;
+  return out;
+}
+
+/**
+ * Merges the objects of two files that never shared history. Keys from both stay.
+ * For a key in both, `local` wins. null when the format has no keys or a text does not parse.
+ */
+export function mergeData(format: Format, remote: string, local: string): string | null {
+  if (format !== "json" && format !== "yaml") return null;
+  try {
+    const parse = (t: string): unknown => (format === "json" ? (t.trim() ? JSON.parse(t) : {}) : (YAML.parse(t) ?? {}));
+    const r = parse(remote);
+    const l = parse(local);
+    if (!isObj(r) || !isObj(l)) return null;
+    const v = mergeValues(r, l);
+    if (format === "yaml") return YAML.stringify(v);
+    const out = JSON.stringify(v, null, indentOf(local));
+    return local.endsWith("\n") ? out + "\n" : out;
+  } catch {
+    return null;
+  }
+}
+
+/** Keys that stay on the device: never read into the shared document, never written to disk from it. */
+export function deviceLocalKeys(path: string): readonly string[] {
+  return path === ".obsidian/app.json" ? ["mobileToolbarCommands"] : [];
+}
+
+function jsonObject(raw: string | null): Obj | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw);
+    return isObj(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function stringifyLike(o: Obj, hint: string): string {
+  const out = JSON.stringify(o, null, indentOf(hint));
+  return hint.endsWith("\n") ? out + "\n" : out;
+}
+
+/** `applyFile` for the file at `path`, without the device-local keys. */
+export function applyFileAt(doc: Y.Doc, path: string, format: Format, raw: string, origin: string = LOCAL): boolean {
+  const keys = deviceLocalKeys(path);
+  const o = keys.length ? jsonObject(raw) : null;
+  if (o && keys.some((k) => k in o)) {
+    for (const k of keys) delete o[k];
+    return applyFile(doc, format, stringifyLike(o, raw), origin);
+  }
+  return applyFile(doc, format, raw, origin);
+}
+
+/** `renderFile` for the file at `path`, with the device-local keys of `hint`. */
+export function renderFileAt(doc: Y.Doc, path: string, format: Format, hint: string | null): string {
+  const rendered = renderFile(doc, format, hint);
+  const keys = deviceLocalKeys(path);
+  const o = keys.length ? jsonObject(rendered) : null;
+  if (!o) return rendered;
+  const mine = jsonObject(hint) ?? {};
+  let changed = false;
+  for (const k of keys) {
+    if (k in mine) {
+      if (!deepEqual(mine[k], o[k])) {
+        o[k] = mine[k];
+        changed = true;
+      }
+    } else if (k in o) {
+      delete o[k];
+      changed = true;
+    }
+  }
+  return changed ? stringifyLike(o, hint ?? rendered) : rendered;
+}
+
 export function contentEqual(format: Format, a: string, b: string): boolean {
   if (a === b) return true;
   try {
