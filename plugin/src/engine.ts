@@ -56,6 +56,8 @@ export interface EngineSummary {
   lastError: { time: number; message: string } | null;
 }
 
+type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string };
+
 const ACTIVITY_LIMIT = 500;
 const FILE_EVENTS = 20;
 
@@ -1230,6 +1232,15 @@ export class SyncEngine {
   private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
     const pf = pluginFileOf(path);
     if (pf && (!this.bundleUploading.has(pf.id) || ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX)) return;
+    const old = await this.oldCopy(path, type, format);
+    if (old) {
+      const message = old.kind === "deleted" ? "old copy of a file deleted on the server" : `old copy of ${old.to}`;
+      this.selfOp("del:" + path);
+      await this.o.fs.remove(path);
+      this.emit("delete", { path, message });
+      this.audit("delete", { path, doc: old.file, message });
+      return;
+    }
     const id = newFileId();
     const rec: FileRec = { file: id, type, format, pathKey: this.o.codec.pathKey(path), path, blob: null, deleted: false, rev: 0 };
     this.files.set(id, rec);
@@ -1254,6 +1265,41 @@ export class SyncEngine {
       this.emit("create", { path, size: (await this.o.fs.stat(path))?.size, message: "local" });
       await this.putIndex(rec);
     }
+  }
+
+  /** A local file with no live record that is an old copy of a file deleted or moved on the server. */
+  private async oldCopy(path: string, type: FileType, format: Format | null): Promise<OldCopy | null> {
+    const s = await this.o.fs.stat(path);
+    if (!s || s.size === 0) return null;
+    const key = this.o.codec.pathKey(path);
+    const doc = isDocType(type);
+    const cands: FileRec[] = [];
+    for (const r of this.files.values()) {
+      if (r.type !== type) continue;
+      if (r.deleted) {
+        if (r.pathKey === key) cands.push(r);
+      } else if (r.path !== path && (doc || baseOf(r.path) === baseOf(path)) && !(await this.o.fs.stat(r.path))) {
+        cands.push(r);
+      }
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => Number(b.deleted) - Number(a.deleted));
+    const fmt = format ?? "text";
+    const disk = doc ? await this.o.fs.read(path) : "";
+    const plain = doc ? "" : await sha256Hex(await this.o.fs.readBinary(path));
+    for (const r of cands) {
+      let same: boolean;
+      if (doc) {
+        if (!this.cursors.has(r.file)) await this.pull(r.file);
+        const st = await this.load(r.file);
+        same = this.cursors.has(r.file) && contentEqual(fmt, renderFile(st.ydoc, fmt, disk), disk);
+      } else {
+        const bytes = await this.downloadBlob(r);
+        same = !!bytes && (await sha256Hex(bytes)) === plain;
+      }
+      if (same) return r.deleted ? { kind: "deleted", file: r.file } : { kind: "moved", file: r.file, to: r.path };
+    }
+    return null;
   }
 
   async scan(): Promise<void> {
