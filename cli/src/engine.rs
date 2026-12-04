@@ -234,6 +234,7 @@ pub struct Engine {
     synced_once: bool,
     ever_connected: bool,
     first_run: bool,
+    enrolled_ms: Option<i64>,
     pending_idx: HashSet<String>,
     tags: HashMap<String, Tag>,
     sched: HashMap<String, Instant>,
@@ -269,6 +270,12 @@ impl Engine {
             }
         };
         let first_run = store.meta_get("initialized")?.is_none();
+        if first_run && store.meta_get("enrolled_ms")?.is_none() {
+            store.meta_set("enrolled_ms", &now_ms().to_string())?;
+        }
+        let enrolled_ms = store
+            .meta_get("enrolled_ms")?
+            .and_then(|v| v.parse::<i64>().ok());
         let mut files = HashMap::new();
         let mut by_key = HashMap::new();
         let mut pending_idx = HashSet::new();
@@ -299,6 +306,7 @@ impl Engine {
             synced_once: false,
             ever_connected: false,
             first_run,
+            enrolled_ms,
             pending_idx,
             tags: HashMap::new(),
             sched: HashMap::new(),
@@ -1784,10 +1792,18 @@ impl Engine {
         }
         let key = self.path_key(path);
         let name = base_of(path);
+        let enrolled_ms = self.enrolled_ms;
         let mut cands: Vec<Rec> = self
             .files
             .values()
             .filter(|r| r.ftype == c.ftype)
+            .filter(|r| {
+                if r.mtime_ms > 0 {
+                    stat.mtime_ms <= r.mtime_ms
+                } else {
+                    enrolled_ms.is_some_and(|e| stat.mtime_ms <= e)
+                }
+            })
             .filter(|r| {
                 if r.deleted {
                     r.path_key == key

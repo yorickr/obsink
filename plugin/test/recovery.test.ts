@@ -238,6 +238,17 @@ describe("old copies after a reset of the sync state", () => {
     expect(a.fs.files.has("gone.md")).toBe(false);
   });
 
+  it("syncs a recreated note with the same content as a new file", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "same text");
+    const b = await cl.client("B");
+    await settle(800);
+    expect(b.fs.files.has("gone.md")).toBe(false);
+    a.fs.userWrite("gone.md", "same text");
+    await waitFor(() => b.fs.text("gone.md") === "same text", "recreated note on B");
+    expect(a.fs.text("gone.md")).toBe("same text");
+  });
+
   it("uploads a changed copy of a deleted note as a new file", async () => {
     const a = await cl.client("A");
     await deletedOnServer(a, "gone.md", "old text");
