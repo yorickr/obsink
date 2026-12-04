@@ -167,6 +167,8 @@ export class SyncEngine {
   private cursors = new Map<string, number>();
   private lastHash = new Map<string, string>();
   private stats = new Map<string, { mtime: number; size: number }>();
+  private seen = new Map<string, number>();
+  private enrolledAt: number | undefined;
   private pendingIdx = new Set<string>();
   private pendingIdxVer = new Map<string, number>();
   private dirty = new Set<string>();
@@ -356,6 +358,7 @@ export class SyncEngine {
     for (const [k, v] of await kv.entries<number>("cur:")) this.cursors.set(k.slice(4), v);
     for (const [k, v] of await kv.entries<string>("lh:")) this.lastHash.set(k.slice(3), v);
     for (const [k, v] of await kv.entries<{ mtime: number; size: number }>("st:")) this.stats.set(k.slice(3), v);
+    for (const [k, v] of await kv.entries<number>("sn:")) this.seen.set(k.slice(3), v);
     for (const [k, v] of await kv.entries<number>("pidx:")) {
       this.pendingIdx.add(k.slice(5));
       this.pendingIdxVer.set(k.slice(5), v);
@@ -365,6 +368,11 @@ export class SyncEngine {
     for (const [k] of await kv.entries("bup:")) this.blobPending.add(k.slice(4));
     for (const [k, v] of await kv.entries<number>("snap:")) this.snapUpto.set(k.slice(5), v);
     this.indexRev = (await kv.get<number>("meta:indexRev")) ?? 0;
+    this.enrolledAt = await kv.get<number>("meta:enrolledAt");
+    if (this.enrolledAt === undefined && this.indexRev === 0) {
+      this.enrolledAt = Date.now();
+      await kv.set("meta:enrolledAt", this.enrolledAt);
+    }
     this.shared = (await this.readIds(SHARED_PLUGINS)) ?? new Set();
     this.enabled = (await this.readIds(ENABLED_PLUGINS)) ?? new Set();
     if (this.indexRev > 0) this.ready = true;
@@ -465,7 +473,9 @@ export class SyncEngine {
   private setStat(id: string, s: { mtime: number; size: number } | null): void {
     if (s) {
       this.stats.set(id, s);
+      this.seen.set(id, s.mtime);
       void this.o.kv.set("st:" + id, s);
+      void this.o.kv.set("sn:" + id, s.mtime);
     } else {
       this.stats.delete(id);
       void this.o.kv.del("st:" + id);
@@ -1282,6 +1292,8 @@ export class SyncEngine {
     const cands: FileRec[] = [];
     for (const r of this.files.values()) {
       if (r.type !== type) continue;
+      const seenAt = this.seen.get(r.file);
+      if (seenAt !== undefined && seenAt > 0 ? s.mtime > seenAt : this.enrolledAt === undefined || s.mtime > this.enrolledAt) continue;
       if (r.deleted) {
         if (r.pathKey === key) cands.push(r);
       } else if (r.path !== path && (doc || baseOf(r.path) === baseOf(path)) && !(await this.o.fs.stat(r.path))) {

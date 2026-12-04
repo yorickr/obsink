@@ -97,6 +97,7 @@ sequenceDiagram
 - Two devices create the same path while apart: for notes and canvases both files are kept. One gets the name `name (conflict <device>).md`. For other types the files merge by key, or the newer blob wins.
 - A rename onto a taken path gets the same conflict name.
 - A local file with no live record at its path is checked before it is uploaded as a new file, in every sync. An empty file is never an old copy.
+  - A file counts as an old copy only if it was not written after the device last saw the record, or, for a record the device never saw, not after the device was enrolled. Without an enrollment time (older databases) an unseen file is uploaded as new.
   - Deleted on the server: a deleted entry has the same `path_key` and the same content. The file is an old copy. It is removed locally and not uploaded. With different content, or when the blob of the entry was removed by `gc_blobs`, it is uploaded as a new file.
   - Moved on the server: a live file of the same type has the same content, and its path is not on disk. The file is an old copy. It is removed locally and not uploaded. The live file downloads at its new path. For blobs only live files with the same file name are checked.
   - Notes and canvases are compared with `content_equal` / `contentEqual` on the rendered doc, blobs with the SHA-256 of the plaintext. The CLI deletes the file, the plugin moves it to the trash.

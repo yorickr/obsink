@@ -175,6 +175,26 @@ fn first_sync_removes_old_copy_of_deleted_note() {
 }
 
 #[test]
+fn recreated_note_with_same_content_is_not_an_old_copy() {
+    let (_s, a, b) = pair();
+    a.write("keep.md", "keep\n");
+    a.write("gone.md", "same text\n");
+    a.once();
+    b.once();
+    assert!(b.exists("gone.md"));
+    std::fs::remove_file(a.path("gone.md")).unwrap();
+    a.once();
+    b.once();
+    assert!(!b.exists("gone.md"));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    b.write("gone.md", "same text\n");
+    b.once();
+    a.once();
+    assert!(b.exists("gone.md"));
+    assert_eq!(a.read("gone.md").as_deref(), Some("same text\n"));
+}
+
+#[test]
 fn first_sync_uploads_changed_copy_of_deleted_note() {
     let (_s, a, b) = pair();
     deleted_on_server(&a, "gone.md", b"old text\n");
