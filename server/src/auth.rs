@@ -62,24 +62,24 @@ pub struct Auth {
 fn env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .map(|val| val.trim().to_string())
+        .filter(|val| !val.is_empty())
 }
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
-    let r = http
+    let res = http
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("{url}: {e}"))?;
-    if !r.status().is_success() {
-        return Err(format!("{url}: status {}", r.status()));
+        .map_err(|err| format!("{url}: {err}"))?;
+    if !res.status().is_success() {
+        return Err(format!("{url}: status {}", res.status()));
     }
-    r.json().await.map_err(|e| format!("{url}: {e}"))
+    res.json().await.map_err(|err| format!("{url}: {err}"))
 }
 
 async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, String> {
-    serde_json::from_value(get_json(http, url).await?).map_err(|e| format!("{url}: {e}"))
+    serde_json::from_value(get_json(http, url).await?).map_err(|err| format!("{url}: {err}"))
 }
 
 impl Oidc {
@@ -87,7 +87,7 @@ impl Oidc {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|err| err.to_string())?;
         let url = discovery_url(&cfg.issuer);
         let doc = get_json(&http, &url).await?;
         let jwks_uri = doc["jwks_uri"]
@@ -107,7 +107,7 @@ impl Oidc {
     fn find(&self, kid: Option<&str>) -> Option<jsonwebtoken::jwk::Jwk> {
         let set = self.jwks.read().unwrap();
         match kid {
-            Some(k) => set.find(k).cloned(),
+            Some(key) => set.find(key).cloned(),
             None if set.keys.len() == 1 => set.keys.first().cloned(),
             None => None,
         }
@@ -116,14 +116,14 @@ impl Oidc {
     async fn refetch(&self) {
         {
             let mut last = self.last_refetch.lock().unwrap();
-            if last.is_some_and(|t| t.elapsed() < JWKS_REFETCH) {
+            if last.is_some_and(|time| time.elapsed() < JWKS_REFETCH) {
                 return;
             }
             *last = Some(Instant::now());
         }
         match fetch_jwks(&self.http, &self.jwks_uri).await {
             Ok(set) => *self.jwks.write().unwrap() = set,
-            Err(e) => eprintln!("jwks refetch failed: {e}"),
+            Err(err) => eprintln!("jwks refetch failed: {err}"),
         }
     }
 
@@ -148,13 +148,13 @@ impl Oidc {
             }
         };
         let key = DecodingKey::from_jwk(&jwk).ok()?;
-        let mut v = Validation::new(header.alg);
-        v.leeway = 60;
-        v.validate_nbf = true;
-        v.set_issuer(&[&self.cfg.issuer]);
-        v.set_audience(&[&self.cfg.audience]);
-        v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        let data = jsonwebtoken::decode::<Claims>(token, &key, &v).ok()?;
+        let mut val = Validation::new(header.alg);
+        val.leeway = 60;
+        val.validate_nbf = true;
+        val.set_issuer(&[&self.cfg.issuer]);
+        val.set_audience(&[&self.cfg.audience]);
+        val.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        let data = jsonwebtoken::decode::<Claims>(token, &key, &val).ok()?;
         self.cfg
             .allowed_subs
             .contains(&data.claims.sub)
@@ -175,7 +175,7 @@ impl Auth {
 
     /// Reads the auth settings from the environment. Refuses unsafe or empty settings.
     pub async fn from_env() -> Result<Auth, String> {
-        let device_key = env("OBSINK_AUTH_DEVICE_KEY").is_none_or(|v| v != "false" && v != "0");
+        let device_key = env("OBSINK_AUTH_DEVICE_KEY").is_none_or(|val| val != "false" && val != "0");
         let ttl = Duration::from_secs(crate::env_num("OBSINK_SESSION_TTL_SECS", 3600u64).max(1));
         let oidc = match env("OBSINK_OIDC_ISSUER") {
             None => None,
@@ -185,8 +185,8 @@ impl Auth {
                 let allowed_subs: HashSet<String> = env("OBSINK_OIDC_ALLOWED_SUBS")
                     .unwrap_or_default()
                     .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty())
                     .collect();
                 if allowed_subs.is_empty() {
                     return Err("OIDC is enabled but OBSINK_OIDC_ALLOWED_SUBS is empty. Any IdP user could log in.".into());
@@ -214,9 +214,9 @@ impl Auth {
         let token = hex::encode(random::<[u8; 32]>());
         let expires = now_secs() + self.ttl.as_secs() as i64;
         let now = Instant::now();
-        let mut m = self.sessions.lock().unwrap();
-        m.retain(|_, s| s.deadline > now);
-        m.insert(
+        let mut msg = self.sessions.lock().unwrap();
+        msg.retain(|_, text| text.deadline > now);
+        msg.insert(
             token.clone(),
             Session {
                 device,
@@ -230,29 +230,29 @@ impl Auth {
 
     /// Returns a live session. Drops it when it expired or its device was revoked.
     pub fn session(&self, db: &Db, token: &str) -> Option<Session> {
-        let s = self.sessions.lock().unwrap().get(token).cloned()?;
-        if s.deadline <= Instant::now() || !db.device_exists(&s.device) {
+        let text = self.sessions.lock().unwrap().get(token).cloned()?;
+        if text.deadline <= Instant::now() || !db.device_exists(&text.device) {
             self.sessions.lock().unwrap().remove(token);
             return None;
         }
-        Some(s)
+        Some(text)
     }
 
     pub fn new_challenge(&self, device_id: String) -> String {
         let nonce = B64.encode(random::<[u8; 32]>());
         let now = Instant::now();
-        let mut m = self.challenges.lock().unwrap();
+        let mut msg = self.challenges.lock().unwrap();
         // ponytail: O(n) scan per challenge, n <= 10 000. Use an ordered queue if this shows up in profiles.
-        m.retain(|_, (_, exp)| *exp > now);
-        if m.len() >= MAX_CHALLENGES
-            && let Some(oldest) = m
+        msg.retain(|_, (_, exp)| *exp > now);
+        if msg.len() >= MAX_CHALLENGES
+            && let Some(oldest) = msg
                 .iter()
                 .min_by_key(|(_, (_, exp))| *exp)
-                .map(|(k, _)| k.clone())
+                .map(|(key, _)| key.clone())
         {
-            m.remove(&oldest);
+            msg.remove(&oldest);
         }
-        m.insert(nonce.clone(), (device_id, now + CHALLENGE_TTL));
+        msg.insert(nonce.clone(), (device_id, now + CHALLENGE_TTL));
         nonce
     }
 
@@ -270,7 +270,7 @@ impl Auth {
         if exp <= Instant::now() || dev != device_id {
             return Err("auth_fail");
         }
-        let Some(vk) = db.device_pubkey(device_id).and_then(|p| parse_pubkey(&p)) else {
+        let Some(verify_key) = db.device_pubkey(device_id).and_then(|path| parse_pubkey(&path)) else {
             return Err("auth_fail");
         };
         let (Ok(nonce), Ok(sig)) = (B64.decode(nonce), B64.decode(sig)) else {
@@ -279,7 +279,7 @@ impl Auth {
         let Ok(sig) = Signature::from_slice(&sig) else {
             return Err("auth_fail");
         };
-        vk.verify(&signed_message(device_id, &nonce), &sig)
+        verify_key.verify(&signed_message(device_id, &nonce), &sig)
             .map_err(|_| "auth_fail")
     }
 }
@@ -287,8 +287,8 @@ impl Auth {
 pub fn authed(state: &AppState, headers: &HeaderMap) -> Result<Session, StatusCode> {
     let token = headers
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|val| val.to_str().ok())
+        .and_then(|val| val.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
     state
         .auth
@@ -296,26 +296,26 @@ pub fn authed(state: &AppState, headers: &HeaderMap) -> Result<Session, StatusCo
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
-type S = State<Arc<AppState>>;
+type Shared = State<Arc<AppState>>;
 
-pub async fn config(State(state): S) -> Json<AuthConfig> {
-    let a = &state.auth;
+pub async fn config(State(state): Shared) -> Json<AuthConfig> {
+    let first = &state.auth;
     let mut methods = vec![];
-    if a.device_key {
+    if first.device_key {
         methods.push("device_key".to_string());
     }
-    if a.oidc.is_some() {
+    if first.oidc.is_some() {
         methods.push("oidc".to_string());
     }
-    let oidc = a.oidc.as_ref().map(|o| OidcInfo {
-        client_id: o.cfg.client_id.clone(),
-        issuer: o.cfg.issuer.clone(),
-        scopes: o.cfg.scopes.clone(),
+    let oidc = first.oidc.as_ref().map(|other| OidcInfo {
+        client_id: other.cfg.client_id.clone(),
+        issuer: other.cfg.issuer.clone(),
+        scopes: other.cfg.scopes.clone(),
     });
     Json(AuthConfig { methods, oidc })
 }
 
-pub async fn challenge(State(state): S, Json(req): Json<ChallengeReq>) -> Response {
+pub async fn challenge(State(state): Shared, Json(req): Json<ChallengeReq>) -> Response {
     if !state.auth.device_key {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -325,20 +325,20 @@ pub async fn challenge(State(state): S, Json(req): Json<ChallengeReq>) -> Respon
     .into_response()
 }
 
-pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
-    let a = &state.auth;
+pub async fn login(State(state): Shared, Json(req): Json<LoginReq>) -> Response {
+    let first = &state.auth;
     let ok = match req {
         LoginReq::DeviceKey {
             device_id,
             nonce,
             sig,
         } => {
-            let r = if a.device_key {
-                a.check_device_key(&state.db, &device_id, &nonce, &sig)
+            let res = if first.device_key {
+                first.check_device_key(&state.db, &device_id, &nonce, &sig)
             } else {
                 Err("auth_fail")
             };
-            match r {
+            match res {
                 Ok(()) => Some((device_id, "device_key")),
                 Err(kind) => {
                     if state.db.device_exists(&device_id) {
@@ -352,8 +352,8 @@ pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
             access_token,
             device_id,
             name,
-        } => match &a.oidc {
-            Some(o) if is_hex(&device_id, 32) && o.verify(&access_token).await.is_some() => {
+        } => match &first.oidc {
+            Some(other) if is_hex(&device_id, 32) && other.verify(&access_token).await.is_some() => {
                 let id = format!("oidc:{device_id}");
                 state.db.upsert_oidc_device(&id, &name, now_secs());
                 Some((id, "oidc"))
@@ -364,7 +364,7 @@ pub async fn login(State(state): S, Json(req): Json<LoginReq>) -> Response {
     match ok {
         Some((device, method)) => {
             state.audit(&device, "auth_ok", None, None, None);
-            let (session, expires) = a.issue(device, method);
+            let (session, expires) = first.issue(device, method);
             Json(LoginResp { expires, session }).into_response()
         }
         None => StatusCode::UNAUTHORIZED.into_response(),
