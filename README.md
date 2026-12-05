@@ -77,6 +77,14 @@ To restore a backup, stop the server and run `obsink-server restore <backup-dir>
 
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
 
+## Backup and recovery
+
+- Delete cost: a note keeps its newest `OBSINK_SNAPSHOT_RETENTION` snapshots on the server, also after the file is deleted. A blob keeps its old versions for `OBSINK_BLOB_RETENTION_DAYS` days.
+- Plugin: the command "Restore a deleted file" brings back a deleted file. The command "Restore file to an earlier version" restores a note snapshot or, for an attachment, an older blob.
+- CLI: `obsink history <path>` lists the blob versions of a file. `obsink restore <path> --version <rev>` restores one blob version. `obsink restore <path> --deleted` restores a deleted file. When several deleted files have the same path, it lists their IDs and stops.
+- The CLI deletes a file on disk at once and for good. There is no local trash. Recover it from the server with the commands above.
+- Backup: `obsink-server backup <dest>` writes `<dest>/sync.db` and copies new blob files to `<dest>/blobs`. It is safe while the server runs. Run it again to update the backup.
+
 ## Limits
 
 - Mobile cannot sync in the background. Sync runs while Obsidian is in the foreground. On resume the plugin reconnects and catches up from the log.
