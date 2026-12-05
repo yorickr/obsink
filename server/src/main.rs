@@ -106,7 +106,7 @@ pub fn new_pairing_code(db: &Db, ttl_secs: i64) -> String {
     let raw: [u8; 10] = random();
     let chars: String = raw
         .iter()
-        .map(|bytes| ALPHABET[(*bytes as usize) % ALPHABET.len()] as char)
+        .map(|byte| ALPHABET[(*byte as usize) % ALPHABET.len()] as char)
         .collect();
     let code = format!("{}-{}", &chars[..5], &chars[5..]);
     db.create_pairing(&sha256_hex(code.as_bytes()), now_secs() + ttl_secs);
@@ -194,7 +194,7 @@ fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, S
     std::fs::create_dir_all(&blobs).map_err(|err| err.to_string())?;
     if let Ok(reader) = std::fs::read_dir(backup.join("blobs")) {
         for file in reader.flatten() {
-            if file.file_type().is_ok_and(|time| time.is_file()) {
+            if file.file_type().is_ok_and(|kind| kind.is_file()) {
                 std::fs::copy(file.path(), blobs.join(file.file_name()))
                     .map_err(|err| format!("cannot copy blob {:?}: {err}", file.file_name()))?;
             }
@@ -213,7 +213,7 @@ fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usi
     let mut copied = 0;
     if let Ok(reader) = std::fs::read_dir(data.join("blobs")) {
         for file in reader.flatten() {
-            if !file.file_type().is_ok_and(|time| time.is_file()) {
+            if !file.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
             }
             let to = blobs.join(file.file_name());
@@ -221,10 +221,10 @@ fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usi
                 continue;
             }
             let tmp = blobs.join(format!("{}.tmp", file.file_name().to_string_lossy()));
-            let res = std::fs::copy(file.path(), &tmp)
+            let outcome = std::fs::copy(file.path(), &tmp)
                 .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
                 .and_then(|_| std::fs::rename(&tmp, &to));
-            if let Err(err) = res {
+            if let Err(err) = outcome {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(format!("cannot copy blob {:?}: {err}", file.file_name()));
             }
@@ -239,18 +239,18 @@ fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usi
 }
 
 fn print_audit(db: &Db, since: i64) {
-    for res in db.audit_since(0, since, i64::MAX) {
+    for row in db.audit_since(0, since, i64::MAX) {
         let opt = |val: Option<i64>| val.map_or("-".to_string(), |val| val.to_string());
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            res.id,
-            fmt_utc(res.time),
-            res.device,
-            res.kind,
-            res.doc.as_deref().unwrap_or("-"),
-            opt(res.seq),
-            opt(res.size),
-            if res.payload.is_some() {
+            row.id,
+            fmt_utc(row.time),
+            row.device,
+            row.kind,
+            row.doc.as_deref().unwrap_or("-"),
+            opt(row.seq),
+            opt(row.size),
+            if row.payload.is_some() {
                 "<encrypted>"
             } else {
                 "-"
@@ -367,7 +367,7 @@ async fn main() {
         fail("error: another server runs on this data directory", 1);
     }
     let auth = match auth::Auth::from_env().await {
-        Ok(first) => first,
+        Ok(loaded) => loaded,
         Err(err) => fail(&format!("error: {err}"), 1),
     };
     if auth.device_key {
