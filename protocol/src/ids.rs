@@ -26,8 +26,8 @@ impl FileType {
         }
     }
 
-    pub fn parse(s: &str) -> Option<FileType> {
-        Some(match s {
+    pub fn parse(text: &str) -> Option<FileType> {
+        Some(match text {
             "note" => FileType::Note,
             "canvas" => FileType::Canvas,
             "data" => FileType::Data,
@@ -42,23 +42,23 @@ impl FileType {
     }
 }
 
-pub fn is_hex(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+pub fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-pub fn valid_entry(e: &Entry) -> Result<(), &'static str> {
-    if !is_hex(&e.file, FILE_ID_HEX) {
+pub fn valid_entry(entry: &Entry) -> Result<(), &'static str> {
+    if !is_hex(&entry.file, FILE_ID_HEX) {
         return Err("bad file id");
     }
-    if FileType::parse(&e.kind).is_none() {
+    if FileType::parse(&entry.kind).is_none() {
         return Err("bad type");
     }
-    if !is_hex(&e.path_key, HASH_HEX) {
+    if !is_hex(&entry.path_key, HASH_HEX) {
         return Err("bad path key");
     }
-    if e.blob.as_ref().is_some_and(|b| !is_hex(b, HASH_HEX)) {
+    if entry.blob.as_ref().is_some_and(|blob| !is_hex(blob, HASH_HEX)) {
         return Err("bad blob hash");
     }
     Ok(())

@@ -32,11 +32,11 @@ pub fn try_spawn_server(
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut code = None;
-    while let Some(Ok(l)) = lines.next() {
-        if let Some(c) = l.strip_prefix(PAIRING_CODE) {
-            code = Some(c.to_string());
+    while let Some(Ok(line)) = lines.next() {
+        if let Some(found) = line.strip_prefix(PAIRING_CODE) {
+            code = Some(found.to_string());
         }
-        if l.starts_with(LISTENING) {
+        if line.starts_with(LISTENING) {
             std::mem::forget(lines);
             return Some((child, code));
         }
@@ -73,12 +73,12 @@ pub fn build_if_missing(bin: &Path, args: &[&str]) {
     if bin.exists() {
         return;
     }
-    let st = Command::new("cargo")
+    let status = Command::new("cargo")
         .args(args)
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
         .status()
         .expect("cargo build");
-    assert!(st.success(), "build failed: cargo {args:?}");
+    assert!(status.success(), "build failed: cargo {args:?}");
 }
 
 /// A running server process on its own data folder. It is killed on drop.
@@ -124,9 +124,9 @@ impl ServerProc {
     }
 
     pub fn stop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -159,8 +159,8 @@ pub fn load_vector(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(vector_path(name)).unwrap()).unwrap()
 }
 
-pub fn jstr<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap()
+pub fn jstr<'a>(val: &'a Value, key: &str) -> &'a str {
+    val[key].as_str().unwrap()
 }
 
 /// The server env that turns OIDC on for `issuer` and allows the comma separated `subs`.
@@ -170,7 +170,7 @@ pub fn oidc_env(issuer: &Issuer, subs: &str) -> Vec<(String, String)> {
 
 /// Borrows an owned env list for `ServerProc::start`.
 pub fn env_refs(env: &[(String, String)]) -> Vec<(&str, &str)> {
-    env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    env.iter().map(|(key, val)| (key.as_str(), val.as_str())).collect()
 }
 
 pub struct Issuer {

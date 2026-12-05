@@ -16,22 +16,22 @@ pub fn signed_message(device_id: &str, nonce: &[u8]) -> Vec<u8> {
 }
 
 /// Signs the challenge. Returns the base64 of the 64-byte `r || s` signature.
-pub fn sign(k: &SigningKey, device_id: &str, nonce: &[u8]) -> String {
-    let sig: Signature = k.sign(&signed_message(device_id, nonce));
+pub fn sign(key: &SigningKey, device_id: &str, nonce: &[u8]) -> String {
+    let sig: Signature = key.sign(&signed_message(device_id, nonce));
     B64.encode(sig.to_bytes())
 }
 
 pub fn new_signing_key() -> SigningKey {
     loop {
-        if let Ok(k) = SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
-            return k;
+        if let Ok(key) = SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
+            return key;
         }
     }
 }
 
 /// Uncompressed SEC1 point, base64.
-pub fn pubkey_b64(k: &SigningKey) -> String {
-    B64.encode(k.verifying_key().to_sec1_bytes())
+pub fn pubkey_b64(key: &SigningKey) -> String {
+    B64.encode(key.verifying_key().to_sec1_bytes())
 }
 
 /// Accepts only an uncompressed SEC1 P-256 point.
