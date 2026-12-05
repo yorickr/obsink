@@ -5,6 +5,7 @@ import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
 import { classify, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
+import { merge3 } from "./linediff";
 import { applyFile, applyFileAt, renderFile, renderFileAt, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
@@ -1176,7 +1177,23 @@ export class SyncEngine {
     const merged = mergeData(rec.format, renderFile(st.ydoc, rec.format, disk), disk);
     if (merged === null || merged === disk || contentEqual(rec.format, merged, disk)) return;
     this.tag(rec.path, merged);
-    if (!(await this.o.fs.write(rec.path, merged, disk))) this.scheduleReconcile(rec.file);
+    if (!(await this.o.fs.write(rec.path, merged, disk)) && !(await this.writeMerged(rec, st, rec.format, disk, merged))) this.scheduleReconcile(rec.file);
+  }
+
+  /** Called when a write was refused because the file changed since we read it. Adds the user's edit to the doc and writes the merge of both edits. */
+  private async writeMerged(rec: FileRec, st: DocState, format: Format, disk: string, rendered: string): Promise<boolean> {
+    if (!(await this.o.fs.stat(rec.path))) return false;
+    const ours = await this.o.fs.read(rec.path);
+    const merged = merge3(disk, ours, rendered);
+    if (merged === null) return false;
+    if (!applyFileAt(st.ydoc, rec.path, format, merged, LOCAL)) return false;
+    this.tag(rec.path, merged);
+    if (!(await this.o.fs.write(rec.path, merged, ours))) return false;
+    this.setLastHash(rec.file, fastHash(merged));
+    const stat = await this.o.fs.stat(rec.path);
+    if (stat) this.setStat(rec.file, stat);
+    await this.pushDiff(st);
+    return true;
   }
 
   private liveCount(): number {
@@ -1824,7 +1841,7 @@ export class SyncEngine {
       if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return;
       this.tag(rec.path, rendered);
       if (!(await this.o.fs.write(rec.path, rendered, disk ?? undefined))) {
-        this.scheduleReconcile(id);
+        if (disk === null || !(await this.writeMerged(rec, st, format, disk, rendered))) this.scheduleReconcile(id);
         return;
       }
       this.setLastHash(id, fastHash(rendered));
