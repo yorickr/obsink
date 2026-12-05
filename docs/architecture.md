@@ -35,7 +35,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 - Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days. It never removes a blob younger than 1 hour (`BLOB_GRACE_SECS`), also with retention 0.
 - Garbage collection and `PUT /blob` take the same lock (`blob_lock`). Garbage collection removes the file first, then the `blobs` row.
-- `index_put` with a new `blob` for a file adds a row to `blob_history` (`file`, `rev`, `blob`, `meta`, `created`). `Db::blob_versions` lists the older blobs of a file, newest first, for blobs that still have a `blobs` row. `Db::forget_blobs` deletes the history rows of the removed blobs, so history has the age limit of `OBSINK_BLOB_RETENTION_DAYS`.
+- `index_put` with a new `blob` for a file adds a row to `blob_history` (`file`, `rev`, `blob`, `meta`, `created`). `Db::blob_versions` lists the older blobs of a file, newest first, for blobs that still have a `blobs` row. The message `blob_versions` (`{t, id, file}`) returns this list with `rev`, `blob`, `meta`, `created` and `size`. It also works for a deleted file. `Db::forget_blobs` deletes the history rows of the removed blobs, so history has the age limit of `OBSINK_BLOB_RETENTION_DAYS`.
 - `index_put` with a `blob` that has no `blobs` row gets `error` (`blob not uploaded`). A referencing `index_put` clears `unref_since`.
 
 ### Index epoch
@@ -100,7 +100,7 @@ sequenceDiagram
 | `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
 | `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
 | `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set. For the same key, the last write wins |
-| other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
+| other files | immutable encrypted blob, SHA-256 of the ciphertext | the server keeps the old blobs (`blob_history`). A change on both sides keeps both versions, the other one as a conflict copy |
 
 Device-local config, not synced:
 
