@@ -38,7 +38,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 ## Client state
 
 - The plugin keeps its state in IndexedDB.
-- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made). A remote delete, rename or move removes any folder that is empty after it, not only the folders in `dirs`.
+- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made).
 
 ## Sync protocol
 
@@ -124,6 +124,14 @@ Device-local config, not synced:
   - Moved on the server: a live file of the same type has the same content, and its path is not on disk. The file is an old copy. It is removed locally and not uploaded. The live file downloads at its new path. For blobs only live files with the same file name are checked.
   - Notes and canvases are compared with `content_equal` / `contentEqual` on the rendered doc, blobs with the SHA-256 of the plaintext. The CLI deletes the file, the plugin moves it to the trash.
 
+## Local edit protection
+
+- Before a remote delete removes a local file, the device compares the disk with the last synced state (`docEditedLocally` in the plugin, `edited_locally` in the CLI). A note or canvas is edited when its editor or file state is dirty, or when the disk hash differs from `last_hash`. A blob is edited when its upload is pending or its SHA-256 differs from the synced one.
+- An edited file stays on disk. It syncs again as a new file with a new file ID. An unedited file is removed.
+- A remote blob change on a locally edited blob does not overwrite the local file. The blob conflict copy described in "Conflicts on paths" keeps the local edit. If the disk bytes equal the remote blob, there is no conflict.
+- A write of a note to disk (`VaultFS.write(path, content, base?)`) returns `false` when the text on disk changed since the read. `ObsidianFS.write` uses `vault.process` for this. The engine does not merge the two texts. It keeps the text on disk and reconciles again until the disk and the doc agree.
+- A remote delete, rename or move also removes the folders that are empty after it, up to the vault root. `.obsidian` stays. A CLI removes any empty folder, not only the folders in `dirs`. The plugin (`pruneEmptyDirs` in `plugin/src/obsidian-fs.ts`) keeps a folder that holds a hidden entry (a name that starts with `.`), where Node `fs` is available (desktop). Where it is not, it removes the folder.
+
 ## Version history
 
 - The server keeps the newest 20 snapshots per doc (`OBSINK_SNAPSHOT_RETENTION`).
@@ -155,8 +163,6 @@ One log for all devices, kept on the server. It shows what happened and which de
 
 - `.obsidian/plugins/<id>/data.json` (plugin settings) syncs as a config doc for every plugin except obsink.
 - All other files in a plugin folder sync as blobs when "Install and update plugins from other devices" is on. The device uploads the files of all installed plugins. It downloads only the files of the plugins that run on it. The toggle is off by default. With the toggle off, the device does not send, write or delete plugin files, does not change which plugins run, and does not write `community-plugins.json`. Folders `node_modules`, `.git`, `cache` and `index` and files over 50 MB do not sync. The CLI always syncs plugin files.
-- The plugin and the CLI do not remove a file with an unsynced local edit on a remote delete. They keep the file as a new file, and the next scan syncs it with a new file ID.
-- A remote delete, rename or move of a file also removes the folders that are empty after it, up to the vault root. `.obsidian` stays.
 - The device writes only the files of the plugins that run on it. A remote delete of plugin files removes the local files when the toggle is on and the override is not `"off"`. A local delete of the files of a plugin that does not run here does not reach the server. `data.json` of every plugin syncs.
 
 ### Shared list and per-device override
@@ -212,7 +218,8 @@ flowchart TD
 - Changes before the first catch-up after start: one `app:reload` after the catch-up.
 - A missing internal call gives a "restart Obsidian" notice.
 
-## CLI mass-delete guard
+## Mass-delete guard
 
-- A batch of remote deletes or local deletes stops when it is more than 20 files, or when it is more than 5 files and more than 25% of all known live files. The 25% rule is for small vaults, where a batch can be under the 20-file limit and still delete a large part of the vault. The floor of 5 stops one delete in a tiny vault from counting as a mass delete.
-- When the guard fires, interactive mode asks "Continue?". Otherwise the CLI exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
+- The CLI and the plugin both use the same rule. A batch of remote deletes or local deletes counts as a mass delete when it is more than 20 files, or when it is more than 5 files and more than 25% of all known live files. The 25% rule is for small vaults, where a batch can be under the 20-file limit and still delete a large part of the vault. The floor of 5 stops one delete in a tiny vault from counting as a mass delete.
+- CLI: when the guard fires, interactive mode asks "Continue?". Otherwise the CLI exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
+- Plugin (`massGuard` in `plugin/src/engine.ts`): the code is `count > 20 || (count > 5 && count * 4 > total)`, with `total` the number of live files. The option `confirmMassDelete` asks the user. It asks once for the local deletes that `scan` finds, and once for each index pull for remote deletes. If the user refuses, the sync stops with the status "stopped: mass delete" until Obsidian restarts or the user unlocks again.
