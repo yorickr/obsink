@@ -9,8 +9,8 @@ use std::sync::Mutex;
 #[allow(clippy::min_ident_chars)]
 pub struct Db(Mutex<Connection>);
 
-fn doc_seq(conn: &Connection, doc: &str) -> i64 {
-    conn.query_row(
+fn doc_seq(connection: &Connection, doc: &str) -> i64 {
+    connection.query_row(
         "SELECT seq FROM docseq WHERE doc_id = ?",
         params![doc],
         |row| row.get(0),
@@ -85,15 +85,15 @@ impl Db {
     }
 
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.execute_batch(SCHEMA)?;
-        conn.execute(
+        let connection = Connection::open(path)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        connection.execute_batch(SCHEMA)?;
+        connection.execute(
             "INSERT OR IGNORE INTO vault VALUES('epoch', ?)",
             params![random_epoch()],
         )?;
-        Ok(Db(Mutex::new(conn)))
+        Ok(Db(Mutex::new(connection)))
     }
 
     pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
@@ -105,7 +105,7 @@ impl Db {
             .execute("VACUUM INTO ?", params![file.to_string_lossy()])?;
         std::fs::File::open(&file)
             .and_then(|handle| handle.sync_all())
-            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
     }
 
     #[allow(clippy::min_ident_chars)]
@@ -123,10 +123,10 @@ impl Db {
     }
 
     pub fn consume_pairing(&self, code_hash: &str, now: i64) -> bool {
-        let conn = self.c();
-        conn.execute("DELETE FROM pairing WHERE expires < ?", params![now])
+        let connection = self.c();
+        connection.execute("DELETE FROM pairing WHERE expires < ?", params![now])
             .unwrap();
-        conn.execute(
+        connection.execute(
             "DELETE FROM pairing WHERE code_hash = ?",
             params![code_hash],
         )
@@ -182,8 +182,8 @@ impl Db {
 
     /// Returns (id, name, created, method) for each device.
     pub fn list_devices(&self) -> Vec<(String, String, i64, String)> {
-        let conn = self.c();
-        let mut stmt = conn
+        let connection = self.c();
+        let mut stmt = connection
             .prepare("SELECT id, name, created, method FROM devices ORDER BY created, id")
             .unwrap();
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
@@ -229,14 +229,14 @@ impl Db {
 
     /// Deletes rows older than `retention_secs` and all but the newest `max_rows`.
     pub fn audit_prune(&self, now: i64, retention_secs: i64, max_rows: i64) -> usize {
-        let conn = self.c();
-        let old = conn
+        let connection = self.c();
+        let old = connection
             .execute(
                 "DELETE FROM audit WHERE time < ?",
                 params![now - retention_secs],
             )
             .unwrap();
-        let over = conn
+        let over = connection
             .execute(
                 "DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?",
                 params![max_rows.max(1)],
@@ -247,8 +247,8 @@ impl Db {
 
     /// Returns the newest `limit` rows with `id > after`, oldest first.
     pub fn audit_since(&self, after: i64, since_time: i64, limit: i64) -> Vec<AuditRow> {
-        let conn = self.c();
-        let mut stmt = conn
+        let connection = self.c();
+        let mut stmt = connection
             .prepare(
                 "SELECT id, time, device, kind, doc, seq, size, payload FROM (SELECT * FROM audit WHERE id > ? AND time >= ? ORDER BY id DESC LIMIT ?) ORDER BY id",
             )
@@ -279,9 +279,9 @@ impl Db {
     }
 
     pub fn vault_get(&self) -> Option<Vault> {
-        let conn = self.c();
+        let connection = self.c();
         let get = |key: &str| -> Option<String> {
-            conn.query_row("SELECT v FROM vault WHERE k = ?", params![key], |row| row.get(0))
+            connection.query_row("SELECT v FROM vault WHERE k = ?", params![key], |row| row.get(0))
                 .optional()
                 .unwrap()
         };
@@ -293,9 +293,9 @@ impl Db {
     }
 
     pub fn vault_init(&self, value: &Vault) -> bool {
-        let mut conn = self.c();
-        let txn = conn.transaction().unwrap();
-        let exists: i64 = txn
+        let mut connection = self.c();
+        let transaction = connection.transaction().unwrap();
+        let exists: i64 = transaction
             .query_row("SELECT COUNT(*) FROM vault WHERE k = 'salt'", [], |row| {
                 row.get(0)
             })
@@ -303,41 +303,41 @@ impl Db {
         if exists > 0 {
             return false;
         }
-        for (key, val) in [
+        for (setting_name, setting_value) in [
             ("salt", &value.salt),
             ("kdf", &value.kdf),
             ("key_check", &value.key_check),
         ] {
-            txn.execute("INSERT INTO vault VALUES(?,?)", params![key, val])
+            transaction.execute("INSERT INTO vault VALUES(?,?)", params![setting_name, setting_value])
                 .unwrap();
         }
-        txn.commit().unwrap();
+        transaction.commit().unwrap();
         true
     }
 
     pub fn push_update(&self, doc: &str, data: &[u8], now: i64) -> i64 {
-        let mut conn = self.c();
-        let txn = conn.transaction().unwrap();
-        let seq = doc_seq(&txn, doc) + 1;
-        txn.execute(
+        let mut connection = self.c();
+        let transaction = connection.transaction().unwrap();
+        let seq = doc_seq(&transaction, doc) + 1;
+        transaction.execute(
             "INSERT OR REPLACE INTO docseq VALUES(?,?)",
             params![doc, seq],
         )
         .unwrap();
-        txn.execute(
+        transaction.execute(
             "INSERT INTO updates VALUES(?,?,?,?)",
             params![doc, seq, data, now],
         )
         .unwrap();
-        txn.commit().unwrap();
+        transaction.commit().unwrap();
         seq
     }
 
     pub fn pull(&self, doc: &str, after: i64) -> PullResult {
-        let mut conn = self.c();
-        let txn = conn.transaction().unwrap();
-        let seq = doc_seq(&txn, doc);
-        let snap: Option<(i64, Vec<u8>)> = txn
+        let mut connection = self.c();
+        let transaction = connection.transaction().unwrap();
+        let seq = doc_seq(&transaction, doc);
+        let snap: Option<(i64, Vec<u8>)> = transaction
             .query_row(
                 "SELECT upto, data FROM snapshots WHERE doc_id = ? ORDER BY upto DESC LIMIT 1",
                 params![doc],
@@ -347,7 +347,7 @@ impl Db {
             .unwrap();
         let snapshot = snap.filter(|(upto, _)| after < *upto);
         let from = snapshot.as_ref().map(|chosen| chosen.0).unwrap_or(after).max(after);
-        let mut stmt = txn
+        let mut stmt = transaction
             .prepare("SELECT seq, data FROM updates WHERE doc_id = ? AND seq > ? ORDER BY seq")
             .unwrap();
         let updates = stmt
@@ -371,13 +371,13 @@ impl Db {
         now: i64,
         retention: i64,
     ) -> Result<(), &'static str> {
-        let mut conn = self.c();
-        let txn = conn.transaction().unwrap();
-        let cur = doc_seq(&txn, doc);
+        let mut connection = self.c();
+        let transaction = connection.transaction().unwrap();
+        let cur = doc_seq(&transaction, doc);
         if upto < 1 || upto > cur {
             return Err("snapshot beyond log");
         }
-        let latest: i64 = txn
+        let latest: i64 = transaction
             .query_row(
                 "SELECT COALESCE(MAX(upto), 0) FROM snapshots WHERE doc_id = ?",
                 params![doc],
@@ -387,28 +387,28 @@ impl Db {
         if upto <= latest {
             return Ok(());
         }
-        txn.execute(
+        transaction.execute(
             "INSERT INTO snapshots VALUES(?,?,?,?)",
             params![doc, upto, data, now],
         )
         .unwrap();
-        txn.execute(
+        transaction.execute(
             "DELETE FROM updates WHERE doc_id = ? AND seq <= ?",
             params![doc, upto],
         )
         .unwrap();
-        txn.execute(
+        transaction.execute(
             "DELETE FROM snapshots WHERE doc_id = ?1 AND upto NOT IN (SELECT upto FROM snapshots WHERE doc_id = ?1 ORDER BY upto DESC LIMIT ?2)",
             params![doc, retention.max(1)],
         )
         .unwrap();
-        txn.commit().unwrap();
+        transaction.commit().unwrap();
         Ok(())
     }
 
     pub fn list_versions(&self, doc: &str) -> Vec<VersionInfo> {
-        let conn = self.c();
-        let mut stmt = conn
+        let connection = self.c();
+        let mut stmt = connection
             .prepare(
                 "SELECT upto, created, length(data) FROM snapshots WHERE doc_id = ? ORDER BY upto",
             )
@@ -443,9 +443,9 @@ impl Db {
     }
 
     pub fn index_put(&self, entry: &Entry, now: i64) -> Result<Entry, PutError> {
-        let mut conn = self.c();
-        let txn = conn.transaction().unwrap();
-        let existing: Option<(String, Option<String>)> = txn
+        let mut connection = self.c();
+        let transaction = connection.transaction().unwrap();
+        let existing: Option<(String, Option<String>)> = transaction
             .query_row(
                 "SELECT type, blob FROM files WHERE file = ?",
                 params![entry.file],
@@ -453,36 +453,36 @@ impl Db {
             )
             .optional()
             .unwrap();
-        check_index_entry(&txn, entry, existing.as_ref().map(|(kind, _)| kind.as_str()))?;
-        let rev: i64 = txn
+        check_index_entry(&transaction, entry, existing.as_ref().map(|(kind, _)| kind.as_str()))?;
+        let rev: i64 = transaction
             .query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        txn.execute(
+        transaction.execute(
             "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
             params![entry.file, entry.kind, entry.path_key, entry.meta, entry.blob, entry.deleted as i64, rev],
         )
         .unwrap();
-        if let Some(hash) = &entry.blob {
-            let old = existing.and_then(|(_, bytes)| bytes);
-            if old.as_ref() != Some(hash) {
-                txn.execute(
+        if let Some(content_hash) = &entry.blob {
+            let old = existing.and_then(|(_, existing_blob)| existing_blob);
+            if old.as_ref() != Some(content_hash) {
+                transaction.execute(
                     "INSERT INTO blob_history VALUES(?1,?2,?3,?4,?5)",
-                    params![entry.file, rev, hash, entry.meta, now],
+                    params![entry.file, rev, content_hash, entry.meta, now],
                 )
                 .unwrap();
             }
         }
-        txn.commit().unwrap();
+        transaction.commit().unwrap();
         let mut out = entry.clone();
         out.rev = Some(rev);
         Ok(out)
     }
 
     pub fn index_since(&self, after: i64) -> (i64, Vec<Entry>) {
-        let conn = self.c();
-        let mut stmt = conn
+        let connection = self.c();
+        let mut stmt = connection
             .prepare("SELECT file, type, path_key, meta, blob, deleted, rev FROM files WHERE rev > ? ORDER BY rev")
             .unwrap();
         let entries: Vec<Entry> = stmt
@@ -501,34 +501,34 @@ impl Db {
             .map(|row| row.unwrap())
             .collect();
         let rev = entries.last().and_then(|entry| entry.rev).unwrap_or_else(|| {
-            conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |row| row.get(0))
+            connection.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |row| row.get(0))
                 .unwrap()
         });
         (rev, entries)
     }
 
-    pub fn record_blob(&self, hash: &str, size: i64, now: i64) {
+    pub fn record_blob(&self, content_hash: &str, size: i64, now: i64) {
         self.c()
             .execute(
                 "INSERT INTO blobs VALUES(?,?,?,NULL) ON CONFLICT(hash) DO UPDATE SET unref_since = NULL",
-                params![hash, size, now],
+                params![content_hash, size, now],
             )
             .unwrap();
     }
 
-    pub fn blob_size(&self, hash: &str) -> Option<i64> {
+    pub fn blob_size(&self, content_hash: &str) -> Option<i64> {
         self.c()
             .query_row(
                 "SELECT size FROM blobs WHERE hash = ?",
-                params![hash],
+                params![content_hash],
                 |row| row.get(0),
             )
             .ok()
     }
 
     pub fn blob_versions(&self, file: &str) -> Vec<BlobVersion> {
-        let conn = self.c();
-        let mut stmt = conn
+        let connection = self.c();
+        let mut stmt = connection
             .prepare("SELECT h.rev, h.blob, h.meta, h.created, b.size FROM blob_history h JOIN blobs b ON b.hash = h.blob WHERE h.file = ? ORDER BY h.rev DESC")
             .unwrap();
         stmt.query_map(params![file], |row| {
@@ -546,25 +546,25 @@ impl Db {
     }
 
     pub fn forget_blobs(&self, hashes: &[String]) {
-        let conn = self.c();
-        for hash in hashes {
-            conn.execute("DELETE FROM blobs WHERE hash = ?", params![hash])
+        let connection = self.c();
+        for content_hash in hashes {
+            connection.execute("DELETE FROM blobs WHERE hash = ?", params![content_hash])
                 .unwrap();
-            conn.execute("DELETE FROM blob_history WHERE blob = ?", params![hash])
+            connection.execute("DELETE FROM blob_history WHERE blob = ?", params![content_hash])
                 .unwrap();
         }
     }
 
     pub fn gc_blobs(&self, now: i64, retention_secs: i64) -> Vec<String> {
-        let conn = self.c();
-        let referenced: HashSet<String> = conn
+        let connection = self.c();
+        let referenced: HashSet<String> = connection
             .prepare("SELECT blob FROM files WHERE deleted = 0 AND blob IS NOT NULL")
             .unwrap()
             .query_map([], |row| row.get(0))
             .unwrap()
             .map(|row| row.unwrap())
             .collect();
-        let all: Vec<(String, Option<i64>, i64)> = conn
+        let all: Vec<(String, Option<i64>, i64)> = connection
             .prepare("SELECT hash, unref_since, created FROM blobs")
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -572,13 +572,13 @@ impl Db {
             .map(|row| row.unwrap())
             .collect();
         let mut dead = Vec::new();
-        for (hash, since, created) in all {
+        for (content_hash, since, created) in all {
             let young = now - created < BLOB_GRACE_SECS;
-            if referenced.contains(&hash) {
+            if referenced.contains(&content_hash) {
                 if since.is_some() {
-                    conn.execute(
+                    connection.execute(
                         "UPDATE blobs SET unref_since = NULL WHERE hash = ?",
-                        params![hash],
+                        params![content_hash],
                     )
                     .unwrap();
                 }
@@ -586,16 +586,16 @@ impl Db {
             }
             match since {
                 None => {
-                    conn.execute(
+                    connection.execute(
                         "UPDATE blobs SET unref_since = ? WHERE hash = ?",
-                        params![now, hash],
+                        params![now, content_hash],
                     )
                     .unwrap();
                     if retention_secs <= 0 && !young {
-                        dead.push(hash);
+                        dead.push(content_hash);
                     }
                 }
-                Some(unref_since) if now - unref_since >= retention_secs && !young => dead.push(hash),
+                Some(unref_since) if now - unref_since >= retention_secs && !young => dead.push(content_hash),
                 _ => {}
             }
         }
@@ -612,9 +612,9 @@ fn check_index_entry(
     if existing_kind.is_some_and(|kind| kind != entry.kind) {
         return Err(PutError::Invalid("type is immutable"));
     }
-    if let Some(hash) = &entry.blob {
+    if let Some(content_hash) = &entry.blob {
         let known: Option<i64> = txn
-            .query_row("SELECT size FROM blobs WHERE hash = ?", params![hash], |row| {
+            .query_row("SELECT size FROM blobs WHERE hash = ?", params![content_hash], |row| {
                 row.get(0)
             })
             .optional()
@@ -624,7 +624,7 @@ fn check_index_entry(
         }
         txn.execute(
             "UPDATE blobs SET unref_since = NULL WHERE hash = ?",
-            params![hash],
+            params![content_hash],
         )
         .unwrap();
     }
@@ -655,11 +655,11 @@ mod tests {
         d
     }
 
-    fn entry(file: &str, key: &str, deleted: bool) -> Entry {
+    fn entry(file: &str, key_digit: &str, deleted: bool) -> Entry {
         Entry {
             file: file.repeat(32),
             kind: "note".into(),
-            path_key: key.repeat(64),
+            path_key: key_digit.repeat(64),
             meta: "AA==".into(),
             blob: None,
             deleted,
@@ -781,23 +781,23 @@ mod tests {
     #[test]
     fn gc_respects_retention_and_references() {
         let d = db();
-        let h1 = "1".repeat(64);
-        let h2 = "2".repeat(64);
+        let kept_hash = "1".repeat(64);
+        let dropped_hash = "2".repeat(64);
         let g = BLOB_GRACE_SECS;
-        d.record_blob(&h1, 1, 0);
-        d.record_blob(&h2, 1, 0);
+        d.record_blob(&kept_hash, 1, 0);
+        d.record_blob(&dropped_hash, 1, 0);
         let mut e = entry("a", "1", false);
         e.kind = "blob".into();
-        e.blob = Some(h1.clone());
+        e.blob = Some(kept_hash.clone());
         d.index_put(&e, 0).ok().unwrap();
         assert!(d.gc_blobs(g + 100, 50).is_empty());
         assert!(d.gc_blobs(g + 120, 50).is_empty());
-        assert_eq!(d.gc_blobs(g + 200, 50), vec![h2.clone()]);
-        d.forget_blobs(&[h2]);
+        assert_eq!(d.gc_blobs(g + 200, 50), vec![dropped_hash.clone()]);
+        d.forget_blobs(&[dropped_hash]);
         e.deleted = true;
         d.index_put(&e, 0).ok().unwrap();
         assert!(d.gc_blobs(g + 300, 50).is_empty());
-        assert_eq!(d.gc_blobs(g + 400, 50), vec![h1]);
+        assert_eq!(d.gc_blobs(g + 400, 50), vec![kept_hash]);
     }
 
     #[test]

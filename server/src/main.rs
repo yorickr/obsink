@@ -97,7 +97,7 @@ impl AppState {
 pub fn env_num<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
         .ok()
-        .and_then(|val| val.parse().ok())
+        .and_then(|value| value.parse().ok())
         .unwrap_or(default)
 }
 
@@ -113,7 +113,7 @@ pub fn new_pairing_code(db: &Db, ttl_secs: i64) -> String {
     code
 }
 
-pub fn router(state: Arc<AppState>) -> Router {
+pub fn router(app_state: Arc<AppState>) -> Router {
     let limit = obsink_protocol::http::MAX_BLOB_BYTES;
     Router::new()
         .route(routes::HEALTH, get(|| async { "ok" }))
@@ -131,22 +131,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route(routes::WS, get(ws::handler))
         .layer(DefaultBodyLimit::max(limit))
-        .with_state(state)
+        .with_state(app_state)
 }
 
-pub async fn gc_once(state: &AppState) -> usize {
-    let _guard = state.blob_lock.lock().await;
-    let dead = state.db.gc_blobs(now_secs(), state.cfg.blob_retention_secs);
+pub async fn gc_once(app_state: &AppState) -> usize {
+    let _guard = app_state.blob_lock.lock().await;
+    let dead = app_state.db.gc_blobs(now_secs(), app_state.cfg.blob_retention_secs);
     let mut gone = Vec::new();
-    for hash in &dead {
-        let path = state.cfg.data.join("blobs").join(hash);
+    for content_hash in &dead {
+        let path = app_state.cfg.data.join("blobs").join(content_hash);
         match std::fs::remove_file(&path) {
-            Ok(()) => gone.push(hash.clone()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => gone.push(hash.clone()),
+            Ok(()) => gone.push(content_hash.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => gone.push(content_hash.clone()),
             Err(_) => {}
         }
     }
-    state.db.forget_blobs(&gone);
+    app_state.db.forget_blobs(&gone);
     gone.len()
 }
 
@@ -162,26 +162,26 @@ fn open_lock(data: &std::path::Path) -> std::io::Result<std::fs::File> {
 }
 
 fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, String> {
-    let lock = open_lock(data).map_err(|err| format!("cannot open lock file: {err}"))?;
+    let lock = open_lock(data).map_err(|error| format!("cannot open lock file: {error}"))?;
     if lock.try_lock().is_err() {
         return Err("a server is running on this data directory. Stop it first.".into());
     }
     let src = backup.join(DB_FILE);
     let tmp = data.join("restore.db.tmp");
     let _ = std::fs::remove_file(&tmp);
-    std::fs::copy(&src, &tmp).map_err(|err| format!("cannot read {}: {err}", src.display()))?;
+    std::fs::copy(&src, &tmp).map_err(|error| format!("cannot read {}: {error}", src.display()))?;
     let src_wal = backup.join(format!("{DB_FILE}-wal"));
     if src_wal.exists() {
         std::fs::copy(&src_wal, data.join("restore.db.tmp-wal"))
-            .map_err(|err| format!("cannot read {}: {err}", src_wal.display()))?;
+            .map_err(|error| format!("cannot read {}: {error}", src_wal.display()))?;
     }
     match Db::open(&tmp) {
         Ok(db) => drop(db),
-        Err(err) => {
+        Err(error) => {
             for ext in ["", "-wal", "-shm"] {
                 let _ = std::fs::remove_file(data.join(format!("restore.db.tmp{ext}")));
             }
-            return Err(format!("{} cannot be opened: {err}", src.display()));
+            return Err(format!("{} cannot be opened: {error}", src.display()));
         }
     }
     for ext in ["-wal", "-shm"] {
@@ -189,27 +189,27 @@ fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, S
         let _ = std::fs::remove_file(data.join(format!("restore.db.tmp{ext}")));
     }
     std::fs::rename(&tmp, data.join(DB_FILE))
-        .map_err(|err| format!("cannot replace database: {err}"))?;
+        .map_err(|error| format!("cannot replace database: {error}"))?;
     let blobs = data.join("blobs");
-    std::fs::create_dir_all(&blobs).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&blobs).map_err(|error| error.to_string())?;
     if let Ok(reader) = std::fs::read_dir(backup.join("blobs")) {
         for file in reader.flatten() {
             if file.file_type().is_ok_and(|kind| kind.is_file()) {
                 std::fs::copy(file.path(), blobs.join(file.file_name()))
-                    .map_err(|err| format!("cannot copy blob {:?}: {err}", file.file_name()))?;
+                    .map_err(|error| format!("cannot copy blob {:?}: {error}", file.file_name()))?;
             }
         }
     }
-    let db = Db::open(&data.join(DB_FILE)).map_err(|err| err.to_string())?;
+    let db = Db::open(&data.join(DB_FILE)).map_err(|error| error.to_string())?;
     Ok(db.new_epoch())
 }
 
 fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usize, String> {
     let blobs = dest.join("blobs");
     std::fs::create_dir_all(&blobs)
-        .map_err(|err| format!("cannot create {}: {err}", blobs.display()))?;
+        .map_err(|error| format!("cannot create {}: {error}", blobs.display()))?;
     db.backup_to(dest)
-        .map_err(|err| format!("cannot back up database: {err}"))?;
+        .map_err(|error| format!("cannot back up database: {error}"))?;
     let mut copied = 0;
     if let Ok(reader) = std::fs::read_dir(data.join("blobs")) {
         for file in reader.flatten() {
@@ -224,9 +224,9 @@ fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usi
             let outcome = std::fs::copy(file.path(), &tmp)
                 .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
                 .and_then(|_| std::fs::rename(&tmp, &to));
-            if let Err(err) = outcome {
+            if let Err(error) = outcome {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(format!("cannot copy blob {:?}: {err}", file.file_name()));
+                return Err(format!("cannot copy blob {:?}: {error}", file.file_name()));
             }
             copied += 1;
         }
@@ -234,13 +234,13 @@ fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usi
     std::fs::File::open(&blobs)
         .and_then(|dir| dir.sync_all())
         .and_then(|_| std::fs::File::open(dest)?.sync_all())
-        .map_err(|err| format!("cannot sync {}: {err}", dest.display()))?;
+        .map_err(|error| format!("cannot sync {}: {error}", dest.display()))?;
     Ok(copied)
 }
 
 fn print_audit(db: &Db, since: i64) {
     for row in db.audit_since(0, since, i64::MAX) {
-        let opt = |val: Option<i64>| val.map_or("-".to_string(), |val| val.to_string());
+        let opt = |value: Option<i64>| value.map_or("-".to_string(), |value| value.to_string());
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             row.id,
@@ -277,7 +277,7 @@ fn fail(message: &str, code: i32) -> ! {
     std::process::exit(code);
 }
 
-fn run_restore(cfg: &Config, args: &[String]) {
+fn run_restore(config: &Config, args: &[String]) {
     if let [cmd, dir] = args
         .iter()
         .map(String::as_str)
@@ -285,16 +285,16 @@ fn run_restore(cfg: &Config, args: &[String]) {
         .as_slice()
         && *cmd == "restore"
     {
-        match restore(&cfg.data, std::path::Path::new(dir)) {
+        match restore(&config.data, std::path::Path::new(dir)) {
             Ok(epoch) => println!("restored, new epoch {epoch}"),
-            Err(err) => fail(&format!("error: {err}"), 1),
+            Err(error) => fail(&format!("error: {error}"), 1),
         }
         std::process::exit(0);
     }
 }
 
 /// Runs an admin subcommand. Returns false when `args` is empty and the server must start.
-fn run_admin(cfg: &Config, db: &Db, args: &[String]) -> bool {
+fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
     match args
         .iter()
         .map(String::as_str)
@@ -302,7 +302,7 @@ fn run_admin(cfg: &Config, db: &Db, args: &[String]) -> bool {
         .as_slice()
     {
         [] => return false,
-        ["pairing-code"] => println!("{}", new_pairing_code(db, cfg.pairing_ttl_secs)),
+        ["pairing-code"] => println!("{}", new_pairing_code(db, config.pairing_ttl_secs)),
         ["devices", "list"] => {
             for (id, name, created, method) in db.list_devices() {
                 println!("{id}\t{name}\t{}\t{method}", fmt_utc(created));
@@ -315,9 +315,9 @@ fn run_admin(cfg: &Config, db: &Db, args: &[String]) -> bool {
             db.audit_add(now_secs(), id, "revoke", None, None, None, None);
             println!("revoked {id}");
         }
-        ["backup", dest] => match backup(db, &cfg.data, std::path::Path::new(dest)) {
+        ["backup", dest] => match backup(db, &config.data, std::path::Path::new(dest)) {
             Ok(count) => println!("backup done, {count} blobs copied"),
-            Err(err) => fail(&format!("error: {err}"), 1),
+            Err(error) => fail(&format!("error: {error}"), 1),
         },
         ["audit"] => print_audit(db, 0),
         ["audit", "--since", dur] => match parse_duration(dur) {
@@ -335,15 +335,15 @@ fn run_admin(cfg: &Config, db: &Db, args: &[String]) -> bool {
     true
 }
 
-fn spawn_gc(state: Arc<AppState>) {
+fn spawn_gc(app_state: Arc<AppState>) {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(state.cfg.gc_interval_secs)).await;
-            let blobs = gc_once(&state).await;
+            tokio::time::sleep(std::time::Duration::from_secs(app_state.cfg.gc_interval_secs)).await;
+            let blobs = gc_once(&app_state).await;
             if blobs > 0 {
                 println!("gc removed {blobs} blobs");
             }
-            let rows = state.audit_prune();
+            let rows = app_state.audit_prune();
             if rows > 0 {
                 println!("gc removed {rows} audit rows");
             }
@@ -353,46 +353,46 @@ fn spawn_gc(state: Arc<AppState>) {
 
 #[tokio::main]
 async fn main() {
-    let cfg = load_config();
-    std::fs::create_dir_all(cfg.data.join("blobs")).expect("create data dir");
+    let config = load_config();
+    std::fs::create_dir_all(config.data.join("blobs")).expect("create data dir");
     let args: Vec<String> = std::env::args().skip(1).collect();
-    run_restore(&cfg, &args);
-    let db = Db::open(&cfg.data.join(DB_FILE)).expect("open database");
-    if run_admin(&cfg, &db, &args) {
+    run_restore(&config, &args);
+    let db = Db::open(&config.data.join(DB_FILE)).expect("open database");
+    if run_admin(&config, &db, &args) {
         return;
     }
 
-    let lock = open_lock(&cfg.data).expect("open lock file");
+    let lock = open_lock(&config.data).expect("open lock file");
     if lock.try_lock().is_err() {
         fail("error: another server runs on this data directory", 1);
     }
     let auth = match auth::Auth::from_env().await {
         Ok(loaded) => loaded,
-        Err(err) => fail(&format!("error: {err}"), 1),
+        Err(error) => fail(&format!("error: {error}"), 1),
     };
     if auth.device_key {
         println!(
             "{}{}",
             stdout::PAIRING_CODE,
-            new_pairing_code(&db, cfg.pairing_ttl_secs)
+            new_pairing_code(&db, config.pairing_ttl_secs)
         );
     }
     let (sender, _) = broadcast::channel(1024);
-    let state = Arc::new(AppState {
+    let app_state = Arc::new(AppState {
         db,
-        cfg,
+        cfg: config,
         tx: sender,
         pair_fails: AtomicU32::new(0),
         auth,
         blob_lock: tokio::sync::Mutex::new(()),
     });
-    spawn_gc(state.clone());
+    spawn_gc(app_state.clone());
 
-    let listener = tokio::net::TcpListener::bind(&state.cfg.bind)
+    let listener = tokio::net::TcpListener::bind(&app_state.cfg.bind)
         .await
         .expect("bind");
-    println!("{}{}", stdout::LISTENING, state.cfg.bind);
-    axum::serve(listener, router(state)).await.unwrap();
+    println!("{}{}", stdout::LISTENING, app_state.cfg.bind);
+    axum::serve(listener, router(app_state)).await.unwrap();
 }
 
 #[cfg(test)]
@@ -404,7 +404,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("blobs")).unwrap();
         let (tx, _) = broadcast::channel(8);
-        let state = Arc::new(AppState {
+        let app_state = Arc::new(AppState {
             db: Db::open(&dir.path().join("db.sqlite")).unwrap(),
             cfg: Config {
                 bind: String::new(),
@@ -422,26 +422,26 @@ mod tests {
             blob_lock: tokio::sync::Mutex::new(()),
         });
         let body = b"race".to_vec();
-        let hash = sha256_hex(&body);
-        let path = dir.path().join("blobs").join(&hash);
+        let content_hash = sha256_hex(&body);
+        let path = dir.path().join("blobs").join(&content_hash);
         for _ in 0..50 {
-            state.db.record_blob(
-                &hash,
+            app_state.db.record_blob(
+                &content_hash,
                 body.len() as i64,
                 now_secs() - 2 * db::BLOB_GRACE_SECS,
             );
-            let (s1, s2, p, h, b) = (
-                state.clone(),
-                state.clone(),
+            let (put_state, gc_state, p, h, b) = (
+                app_state.clone(),
+                app_state.clone(),
                 path.clone(),
-                hash.clone(),
+                content_hash.clone(),
                 body.clone(),
             );
-            let put = tokio::spawn(async move { http::store_blob(&s1, &p, &h, &b).await.unwrap() });
-            let gc = tokio::spawn(async move { gc_once(&s2).await });
+            let put = tokio::spawn(async move { http::store_blob(&put_state, &p, &h, &b).await.unwrap() });
+            let gc = tokio::spawn(async move { gc_once(&gc_state).await });
             put.await.unwrap();
             gc.await.unwrap();
-            assert_eq!(state.db.blob_size(&hash).is_some(), path.exists());
+            assert_eq!(app_state.db.blob_size(&content_hash).is_some(), path.exists());
         }
     }
 }
