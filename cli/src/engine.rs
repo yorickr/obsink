@@ -2398,7 +2398,7 @@ impl Engine {
             }
             .await;
             let msg = match res {
-                Ok((plain_hash, plain)) => match std::fs::write(&tmp, &plain) {
+                Ok((plain_hash, plain)) => match crate::fs::write_synced(&tmp, &plain) {
                     Ok(()) => BlobDone::Downloaded {
                         file,
                         blob,
