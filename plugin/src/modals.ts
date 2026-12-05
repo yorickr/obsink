@@ -269,7 +269,7 @@ export class ConflictModal extends Modal {
 
   constructor(
     app: App,
-    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "resolveConflict">,
+    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "conflictInfo" | "resolveConflict">,
   ) {
     super(app);
   }
@@ -306,6 +306,13 @@ export class ConflictModal extends Modal {
       row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(c, choice));
     }
     try {
+      if (c.kind === "blob") {
+        const i = await this.engine.conflictInfo(c.file);
+        if (token !== this.token) return;
+        diffEl.createDiv({ text: `Mine: ${i.mine.device}, ${new Date(i.mine.mtime).toLocaleString()}, ${i.mine.size} bytes` });
+        diffEl.createDiv({ text: `Theirs: ${i.theirs.device ?? "another device"}, ${i.theirs.size} bytes` });
+        return;
+      }
       const t = await this.engine.conflictTexts(c.file);
       if (token !== this.token) return;
       this.showDiff(diffEl, t.theirs, t.mine);

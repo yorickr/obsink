@@ -73,7 +73,7 @@ describe("long-offline device", () => {
     expect(a.fs.files.has("plain.md")).toBe(false);
   });
 
-  it("overwrites an attachment that was edited offline with the remote one and makes no conflict copy", async () => {
+  it("keeps an attachment edited offline as a conflict copy and writes the remote one to the path", async () => {
     const gate = gatedHttp();
     const a = await makeClient(cl.server, "A", cl.master, { http: gate.http });
     const b = await makeClient(cl.server, "B", cl.master);
@@ -96,8 +96,13 @@ describe("long-offline device", () => {
     a.engine.resume();
     await waitFor(async () => [...(await a.fs.readBinary("att/pic.png"))].join() === [...theirs].join(), "A overwritten");
     await settle(500);
-    expect(a.fs.paths()).toEqual(["att/pic.png"]);
-    expect(b.fs.paths()).toEqual(["att/pic.png"]);
+    const copies = a.fs.paths().filter((p) => p !== "att/pic.png");
+    expect(copies).toHaveLength(1);
+    expect([...(await a.fs.readBinary(copies[0]))].join()).toBe([...mine].join());
+    const pending = a.engine.pendingConflicts();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].kind).toBe("blob");
+    expect(pending[0].path).toBe(copies[0]);
   });
 
   it("sends one message per update after a very old log without snapshot, and compacts later", async () => {
