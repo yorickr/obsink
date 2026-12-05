@@ -60,3 +60,61 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
 export function hasChanges(lines: DiffLine[]): boolean {
   return lines.some((l) => l.op !== "equal");
 }
+
+interface Hunk {
+  start: number;
+  end: number;
+  lines: string[];
+  side: 0 | 1;
+}
+
+function hunksOf(base: string, text: string, side: 0 | 1): Hunk[] {
+  const out: Hunk[] = [];
+  let i = 0;
+  let cur: Hunk | null = null;
+  for (const l of diffLines(base, text)) {
+    if (l.op === "equal") {
+      cur = null;
+      i++;
+      continue;
+    }
+    if (!cur) {
+      cur = { start: i, end: i, lines: [], side };
+      out.push(cur);
+    }
+    if (l.op === "remove") {
+      i++;
+      cur.end = i;
+    } else cur.lines.push(l.text);
+  }
+  return out;
+}
+
+/** Merges two line edits of the same base text. Returns null when two edits overlap and differ. */
+export function merge3(base: string, ours: string, theirs: string): string | null {
+  if (ours === theirs || theirs === base) return ours;
+  if (ours === base) return theirs;
+  const baseLines = splitLines(base);
+  const hunks = [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: string[] = [];
+  let pos = 0;
+  for (let k = 0; k < hunks.length; ) {
+    const cluster = [hunks[k++]];
+    let end = cluster[0].end;
+    while (k < hunks.length && hunks[k].start <= end) {
+      end = Math.max(end, hunks[k].end);
+      cluster.push(hunks[k++]);
+    }
+    let pick = cluster[0];
+    if (cluster.length > 1) {
+      const same = cluster.length === 2 && cluster[0].side !== cluster[1].side && cluster[0].start === cluster[1].start && cluster[0].end === cluster[1].end && cluster[0].lines.join("\n") === cluster[1].lines.join("\n");
+      if (!same) return null;
+    }
+    out.push(...baseLines.slice(pos, pick.start), ...pick.lines);
+    pos = pick.end;
+  }
+  out.push(...baseLines.slice(pos));
+  const trailing = ours !== base ? ours.endsWith("\n") : theirs.endsWith("\n");
+  const body = out.join("\n");
+  return out.length === 0 ? "" : trailing ? body + "\n" : body;
+}

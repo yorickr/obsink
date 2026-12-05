@@ -272,8 +272,30 @@ describe("write_skips_when_disk_changed", () => {
     await waitFor(() => raced, "write raced on A");
     await settle(1500);
     expect(a.fs.text("race.md")).toContain("local edit");
-    expect(a.fs.writes.slice(before)).not.toContain("race.md");
+    expect(a.fs.text("race.md")).toContain("remote edit");
     await waitFor(() => b.fs.text("race.md") === a.fs.text("race.md"), "A and B converge");
+    expect(b.fs.text("race.md")).toContain("local edit");
+    expect(b.fs.text("race.md")).toContain("remote edit");
+  });
+
+  it("overlapping_race_keeps_local_text", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("clash.md", "top\n\nmiddle\n\nbottom\n");
+    await waitFor(() => b.fs.text("clash.md") === "top\n\nmiddle\n\nbottom\n" && indexed(b, "clash.md"), "base on B");
+    await settle(300);
+    const edited = "top\n\nmiddle local\n\nbottom\n";
+    let raced = false;
+    const before = a.fs.writes.length;
+    a.fs.beforeWrite = (p) => {
+      raced = true;
+      a.fs.userWrite(p, edited);
+    };
+    b.fs.userWrite("clash.md", "top\n\nmiddle remote\n\nbottom\n");
+    await waitFor(() => raced, "write raced on A");
+    await settle(1500);
+    expect(a.fs.text("clash.md")).toBe(edited);
+    expect(a.fs.writes.slice(before)).not.toContain("clash.md");
+    await waitFor(() => b.fs.text("clash.md") === a.fs.text("clash.md"), "A and B converge");
   });
 });
 
