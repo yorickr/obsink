@@ -385,55 +385,55 @@ export class SyncEngine {
 
     let known = 0;
 
-    for (const rec of this.files.values()) if (!rec.deleted) known++;
+    for (const fileRecord of this.files.values()) if (!fileRecord.deleted) known++;
 
     return { status: this.status, working: this.working.size, unsynced: unsynced.size, known, lastSync: this.lastSync, lastError: this.lastError };
   }
 
-  private fileState(rec: FileRec): FileState {
-    const id = rec.file;
+  private fileState(fileRecord: FileRec): FileState {
+    const id = fileRecord.file;
 
-    if (this.dirty.has(id) || this.pendingIdx.has(id) || this.blobPending.has(id) || rec.rev === 0) return "unpushed edits";
+    if (this.dirty.has(id) || this.pendingIdx.has(id) || this.blobPending.has(id) || fileRecord.rev === 0) return "unpushed edits";
 
-    if (isDocType(rec.type) && !this.docs.has(id)) return "not loaded";
+    if (isDocType(fileRecord.type) && !this.docs.has(id)) return "not loaded";
 
     return "synced";
   }
 
-  private async versionsOf(path: string, rec: FileRec): Promise<{ versions: VersionInfo[]; versionsError: string | null }> {
-    if (!isDocType(rec.type)) return { versions: [], versionsError: null };
+  private async versionsOf(path: string, fileRecord: FileRec): Promise<{ versions: VersionInfo[]; versionsError: string | null }> {
+    if (!isDocType(fileRecord.type)) return { versions: [], versionsError: null };
 
     try {
       return { versions: await this.listVersions(path), versionsError: null };
-    } catch (err) {
-      return { versions: [], versionsError: (err as Error).message };
+    } catch (error) {
+      return { versions: [], versionsError: (error as Error).message };
     }
   }
 
   async fileInfo(path: string): Promise<FileInfo | null> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || rec.deleted) return null;
+    if (!fileRecord || fileRecord.deleted) return null;
 
-    const id = rec.file;
-    const fileState = this.fileState(rec);
-    const { versions, versionsError } = await this.versionsOf(path, rec);
+    const id = fileRecord.file;
+    const fileState = this.fileState(fileRecord);
+    const { versions, versionsError } = await this.versionsOf(path, fileRecord);
 
     const events = this.activity()
-      .filter((err) => err.path === rec.path)
+      .filter((err) => err.path === fileRecord.path)
       .slice(0, FILE_EVENTS);
 
-    return { path: rec.path, type: rec.type, state: fileState, cursor: this.cursors.get(id) ?? null, snapshot: this.snapUpto.get(id) ?? null, versions, versionsError, events };
+    return { path: fileRecord.path, type: fileRecord.type, state: fileState, cursor: this.cursors.get(id) ?? null, snapshot: this.snapUpto.get(id) ?? null, versions, versionsError, events };
   }
 
   async currentText(path: string): Promise<string> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || !rec.format || rec.deleted) throw new Error("unknown file");
+    if (!fileRecord || !fileRecord.format || fileRecord.deleted) throw new Error("unknown file");
 
-    const state = await this.load(rec.file);
+    const docState = await this.load(fileRecord.file);
 
-    return renderFile(state.ydoc, rec.format, null);
+    return renderFile(docState.ydoc, fileRecord.format, null);
   }
 
   /** Reads the saved state of the engine from the local store. */
@@ -511,9 +511,9 @@ export class SyncEngine {
     this.dlFails.clear();
     await this.inbox.catch(() => {});
 
-    for (const state of [...this.docs.values()]) {
-      state.bound?.handle.destroy();
-      await this.unload(state);
+    for (const docState of [...this.docs.values()]) {
+      docState.bound?.handle.destroy();
+      await this.unload(docState);
     }
   }
 
@@ -582,18 +582,18 @@ export class SyncEngine {
     return next;
   }
 
-  private async persistRec(rec: FileRec): Promise<void> {
-    await this.o.kv.set("index:" + rec.file, rec);
+  private async persistRec(fileRecord: FileRec): Promise<void> {
+    await this.o.kv.set("index:" + fileRecord.file, fileRecord);
   }
 
   private cursorWrites = new Map<string, Promise<void>>();
 
   private setCursor(id: string, num: number): void {
     this.cursors.set(id, num);
-    const state = this.docs.get(id);
+    const docState = this.docs.get(id);
     const prev = this.cursorWrites.get(id) ?? Promise.resolve();
     const next = prev.then(async () => {
-      if (state?.persistence) await this.awaitStored(state);
+      if (docState?.persistence) await this.awaitStored(docState);
 
       if (this.cursors.get(id) !== num) return;
 
@@ -608,14 +608,14 @@ export class SyncEngine {
   }
 
   /** Resolves after every earlier write of the doc to its y-indexeddb database is complete. */
-  private awaitStored(state: DocState): Promise<void> {
+  private awaitStored(docState: DocState): Promise<void> {
     return new Promise((resolve) => {
       try {
-        const txn = state.persistence!.db!.transaction("updates", "readwrite");
+        const transaction = docState.persistence!.db!.transaction("updates", "readwrite");
 
-        txn.oncomplete = () => resolve();
-        txn.onerror = () => resolve();
-        txn.onabort = () => resolve();
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => resolve();
+        transaction.onabort = () => resolve();
       } catch {
         resolve();
       }
@@ -674,125 +674,125 @@ export class SyncEngine {
     }
 
     const ydoc = new YDoc.Doc();
-    const state: DocState = { id, ydoc, persistence: null, ready: Promise.resolve(), last: Date.now(), bound: null, acked: EMPTY_SV, awareness: null, ver: 0, pushingDiff: false };
+    const docState: DocState = { id, ydoc, persistence: null, ready: Promise.resolve(), last: Date.now(), bound: null, acked: EMPTY_SV, awareness: null, ver: 0, pushingDiff: false };
 
-    this.docs.set(id, state);
-    state.ready = (async () => {
+    this.docs.set(id, docState);
+    docState.ready = (async () => {
       const persistence = new IndexeddbPersistence(`${this.o.vaultId}:doc:${id}`, ydoc);
 
       await persistence.whenSynced;
-      state.persistence = persistence;
-      state.acked = (await this.o.kv.get<Uint8Array>("sv:" + id)) ?? EMPTY_SV;
+      docState.persistence = persistence;
+      docState.acked = (await this.o.kv.get<Uint8Array>("sv:" + id)) ?? EMPTY_SV;
 
       if (ydoc.store.clients.size === 0 && (this.cursors.get(id) ?? 0) > 0) {
         this.setCursor(id, 0);
-        state.acked = EMPTY_SV;
+        docState.acked = EMPTY_SV;
       }
 
-      ydoc.on("update", (bytes: Uint8Array, origin: unknown) => this.onDocUpdate(state, bytes, origin));
+      ydoc.on("update", (bytes: Uint8Array, origin: unknown) => this.onDocUpdate(docState, bytes, origin));
     })();
 
-    return state.ready.then(() => state);
+    return docState.ready.then(() => docState);
   }
 
-  private async unload(state: DocState): Promise<void> {
-    this.docs.delete(state.id);
-    state.awareness?.destroy();
-    await state.persistence?.destroy();
-    state.ydoc.destroy();
+  private async unload(docState: DocState): Promise<void> {
+    this.docs.delete(docState.id);
+    docState.awareness?.destroy();
+    await docState.persistence?.destroy();
+    docState.ydoc.destroy();
   }
 
   private async evictIdle(): Promise<void> {
     const limit = this.o.evictMs ?? 30000;
 
-    for (const state of [...this.docs.values()]) {
-      if (state.bound || Date.now() - state.last < limit || this.locks.has(state.id) || this.timers.has("r:" + state.id)) continue;
+    for (const docState of [...this.docs.values()]) {
+      if (docState.bound || Date.now() - docState.last < limit || this.locks.has(docState.id) || this.timers.has("r:" + docState.id)) continue;
 
-      if (this.dirtyUnpushed(state)) continue;
+      if (this.dirtyUnpushed(docState)) continue;
 
-      await this.unload(state);
+      await this.unload(docState);
     }
   }
 
-  private dirtyUnpushed(state: DocState): boolean {
-    const rec = this.files.get(state.id);
+  private dirtyUnpushed(docState: DocState): boolean {
+    const fileRecord = this.files.get(docState.id);
 
-    return !!rec && rec.rev === 0;
+    return !!fileRecord && fileRecord.rev === 0;
   }
 
   private canPush(id: string): boolean {
-    const rec = this.files.get(id);
+    const fileRecord = this.files.get(id);
 
-    return this.transport.connected && !!rec && rec.rev > 0 && !this.pendingIdx.has(id);
+    return this.transport.connected && !!fileRecord && fileRecord.rev > 0 && !this.pendingIdx.has(id);
   }
 
-  private onDocUpdate(state: DocState, bytes: Uint8Array, origin: unknown): void {
+  private onDocUpdate(docState: DocState, bytes: Uint8Array, origin: unknown): void {
     if (origin === REMOTE) {
-      state.acked = svMerge(state.acked, YDoc.encodeStateVectorFromUpdate(bytes));
-      void this.o.kv.set("sv:" + state.id, state.acked);
+      docState.acked = svMerge(docState.acked, YDoc.encodeStateVectorFromUpdate(bytes));
+      void this.o.kv.set("sv:" + docState.id, docState.acked);
 
       return;
     }
 
     if (!LOCAL_ORIGINS.has(origin)) return;
 
-    state.ver++;
-    this.dirty.add(state.id);
-    void this.o.kv.set("dirty:" + state.id, true);
+    docState.ver++;
+    this.dirty.add(docState.id);
+    void this.o.kv.set("dirty:" + docState.id, true);
 
-    if (this.canPush(state.id)) void this.sendPush(state, bytes);
+    if (this.canPush(docState.id)) void this.sendPush(docState, bytes);
   }
 
-  private async sendPush(state: DocState, bytes: Uint8Array): Promise<void> {
+  private async sendPush(docState: DocState, bytes: Uint8Array): Promise<void> {
     const covered = YDoc.encodeStateVectorFromUpdate(bytes);
-    const ver = state.ver;
+    const ver = docState.ver;
 
-    this.log("push", this.files.get(state.id)?.path, bytes.length);
-    const data = b64enc(this.o.codec.seal("update", state.id, bytes));
+    this.log("push", this.files.get(docState.id)?.path, bytes.length);
+    const data = b64enc(this.o.codec.seal("update", docState.id, bytes));
 
-    this.begin(state.id);
+    this.begin(docState.id);
 
     try {
-      const res = await this.transport.request({ "t": "push", doc: state.id, data });
+      const res = await this.transport.request({ "t": "push", doc: docState.id, data });
 
       if (res.t !== "ack") throw new Error(res.message ?? "push failed");
 
-      state.acked = svMerge(state.acked, covered);
-      void this.o.kv.set("sv:" + state.id, state.acked);
+      docState.acked = svMerge(docState.acked, covered);
+      void this.o.kv.set("sv:" + docState.id, docState.acked);
 
-      if (state.ver === ver) {
-        this.dirty.delete(state.id);
-        void this.o.kv.del("dirty:" + state.id);
+      if (docState.ver === ver) {
+        this.dirty.delete(docState.id);
+        void this.o.kv.del("dirty:" + docState.id);
       }
 
-      this.emit("push", { path: this.pathOf(state.id), size: bytes.length, seq: res.seq });
-      this.noteSeq(state.id, res.seq);
-    } catch (err) {
-      this.emit("error", { path: this.pathOf(state.id), message: (err as Error).message });
-      this.audit("error", { path: this.pathOf(state.id), doc: state.id, message: (err as Error).message });
+      this.emit("push", { path: this.pathOf(docState.id), size: bytes.length, seq: res.seq });
+      this.noteSeq(docState.id, res.seq);
+    } catch (error) {
+      this.emit("error", { path: this.pathOf(docState.id), message: (error as Error).message });
+      this.audit("error", { path: this.pathOf(docState.id), doc: docState.id, message: (error as Error).message });
     } finally {
-      this.end(state.id);
+      this.end(docState.id);
     }
   }
 
-  private async pushDiff(state: DocState): Promise<void> {
-    if (!this.canPush(state.id) || !this.dirty.has(state.id) || state.pushingDiff) return;
+  private async pushDiff(docState: DocState): Promise<void> {
+    if (!this.canPush(docState.id) || !this.dirty.has(docState.id) || docState.pushingDiff) return;
 
-    state.pushingDiff = true;
+    docState.pushingDiff = true;
 
     try {
-      await this.sendPush(state, YDoc.encodeStateAsUpdate(state.ydoc, state.acked));
+      await this.sendPush(docState, YDoc.encodeStateAsUpdate(docState.ydoc, docState.acked));
     } finally {
-      state.pushingDiff = false;
+      docState.pushingDiff = false;
     }
   }
 
   private noteSeq(id: string, seq: number): void {
     if (seq === (this.cursors.get(id) ?? 0) + 1) this.setCursor(id, seq);
 
-    const state = this.docs.get(id);
+    const docState = this.docs.get(id);
 
-    if (state) this.maybeCompact(state);
+    if (docState) this.maybeCompact(docState);
   }
 
   // ---------- inbound messages ----------
@@ -856,35 +856,35 @@ export class SyncEngine {
   }
 
   private async applyRemote(match: { t: string; doc: string; seq?: number; upto?: number; data: string }): Promise<void> {
-    const rec = this.files.get(match.doc);
+    const fileRecord = this.files.get(match.doc);
 
-    if (!rec) return;
+    if (!fileRecord) return;
 
-    const state = await this.load(match.doc);
+    const docState = await this.load(match.doc);
     const kind = match.t === "snapshot" ? "snapshot" : "update";
     let bytes: Uint8Array;
 
     try {
       bytes = this.o.codec.open(kind, match.doc, b64dec(match.data));
-      YDoc.applyUpdate(state.ydoc, bytes, REMOTE);
-    } catch (err) {
-      this.log("cannot apply", match.doc, err);
+      YDoc.applyUpdate(docState.ydoc, bytes, REMOTE);
+    } catch (error) {
+      this.log("cannot apply", match.doc, error);
       this.broken.add(match.doc);
-      this.emit("error", { path: rec.path, message: `cannot apply ${match.t}: ${(err as Error).message}` });
+      this.emit("error", { path: fileRecord.path, message: `cannot apply ${match.t}: ${(error as Error).message}` });
 
       return;
     }
 
     if (match.t === "snapshot") this.broken.delete(match.doc);
 
-    this.log("remote", rec.path, match.t, match.seq ?? match.upto);
-    this.emit("pull", { path: rec.path, size: bytes.length, seq: match.seq ?? match.upto, message: match.t === "snapshot" ? "snapshot" : undefined });
+    this.log("remote", fileRecord.path, match.t, match.seq ?? match.upto);
+    this.emit("pull", { path: fileRecord.path, size: bytes.length, seq: match.seq ?? match.upto, message: match.t === "snapshot" ? "snapshot" : undefined });
     this.pullDirty.add(match.doc);
     this.advanceCursor(match);
 
     if (!this.pulling.has(match.doc)) this.scheduleReconcile(match.doc);
 
-    this.maybeCompact(state);
+    this.maybeCompact(docState);
 
     if (this.undecided.has(match.doc)) this.retryCollision(match.doc);
   }
@@ -898,16 +898,16 @@ export class SyncEngine {
 
     if (cur === undefined || seq >= cur) return;
 
-    const state = await this.load(doc);
+    const docState = await this.load(doc);
 
-    state.acked = EMPTY_SV;
+    docState.acked = EMPTY_SV;
     this.dirty.add(doc);
   }
 
   private async reconcileAfterSync(doc: string, seq: number, was: boolean): Promise<void> {
-    const rec = this.files.get(doc);
+    const fileRecord = this.files.get(doc);
 
-    if (!rec || rec.deleted) return;
+    if (!fileRecord || fileRecord.deleted) return;
 
     if (seq === 0 && !this.lastHash.has(doc)) {
       const timeout = setTimeout(() => void this.reconcile(doc).catch(() => {}), 1500);
@@ -966,9 +966,9 @@ export class SyncEngine {
     this.indexRev = 0;
     await this.o.kv.set("meta:indexRev", 0);
 
-    for (const rec of this.files.values()) {
-      rec.rev = 0;
-      await this.persistRec(rec);
+    for (const fileRecord of this.files.values()) {
+      fileRecord.rev = 0;
+      await this.persistRec(fileRecord);
     }
   }
 
@@ -1011,9 +1011,9 @@ export class SyncEngine {
     if (!alive()) return false;
 
     for (const id of [...this.dirty]) {
-      const rec = this.files.get(id);
+      const fileRecord = this.files.get(id);
 
-      if (!rec || rec.deleted) continue;
+      if (!fileRecord || fileRecord.deleted) continue;
 
       await this.pushDiff(await this.load(id));
     }
@@ -1044,23 +1044,23 @@ export class SyncEngine {
       if (alive()) await this.ensureSharedPlugins();
 
       if (alive()) this.o.plugins?.caughtUp();
-    } catch (err) {
-      this.log("resync failed", err);
-      this.emit("error", { message: "resync failed: " + (err as Error).message });
-      this.audit("error", { message: "resync failed: " + (err as Error).message });
+    } catch (error) {
+      this.log("resync failed", error);
+      this.emit("error", { message: "resync failed: " + (error as Error).message });
+      this.audit("error", { message: "resync failed: " + (error as Error).message });
     } finally {
       this.end();
     }
   }
 
   private async pullAll(alive: () => boolean): Promise<void> {
-    const recs = [...this.files.values()].filter((rec) => !rec.deleted && isDocType(rec.type));
+    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && isDocType(fileRecord.type));
 
-    recs.sort((rec, second) => Number(this.docs.has(second.file)) - Number(this.docs.has(rec.file)));
+    recs.sort((fileRecord, second) => Number(this.docs.has(second.file)) - Number(this.docs.has(fileRecord.file)));
     const batch = 24;
 
     for (let i = 0; i < recs.length && alive(); i += batch) {
-      await Promise.all(recs.slice(i, i + batch).map((rec) => this.pull(rec.file)));
+      await Promise.all(recs.slice(i, i + batch).map((fileRecord) => this.pull(fileRecord.file)));
     }
 
     await this.afterPullAll();
@@ -1070,50 +1070,50 @@ export class SyncEngine {
 
   // ---------- index ----------
 
-  private metaFor(rec: FileRec): string {
-    return b64enc(this.o.codec.seal("meta", rec.file, enc.encode(JSON.stringify({ path: rec.path, dev: this.o.deviceName }))));
+  private metaFor(fileRecord: FileRec): string {
+    return b64enc(this.o.codec.seal("meta", fileRecord.file, enc.encode(JSON.stringify({ path: fileRecord.path, dev: this.o.deviceName }))));
   }
 
-  private async putIndex(rec: FileRec): Promise<void> {
-    await this.persistRec(rec);
-    const ver = (this.pendingIdxVer.get(rec.file) ?? 0) + 1;
+  private async putIndex(fileRecord: FileRec): Promise<void> {
+    await this.persistRec(fileRecord);
+    const ver = (this.pendingIdxVer.get(fileRecord.file) ?? 0) + 1;
 
-    this.pendingIdxVer.set(rec.file, ver);
-    this.pendingIdx.add(rec.file);
-    await this.o.kv.set("pidx:" + rec.file, ver);
+    this.pendingIdxVer.set(fileRecord.file, ver);
+    this.pendingIdx.add(fileRecord.file);
+    await this.o.kv.set("pidx:" + fileRecord.file, ver);
 
-    if (this.transport.connected) void this.sendIndexPut(rec, ver);
+    if (this.transport.connected) void this.sendIndexPut(fileRecord, ver);
   }
 
-  private async sendIndexPut(rec: FileRec, ver: number): Promise<void> {
-    this.begin(rec.file);
+  private async sendIndexPut(fileRecord: FileRec, ver: number): Promise<void> {
+    this.begin(fileRecord.file);
 
     try {
       const res = await this.transport.request({
         "t": "index_put",
-        entry: { file: rec.file, type: rec.type, path_key: rec.pathKey, meta: this.metaFor(rec), blob: rec.blob, deleted: rec.deleted },
+        entry: { file: fileRecord.file, type: fileRecord.type, path_key: fileRecord.pathKey, meta: this.metaFor(fileRecord), blob: fileRecord.blob, deleted: fileRecord.deleted },
       });
 
       if (res.t === "reject") {
-        await this.onConflict(rec, res.file);
+        await this.onConflict(fileRecord, res.file);
 
         return;
       }
 
       if (res.t !== "ack") throw new Error(res.message ?? "index put failed");
 
-      await this.onIndexAck(rec, ver, res.rev);
-    } catch (err) {
-      this.log("index put failed", err);
-      this.emit("error", { path: rec.path, message: "index put failed: " + (err as Error).message });
-      this.audit("error", { path: rec.path, doc: rec.file, message: "index put failed: " + (err as Error).message });
+      await this.onIndexAck(fileRecord, ver, res.rev);
+    } catch (error) {
+      this.log("index put failed", error);
+      this.emit("error", { path: fileRecord.path, message: "index put failed: " + (error as Error).message });
+      this.audit("error", { path: fileRecord.path, doc: fileRecord.file, message: "index put failed: " + (error as Error).message });
     } finally {
-      this.end(rec.file);
+      this.end(fileRecord.file);
     }
   }
 
-  private async onIndexAck(rec: FileRec, ver: number, ackRev: number): Promise<void> {
-    const cur = this.files.get(rec.file);
+  private async onIndexAck(fileRecord: FileRec, ver: number, ackRev: number): Promise<void> {
+    const cur = this.files.get(fileRecord.file);
 
     if (cur) {
       cur.rev = Math.max(cur.rev, ackRev);
@@ -1121,11 +1121,11 @@ export class SyncEngine {
     }
 
     this.indexRev = Math.max(this.indexRev, ackRev);
-    const prefix = pluginFileOf(rec.path);
+    const prefix = pluginFileOf(fileRecord.path);
 
-    if (prefix?.file === "manifest.json" && !rec.deleted) await this.o.kv.set("prev:" + prefix.id, ackRev);
+    if (prefix?.file === "manifest.json" && !fileRecord.deleted) await this.o.kv.set("prev:" + prefix.id, ackRev);
 
-    if (this.pendingIdxVer.get(rec.file) === ver) await this.clearPendingIndex(rec.file, ackRev);
+    if (this.pendingIdxVer.get(fileRecord.file) === ver) await this.clearPendingIndex(fileRecord.file, ackRev);
 
     if (cur && !cur.deleted && isDocType(cur.type)) await this.pushDiff(await this.load(cur.file));
   }
@@ -1145,16 +1145,16 @@ export class SyncEngine {
     const jobs: Promise<void>[] = [];
 
     for (const id of [...this.pendingIdx]) {
-      const rec = this.files.get(id);
+      const fileRecord = this.files.get(id);
 
-      if (rec) jobs.push(this.sendIndexPut(rec, this.pendingIdxVer.get(id) ?? 1));
+      if (fileRecord) jobs.push(this.sendIndexPut(fileRecord, this.pendingIdxVer.get(id) ?? 1));
     }
 
     await Promise.all(jobs);
   }
 
-  private async onConflict(rec: FileRec, otherId: string): Promise<void> {
-    const cur = this.files.get(rec.file);
+  private async onConflict(fileRecord: FileRec, otherId: string): Promise<void> {
+    const cur = this.files.get(fileRecord.file);
 
     if (!cur) return;
 
@@ -1251,11 +1251,11 @@ export class SyncEngine {
   }
 
   private async pullOther(otherId: string): Promise<void> {
-    const rec = this.files.get(otherId);
+    const fileRecord = this.files.get(otherId);
 
-    if (!rec || rec.deleted) return;
+    if (!fileRecord || fileRecord.deleted) return;
 
-    if (!isDocType(rec.type)) return this.onRemoteBlob(rec);
+    if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
 
     void this.pull(otherId);
     this.scheduleReconcile(otherId);
@@ -1280,40 +1280,40 @@ export class SyncEngine {
   }
 
   /** Moves a file on disk and in the index to `newPath`. */
-  private async moveRec(rec: FileRec, newPath: string): Promise<void> {
-    await this.renameLocal(rec.path, newPath);
+  private async moveRec(fileRecord: FileRec, newPath: string): Promise<void> {
+    await this.renameLocal(fileRecord.path, newPath);
 
-    if (this.byPathKey.get(rec.pathKey) === rec.file) this.byPathKey.delete(rec.pathKey);
+    if (this.byPathKey.get(fileRecord.pathKey) === fileRecord.file) this.byPathKey.delete(fileRecord.pathKey);
 
-    rec.path = newPath;
-    rec.pathKey = this.o.codec.pathKey(newPath);
-    rec.format = classify(newPath, this.o.settings())?.format ?? rec.format;
-    this.byPathKey.set(rec.pathKey, rec.file);
-    await this.putIndex(rec);
+    fileRecord.path = newPath;
+    fileRecord.pathKey = this.o.codec.pathKey(newPath);
+    fileRecord.format = classify(newPath, this.o.settings())?.format ?? fileRecord.format;
+    this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
+    await this.putIndex(fileRecord);
   }
 
   /** Compares the local file `cur` with the live file `otherId`. Pulls the other file. */
   private async sameContent(cur: FileRec, otherId: string): Promise<"equal" | "different" | "undecided"> {
     await this.learn(otherId);
-    const rec = this.files.get(otherId);
+    const fileRecord = this.files.get(otherId);
 
-    if (!rec || rec.deleted || rec.type !== cur.type || !this.transport.connected) return "different";
+    if (!fileRecord || fileRecord.deleted || fileRecord.type !== cur.type || !this.transport.connected) return "different";
 
     const disk = (await this.o.fs.stat(cur.path)) ? await this.o.fs.read(cur.path) : null;
 
     if (disk === null) return "different";
 
-    return this.compareRemote(rec, disk);
+    return this.compareRemote(fileRecord, disk);
   }
 
-  private async compareRemote(rec: FileRec, disk: string): Promise<"equal" | "different" | "undecided"> {
-    const fmt = rec.format ?? "text";
+  private async compareRemote(fileRecord: FileRec, disk: string): Promise<"equal" | "different" | "undecided"> {
+    const fmt = fileRecord.format ?? "text";
 
-    await this.pull(rec.file);
-    const state = await this.load(rec.file);
-    const rendered = renderFile(state.ydoc, fmt, null);
+    await this.pull(fileRecord.file);
+    const docState = await this.load(fileRecord.file);
+    const rendered = renderFile(docState.ydoc, fmt, null);
 
-    if ((this.cursors.get(rec.file) ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
+    if ((this.cursors.get(fileRecord.file) ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
 
     return contentEqual(fmt, rendered, disk) ? "equal" : "different";
   }
@@ -1391,10 +1391,10 @@ export class SyncEngine {
     };
   }
 
-  private async dropLocal(rec: FileRec): Promise<void> {
-    await this.lock(rec.file, async () => {
-      await this.removeLocal(rec);
-      await this.localDeleted(rec);
+  private async dropLocal(fileRecord: FileRec): Promise<void> {
+    await this.lock(fileRecord.file, async () => {
+      await this.removeLocal(fileRecord);
+      await this.localDeleted(fileRecord);
     });
   }
 
@@ -1478,14 +1478,14 @@ export class SyncEngine {
       await this.forgetUnsynced(mine);
     }
 
-    const state = this.docs.get(mine.file);
+    const docState = this.docs.get(mine.file);
 
-    if (state) await this.unload(state);
+    if (docState) await this.unload(docState);
 
     await this.learn(otherId);
-    const rec = this.files.get(otherId);
+    const fileRecord = this.files.get(otherId);
 
-    if (!rec) return;
+    if (!fileRecord) return;
 
     const merge = mine.type === "data" || mine.type === "config";
 
@@ -1496,7 +1496,7 @@ export class SyncEngine {
     try {
       await this.pull(otherId);
 
-      if (merge) await this.mergeIntoDisk(rec);
+      if (merge) await this.mergeIntoDisk(fileRecord);
     } finally {
       this.collisionHold.delete(otherId);
     }
@@ -1505,41 +1505,41 @@ export class SyncEngine {
   }
 
   /** Writes the keys of the shared document that the file on disk lacks into the file on disk. */
-  private async mergeIntoDisk(rec: FileRec): Promise<void> {
-    if (!rec.format || !(await this.o.fs.stat(rec.path))) return;
+  private async mergeIntoDisk(fileRecord: FileRec): Promise<void> {
+    if (!fileRecord.format || !(await this.o.fs.stat(fileRecord.path))) return;
 
-    const disk = await this.o.fs.read(rec.path);
-    const state = await this.load(rec.file);
-    const merged = mergeData(rec.format, renderFile(state.ydoc, rec.format, disk), disk);
+    const disk = await this.o.fs.read(fileRecord.path);
+    const docState = await this.load(fileRecord.file);
+    const merged = mergeData(fileRecord.format, renderFile(docState.ydoc, fileRecord.format, disk), disk);
 
-    if (merged === null || merged === disk || contentEqual(rec.format, merged, disk)) return;
+    if (merged === null || merged === disk || contentEqual(fileRecord.format, merged, disk)) return;
 
-    this.tag(rec.path, merged);
+    this.tag(fileRecord.path, merged);
 
-    if (!(await this.o.fs.write(rec.path, merged, disk)) && !(await this.writeMerged(rec, state, rec.format, disk, merged))) this.scheduleReconcile(rec.file);
+    if (!(await this.o.fs.write(fileRecord.path, merged, disk)) && !(await this.writeMerged(fileRecord, docState, fileRecord.format, disk, merged))) this.scheduleReconcile(fileRecord.file);
   }
 
   /** Called when a write was refused because the file changed since we read it. Adds the user's edit to the doc and writes the merge of both edits. */
-  private async writeMerged(rec: FileRec, state: DocState, format: Format, disk: string, rendered: string): Promise<boolean> {
-    if (!(await this.o.fs.stat(rec.path))) return false;
+  private async writeMerged(fileRecord: FileRec, docState: DocState, format: Format, disk: string, rendered: string): Promise<boolean> {
+    if (!(await this.o.fs.stat(fileRecord.path))) return false;
 
-    const ours = await this.o.fs.read(rec.path);
+    const ours = await this.o.fs.read(fileRecord.path);
     const merged = merge3(disk, ours, rendered);
 
     if (merged === null) return false;
 
-    if (!applyFileAt(state.ydoc, rec.path, format, merged, LOCAL)) return false;
+    if (!applyFileAt(docState.ydoc, fileRecord.path, format, merged, LOCAL)) return false;
 
-    this.tag(rec.path, merged);
+    this.tag(fileRecord.path, merged);
 
-    if (!(await this.o.fs.write(rec.path, merged, ours))) return false;
+    if (!(await this.o.fs.write(fileRecord.path, merged, ours))) return false;
 
-    this.setLastHash(rec.file, fastHash(merged));
-    const stat = await this.o.fs.stat(rec.path);
+    this.setLastHash(fileRecord.file, fastHash(merged));
+    const stat = await this.o.fs.stat(fileRecord.path);
 
-    if (stat) this.setStat(rec.file, stat);
+    if (stat) this.setStat(fileRecord.file, stat);
 
-    await this.pushDiff(state);
+    await this.pushDiff(docState);
 
     return true;
   }
@@ -1547,7 +1547,7 @@ export class SyncEngine {
   private liveCount(): number {
     let num = 0;
 
-    for (const rec of this.files.values()) if (!rec.deleted) num++;
+    for (const fileRecord of this.files.values()) if (!fileRecord.deleted) num++;
 
     return num;
   }
@@ -1596,8 +1596,8 @@ export class SyncEngine {
       path = meta.path;
 
       if (typeof meta.dev === "string") this.senders.set(entry.file, meta.dev);
-    } catch (err) {
-      this.log("cannot decrypt index entry", entry.file, err);
+    } catch (error) {
+      this.log("cannot decrypt index entry", entry.file, error);
 
       return null;
     }
@@ -1619,9 +1619,9 @@ export class SyncEngine {
     this.keptAfterDelete.add(old.path);
     this.setLastHash(old.file, undefined);
     this.setStat(old.file, null);
-    const state = this.docs.get(old.file);
+    const docState = this.docs.get(old.file);
 
-    if (state?.bound) state.bound.handle.destroy();
+    if (docState?.bound) docState.bound.handle.destroy();
 
     this.debounceLocal(old.path);
   }
@@ -1661,27 +1661,27 @@ export class SyncEngine {
     await this.removeLocal(old);
   }
 
-  private async onRemoteRename(old: FileRec, rec: FileRec): Promise<void> {
-    this.emit("rename", { path: rec.path, message: `from ${old.path}` });
-    await this.renameLocal(old.path, rec.path);
+  private async onRemoteRename(old: FileRec, fileRecord: FileRec): Promise<void> {
+    this.emit("rename", { path: fileRecord.path, message: `from ${old.path}` });
+    await this.renameLocal(old.path, fileRecord.path);
     this.selfOp("del:" + old.path);
 
     try {
       await this.o.fs.pruneEmptyDirs(old.path);
-    } catch (err) {
-      this.log("prune failed", old.path, err);
+    } catch (error) {
+      this.log("prune failed", old.path, error);
     }
   }
 
   /** Starts the collision handling when another live file of this device holds the path. Returns true for a doc. */
-  private startCollision(holder: FileRec | undefined, rec: FileRec): boolean {
+  private startCollision(holder: FileRec | undefined, fileRecord: FileRec): boolean {
     if (!holder || holder.deleted || !this.pendingIdx.has(holder.file)) return false;
 
-    const collided = isDocType(rec.type);
+    const collided = isDocType(fileRecord.type);
 
-    if (collided) this.collisionHold.add(rec.file);
+    if (collided) this.collisionHold.add(fileRecord.file);
 
-    void this.lock(holder.file, () => this.loseCollision(holder, rec.file)).catch((err) => this.log("collision failed", err));
+    void this.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)).catch((err) => this.log("collision failed", err));
 
     return collided;
   }
@@ -1697,27 +1697,27 @@ export class SyncEngine {
     return true;
   }
 
-  private async applyOld(old: FileRec | undefined, rec: FileRec): Promise<void> {
+  private async applyOld(old: FileRec | undefined, fileRecord: FileRec): Promise<void> {
     if (!old || old.deleted) return;
 
-    if (rec.deleted) await this.onRemoteDelete(old);
-    else if (old.path !== rec.path) await this.onRemoteRename(old, rec);
+    if (fileRecord.deleted) await this.onRemoteDelete(old);
+    else if (old.path !== fileRecord.path) await this.onRemoteRename(old, fileRecord);
 
     if (this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);
   }
 
   /** Stores the record. Returns the other file that holds the same path, if any. */
-  private async installRec(rec: FileRec): Promise<FileRec | undefined> {
-    const holderId = rec.deleted ? undefined : this.byPathKey.get(rec.pathKey);
-    const holder = holderId && holderId !== rec.file ? this.files.get(holderId) : undefined;
+  private async installRec(fileRecord: FileRec): Promise<FileRec | undefined> {
+    const holderId = fileRecord.deleted ? undefined : this.byPathKey.get(fileRecord.pathKey);
+    const holder = holderId && holderId !== fileRecord.file ? this.files.get(holderId) : undefined;
 
-    this.files.set(rec.file, rec);
+    this.files.set(fileRecord.file, fileRecord);
 
-    if (!rec.deleted) this.byPathKey.set(rec.pathKey, rec.file);
+    if (!fileRecord.deleted) this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
 
-    if (rec.deleted) await this.clearConflictsOf(rec.file);
+    if (fileRecord.deleted) await this.clearConflictsOf(fileRecord.file);
 
-    await this.persistRec(rec);
+    await this.persistRec(fileRecord);
 
     return holder;
   }
@@ -1729,26 +1729,26 @@ export class SyncEngine {
 
     if (old && entry.rev <= old.rev) return;
 
-    const rec = this.parseEntry(entry);
+    const fileRecord = this.parseEntry(entry);
 
-    if (!rec) return;
+    if (!fileRecord) return;
 
-    await this.applyOld(old, rec);
-    const collided = this.startCollision(await this.installRec(rec), rec);
+    await this.applyOld(old, fileRecord);
+    const collided = this.startCollision(await this.installRec(fileRecord), fileRecord);
 
-    if (rec.deleted) return;
+    if (fileRecord.deleted) return;
 
-    if (!old || old.deleted) this.emit("create", { path: rec.path, message: "remote" });
+    if (!old || old.deleted) this.emit("create", { path: fileRecord.path, message: "remote" });
 
     if (collided) return;
 
-    await this.afterApply(rec, old);
+    await this.afterApply(fileRecord, old);
   }
 
-  private async afterApply(rec: FileRec, old: FileRec | undefined): Promise<void> {
-    if (!isDocType(rec.type)) return this.onRemoteBlob(rec);
+  private async afterApply(fileRecord: FileRec, old: FileRec | undefined): Promise<void> {
+    if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
 
-    if ((!old || old.deleted) && this.transport.connected) void this.pull(rec.file);
+    if ((!old || old.deleted) && this.transport.connected) void this.pull(fileRecord.file);
   }
 
   private clearDirty(id: string): void {
@@ -1756,45 +1756,45 @@ export class SyncEngine {
     void this.o.kv.del("dirty:" + id);
   }
 
-  private async docEditedLocally(rec: FileRec): Promise<boolean> {
-    if (this.dirty.has(rec.file)) return true;
+  private async docEditedLocally(fileRecord: FileRec): Promise<boolean> {
+    if (this.dirty.has(fileRecord.file)) return true;
 
-    if (!(await this.o.fs.stat(rec.path))) return false;
+    if (!(await this.o.fs.stat(fileRecord.path))) return false;
 
-    return fastHash(await this.o.fs.read(rec.path)) !== this.lastHash.get(rec.file);
+    return fastHash(await this.o.fs.read(fileRecord.path)) !== this.lastHash.get(fileRecord.file);
   }
 
-  private async blobEditedLocally(rec: FileRec): Promise<boolean> {
-    if (!(await this.o.fs.stat(rec.path))) return false;
+  private async blobEditedLocally(fileRecord: FileRec): Promise<boolean> {
+    if (!(await this.o.fs.stat(fileRecord.path))) return false;
 
-    if (this.blobPending.has(rec.file)) return true;
+    if (this.blobPending.has(fileRecord.file)) return true;
 
-    const synced = this.blobState.get(rec.file);
+    const synced = this.blobState.get(fileRecord.file);
 
     if (!synced) return false;
 
-    return (await sha256Hex(await this.o.fs.readBinary(rec.path))) !== synced.plain;
+    return (await sha256Hex(await this.o.fs.readBinary(fileRecord.path))) !== synced.plain;
   }
 
-  private async removeLocal(rec: FileRec): Promise<void> {
-    this.selfOp("del:" + rec.path);
+  private async removeLocal(fileRecord: FileRec): Promise<void> {
+    this.selfOp("del:" + fileRecord.path);
 
     try {
-      if (await this.o.fs.stat(rec.path)) await this.o.fs.remove(rec.path);
+      if (await this.o.fs.stat(fileRecord.path)) await this.o.fs.remove(fileRecord.path);
 
-      await this.o.fs.pruneEmptyDirs(rec.path);
-    } catch (err) {
-      this.log("remove failed", rec.path, err);
+      await this.o.fs.pruneEmptyDirs(fileRecord.path);
+    } catch (error) {
+      this.log("remove failed", fileRecord.path, error);
     }
 
-    const state = this.docs.get(rec.file);
+    const docState = this.docs.get(fileRecord.file);
 
-    if (state?.bound) state.bound.handle.destroy();
+    if (docState?.bound) docState.bound.handle.destroy();
 
-    this.setLastHash(rec.file, undefined);
-    this.setStat(rec.file, null);
-    this.setBlobState(rec.file, null);
-    this.markBlobPending(rec.file, false);
+    this.setLastHash(fileRecord.file, undefined);
+    this.setStat(fileRecord.file, null);
+    this.setBlobState(fileRecord.file, null);
+    this.markBlobPending(fileRecord.file, false);
   }
 
   private async renameLocal(from: string, to: string): Promise<void> {
@@ -1802,8 +1802,8 @@ export class SyncEngine {
 
     try {
       if (await this.o.fs.stat(from)) await this.o.fs.rename(from, to);
-    } catch (err) {
-      this.log("rename failed", from, to, err);
+    } catch (error) {
+      this.log("rename failed", from, to, error);
     }
   }
 
@@ -1833,20 +1833,20 @@ export class SyncEngine {
   notifyDeleted(path: string): void {
     if (this.consumeSelfOp("del:" + path)) return;
 
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (rec && !rec.deleted) void this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
+    if (fileRecord && !fileRecord.deleted) void this.lock(fileRecord.file, async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord))));
   }
 
   /** For a bundle file of a plugin that does not sync on this device: forgets the local copy and returns true.
    *  The local delete does not reach the other devices, and the next `applyBundle` downloads the file again. */
-  private skipExcluded(rec: FileRec): boolean {
-    const prefix = pluginFileOf(rec.path);
+  private skipExcluded(fileRecord: FileRec): boolean {
+    const prefix = pluginFileOf(fileRecord.path);
 
     if (!prefix || this.o.settings().pluginRuns(prefix.id)) return false;
 
-    this.setBlobState(rec.file, null);
-    this.setStat(rec.file, null);
+    this.setBlobState(fileRecord.file, null);
+    this.setStat(fileRecord.file, null);
 
     return true;
   }
@@ -1855,10 +1855,10 @@ export class SyncEngine {
   remotePlugins(): string[] {
     const ids = new Set<string>();
 
-    for (const rec of this.files.values()) {
-      const prefix = pluginFileOf(rec.path);
+    for (const fileRecord of this.files.values()) {
+      const prefix = pluginFileOf(fileRecord.path);
 
-      if (!rec.deleted && prefix?.file === "manifest.json") ids.add(prefix.id);
+      if (!fileRecord.deleted && prefix?.file === "manifest.json") ids.add(prefix.id);
     }
 
     return [...ids];
@@ -1869,12 +1869,12 @@ export class SyncEngine {
   async deletePlugin(id: string): Promise<void> {
     await this.o.plugins?.removing(id);
 
-    for (const rec of [...this.files.values()]) {
-      if (rec.deleted || (pluginFileOf(rec.path)?.id ?? pluginSettingsOf(rec.path)) !== id) continue;
+    for (const fileRecord of [...this.files.values()]) {
+      if (fileRecord.deleted || (pluginFileOf(fileRecord.path)?.id ?? pluginSettingsOf(fileRecord.path)) !== id) continue;
 
-      await this.lock(rec.file, async () => {
-        await this.removeLocal(rec);
-        await this.localDeleted(rec);
+      await this.lock(fileRecord.file, async () => {
+        await this.removeLocal(fileRecord);
+        await this.localDeleted(fileRecord);
       });
     }
 
@@ -1897,9 +1897,9 @@ export class SyncEngine {
   async ensureSharedPlugins(): Promise<void> {
     if (!this.o.pluginOverrides?.()) return;
 
-    const rec = this.recByPath(SHARED_PLUGINS);
+    const fileRecord = this.recByPath(SHARED_PLUGINS);
 
-    if ((rec && !rec.deleted) || (await this.o.fs.stat(SHARED_PLUGINS))) return;
+    if ((fileRecord && !fileRecord.deleted) || (await this.o.fs.stat(SHARED_PLUGINS))) return;
 
     const ids = (await this.readIds(ENABLED_PLUGINS)) ?? new Set<string>();
 
@@ -1990,29 +1990,29 @@ export class SyncEngine {
     if (this.consumeSelfOp(`mv:${from}>${to}`)) return;
 
     void (async () => {
-      const rec = this.recByPath(from);
+      const fileRecord = this.recByPath(from);
 
-      if (!rec || rec.deleted) return this.notifyModified(to);
+      if (!fileRecord || fileRecord.deleted) return this.notifyModified(to);
 
       const classified = classify(to, this.o.settings());
 
-      await this.lock(rec.file, async () => {
-        if (!classified) return void (this.skipExcluded(rec) || (await this.localDeleted(rec)));
+      await this.lock(fileRecord.file, async () => {
+        if (!classified) return void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord)));
 
-        if (classified.type !== rec.type) {
-          await this.localDeleted(rec);
+        if (classified.type !== fileRecord.type) {
+          await this.localDeleted(fileRecord);
 
           return this.debounceLocal(to);
         }
 
-        this.emit("rename", { path: to, message: `from ${rec.path}` });
-        this.audit("rename", { path: to, doc: rec.file, message: `from ${rec.path}` });
-        this.byPathKey.delete(rec.pathKey);
-        rec.path = to;
-        rec.pathKey = this.o.codec.pathKey(to);
-        rec.format = classified.format;
-        this.byPathKey.set(rec.pathKey, rec.file);
-        await this.putIndex(rec);
+        this.emit("rename", { path: to, message: `from ${fileRecord.path}` });
+        this.audit("rename", { path: to, doc: fileRecord.file, message: `from ${fileRecord.path}` });
+        this.byPathKey.delete(fileRecord.pathKey);
+        fileRecord.path = to;
+        fileRecord.pathKey = this.o.codec.pathKey(to);
+        fileRecord.format = classified.format;
+        this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
+        await this.putIndex(fileRecord);
       });
     })();
   }
@@ -2033,10 +2033,10 @@ export class SyncEngine {
   }
 
   /** Two files on disk whose names differ only in case. */
-  private async isFoldedClash(rec: FileRec | undefined, path: string): Promise<boolean> {
-    if (!rec || rec.deleted || rec.path === path) return false;
+  private async isFoldedClash(fileRecord: FileRec | undefined, path: string): Promise<boolean> {
+    if (!fileRecord || fileRecord.deleted || fileRecord.path === path) return false;
 
-    return !!(await this.o.fs.stat(path)) && !!(await this.o.fs.stat(rec.path));
+    return !!(await this.o.fs.stat(path)) && !!(await this.o.fs.stat(fileRecord.path));
   }
 
   private active(): boolean {
@@ -2054,36 +2054,36 @@ export class SyncEngine {
 
     if (prefix) return this.scheduleUpload(prefix.id);
 
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (await this.isFoldedClash(rec, path)) return this.createFoldedName(path, classified.type, classified.format);
+    if (await this.isFoldedClash(fileRecord, path)) return this.createFoldedName(path, classified.type, classified.format);
 
-    if (rec && !rec.deleted) return this.reconcile(rec.file);
+    if (fileRecord && !fileRecord.deleted) return this.reconcile(fileRecord.file);
 
     if (!(await this.o.fs.stat(path))) return;
 
     await this.createLocal(path, classified.type, classified.format);
   }
 
-  private async localDeleted(rec: FileRec): Promise<void> {
-    this.emit("delete", { path: rec.path, message: "local" });
-    this.audit("delete", { path: rec.path, doc: rec.file, message: "local" });
-    await this.tombstone(rec);
+  private async localDeleted(fileRecord: FileRec): Promise<void> {
+    this.emit("delete", { path: fileRecord.path, message: "local" });
+    this.audit("delete", { path: fileRecord.path, doc: fileRecord.file, message: "local" });
+    await this.tombstone(fileRecord);
   }
 
   /** Marks the file deleted and sends the delete to the server. */
-  private async tombstone(rec: FileRec): Promise<void> {
-    rec.deleted = true;
-    await this.clearConflictsOf(rec.file);
-    this.clearDirty(rec.file);
+  private async tombstone(fileRecord: FileRec): Promise<void> {
+    fileRecord.deleted = true;
+    await this.clearConflictsOf(fileRecord.file);
+    this.clearDirty(fileRecord.file);
 
-    if (this.byPathKey.get(rec.pathKey) === rec.file) this.byPathKey.delete(rec.pathKey);
+    if (this.byPathKey.get(fileRecord.pathKey) === fileRecord.file) this.byPathKey.delete(fileRecord.pathKey);
 
-    this.setLastHash(rec.file, undefined);
-    this.setStat(rec.file, null);
-    this.setBlobState(rec.file, null);
-    this.markBlobPending(rec.file, false);
-    await this.putIndex(rec);
+    this.setLastHash(fileRecord.file, undefined);
+    this.setStat(fileRecord.file, null);
+    this.setBlobState(fileRecord.file, null);
+    this.markBlobPending(fileRecord.file, false);
+    await this.putIndex(fileRecord);
   }
 
   private async createFoldedName(path: string, type: FileType, format: Format | null): Promise<void> {
@@ -2126,39 +2126,39 @@ export class SyncEngine {
 
   private async registerNew(path: string, type: FileType, format: Format | null): Promise<void> {
     const id = newFileId();
-    const rec: FileRec = { file: id, type, format, pathKey: this.o.codec.pathKey(path), path, blob: null, deleted: false, rev: 0 };
+    const fileRecord: FileRec = { file: id, type, format, pathKey: this.o.codec.pathKey(path), path, blob: null, deleted: false, rev: 0 };
 
-    this.files.set(id, rec);
-    const held = this.byPathKey.get(rec.pathKey);
+    this.files.set(id, fileRecord);
+    const held = this.byPathKey.get(fileRecord.pathKey);
 
-    if (!held || !this.files.get(held) || this.files.get(held)!.deleted) this.byPathKey.set(rec.pathKey, id);
+    if (!held || !this.files.get(held) || this.files.get(held)!.deleted) this.byPathKey.set(fileRecord.pathKey, id);
 
-    await this.persistRec(rec);
+    await this.persistRec(fileRecord);
     this.setCursor(id, 0);
     let ok = true;
 
     await this.lock(id, async () => {
-      ok = await this.loadNewContent(rec, path, format);
+      ok = await this.loadNewContent(fileRecord, path, format);
     });
 
     if (!ok) return;
 
     this.emit("create", { path, size: (await this.o.fs.stat(path))?.size, message: "local" });
-    await this.putIndex(rec);
+    await this.putIndex(fileRecord);
   }
 
   /** Puts the content of a new local file into its doc, or uploads the blob. Returns false when the upload failed. */
-  private async loadNewContent(rec: FileRec, path: string, format: Format | null): Promise<boolean> {
-    if (!isDocType(rec.type)) return this.uploadBlob(rec);
+  private async loadNewContent(fileRecord: FileRec, path: string, format: Format | null): Promise<boolean> {
+    if (!isDocType(fileRecord.type)) return this.uploadBlob(fileRecord);
 
     const raw = await this.o.fs.read(path);
-    const state = await this.load(rec.file);
+    const docState = await this.load(fileRecord.file);
 
-    applyFileAt(state.ydoc, path, format!, raw, LOCAL);
-    this.setLastHash(rec.file, fastHash(raw));
+    applyFileAt(docState.ydoc, path, format!, raw, LOCAL);
+    this.setLastHash(fileRecord.file, fastHash(raw));
     const stat = await this.o.fs.stat(path);
 
-    if (stat) this.setStat(rec.file, stat);
+    if (stat) this.setStat(fileRecord.file, stat);
 
     return true;
   }
@@ -2208,10 +2208,10 @@ export class SyncEngine {
     const disk = doc ? await this.o.fs.read(path) : "";
     const plain = doc ? "" : await sha256Hex(await this.o.fs.readBinary(path));
 
-    for (const rec of cands) {
-      if (!(await this.sameAsRecord(rec, fmt, disk, plain))) continue;
+    for (const fileRecord of cands) {
+      if (!(await this.sameAsRecord(fileRecord, fmt, disk, plain))) continue;
 
-      return rec.deleted ? { kind: "ask", file: rec.file } : { kind: "moved", file: rec.file, to: rec.path };
+      return fileRecord.deleted ? { kind: "ask", file: fileRecord.file } : { kind: "moved", file: fileRecord.file, to: fileRecord.path };
     }
 
     return null;
@@ -2222,48 +2222,48 @@ export class SyncEngine {
     const key = this.o.codec.pathKey(path);
     const cands: FileRec[] = [];
 
-    for (const rec of this.files.values()) {
-      if (rec.type !== type) continue;
+    for (const fileRecord of this.files.values()) {
+      if (fileRecord.type !== type) continue;
 
-      const match = rec.deleted ? this.deletedMatches(rec, key, mtime) : await this.movedMatches(rec, path);
+      const match = fileRecord.deleted ? this.deletedMatches(fileRecord, key, mtime) : await this.movedMatches(fileRecord, path);
 
-      if (match) cands.push(rec);
+      if (match) cands.push(fileRecord);
     }
 
-    return cands.sort((rec, second) => Number(rec.deleted) - Number(second.deleted));
+    return cands.sort((fileRecord, second) => Number(fileRecord.deleted) - Number(second.deleted));
   }
 
   /** A deleted record at the same path, from before this device saw the local file. */
-  private deletedMatches(rec: FileRec, key: string, mtime: number): boolean {
-    const seenAt = this.seen.get(rec.file);
+  private deletedMatches(fileRecord: FileRec, key: string, mtime: number): boolean {
+    const seenAt = this.seen.get(fileRecord.file);
     const since = seenAt !== undefined && seenAt > 0 ? seenAt : this.enrolledAt;
 
     if (since !== undefined && mtime > since) return false;
 
-    return rec.pathKey === key;
+    return fileRecord.pathKey === key;
   }
 
   /** A live record at another path whose file is gone here. */
-  private async movedMatches(rec: FileRec, path: string): Promise<boolean> {
-    if (rec.path === path) return false;
+  private async movedMatches(fileRecord: FileRec, path: string): Promise<boolean> {
+    if (fileRecord.path === path) return false;
 
-    if (!isDocType(rec.type) && baseOf(rec.path) !== baseOf(path)) return false;
+    if (!isDocType(fileRecord.type) && baseOf(fileRecord.path) !== baseOf(path)) return false;
 
-    return !(await this.o.fs.stat(rec.path));
+    return !(await this.o.fs.stat(fileRecord.path));
   }
 
-  private async sameAsRecord(rec: FileRec, fmt: Format, disk: string, plain: string): Promise<boolean> {
-    if (!isDocType(rec.type)) {
-      const bytes = await this.downloadBlob(rec);
+  private async sameAsRecord(fileRecord: FileRec, fmt: Format, disk: string, plain: string): Promise<boolean> {
+    if (!isDocType(fileRecord.type)) {
+      const bytes = await this.downloadBlob(fileRecord);
 
       return !!bytes && (await sha256Hex(bytes)) === plain;
     }
 
-    if (!this.cursors.has(rec.file)) await this.pull(rec.file);
+    if (!this.cursors.has(fileRecord.file)) await this.pull(fileRecord.file);
 
-    const state = await this.load(rec.file);
+    const docState = await this.load(fileRecord.file);
 
-    return this.cursors.has(rec.file) && contentEqual(fmt, renderFileAt(state.ydoc, rec.path, fmt, disk), disk);
+    return this.cursors.has(fileRecord.file) && contentEqual(fmt, renderFileAt(docState.ydoc, fileRecord.path, fmt, disk), disk);
   }
 
   private renamedInScan = new Set<string>();
@@ -2281,15 +2281,15 @@ export class SyncEngine {
     for (const file of fresh) {
       try {
         const hash = isDocType(file.type) ? fastHash(await this.o.fs.read(file.path)) : await sha256Hex(await this.o.fs.readBinary(file.path));
-        const rec = byHash.get(file.type + ":" + hash)?.shift();
+        const fileRecord = byHash.get(file.type + ":" + hash)?.shift();
 
-        if (!rec) continue;
+        if (!fileRecord) continue;
 
-        await this.lock(rec.file, () => this.renameRec(rec, file));
+        await this.lock(fileRecord.file, () => this.renameRec(fileRecord, file));
         handled.add(file.path);
-        this.renamedInScan.add(rec.file);
-      } catch (err) {
-        this.log("rename match failed", file.path, err);
+        this.renamedInScan.add(fileRecord.file);
+      } catch (error) {
+        this.log("rename match failed", file.path, error);
       }
     }
 
@@ -2299,41 +2299,41 @@ export class SyncEngine {
   private recordsByHash(missing: FileRec[]): Map<string, FileRec[]> {
     const byHash = new Map<string, FileRec[]>();
 
-    for (const rec of missing) {
-      const hash = isDocType(rec.type) ? this.lastHash.get(rec.file) : this.blobState.get(rec.file)?.plain;
+    for (const fileRecord of missing) {
+      const hash = isDocType(fileRecord.type) ? this.lastHash.get(fileRecord.file) : this.blobState.get(fileRecord.file)?.plain;
 
       if (!hash) continue;
 
-      const key = rec.type + ":" + hash;
+      const key = fileRecord.type + ":" + hash;
 
-      byHash.set(key, [...(byHash.get(key) ?? []), rec]);
+      byHash.set(key, [...(byHash.get(key) ?? []), fileRecord]);
     }
 
     return byHash;
   }
 
-  private async renameRec(rec: FileRec, file: { path: string; format: Format | null }): Promise<void> {
-    this.emit("rename", { path: file.path, message: `from ${rec.path}` });
-    this.audit("rename", { path: file.path, doc: rec.file, message: `from ${rec.path}` });
-    this.byPathKey.delete(rec.pathKey);
-    rec.path = file.path;
-    rec.pathKey = this.o.codec.pathKey(file.path);
-    rec.format = file.format;
-    this.byPathKey.set(rec.pathKey, rec.file);
-    await this.putIndex(rec);
+  private async renameRec(fileRecord: FileRec, file: { path: string; format: Format | null }): Promise<void> {
+    this.emit("rename", { path: file.path, message: `from ${fileRecord.path}` });
+    this.audit("rename", { path: file.path, doc: fileRecord.file, message: `from ${fileRecord.path}` });
+    this.byPathKey.delete(fileRecord.pathKey);
+    fileRecord.path = file.path;
+    fileRecord.pathKey = this.o.codec.pathKey(file.path);
+    fileRecord.format = file.format;
+    this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
+    await this.putIndex(fileRecord);
   }
 
   /** Reconciles one file of a scan whose record is live. */
-  private async scanKnown(rec: FileRec, path: string, cell: { type: FileType; format: Format | null }, paths: string[]): Promise<void> {
-    if (rec.path !== path && paths.includes(rec.path)) return this.createFoldedName(path, cell.type, cell.format);
+  private async scanKnown(fileRecord: FileRec, path: string, cell: { type: FileType; format: Format | null }, paths: string[]): Promise<void> {
+    if (fileRecord.path !== path && paths.includes(fileRecord.path)) return this.createFoldedName(path, cell.type, cell.format);
 
     const stat = await this.o.fs.stat(path);
-    const cached = this.stats.get(rec.file);
-    const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
+    const cached = this.stats.get(fileRecord.file);
+    const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobState.has(fileRecord.file);
 
     if (stat && cached && cached.mtime === stat.mtime && cached.size === stat.size && known) return;
 
-    await this.reconcile(rec.file);
+    await this.reconcile(fileRecord.file);
   }
 
   /** Reconciles the files that have a record. Returns the new files, the paths seen and the plugin bundles found. */
@@ -2353,12 +2353,12 @@ export class SyncEngine {
       if (prefix) bundles.add(prefix.id);
 
       try {
-        const rec = this.recByPath(path);
+        const fileRecord = this.recByPath(path);
 
-        if (rec && !rec.deleted) await this.scanKnown(rec, path, classified, paths);
+        if (fileRecord && !fileRecord.deleted) await this.scanKnown(fileRecord, path, classified, paths);
         else fresh.push({ path, type: classified.type, format: classified.format });
-      } catch (err) {
-        this.log("scan item failed", path, err);
+      } catch (error) {
+        this.log("scan item failed", path, error);
       }
     }
 
@@ -2368,10 +2368,10 @@ export class SyncEngine {
   private async findMissing(seen: Set<string>): Promise<FileRec[]> {
     const missingAll: FileRec[] = [];
 
-    for (const rec of [...this.files.values()]) {
-      const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
+    for (const fileRecord of [...this.files.values()]) {
+      const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobState.has(fileRecord.file);
 
-      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missingAll.push(rec);
+      if (!fileRecord.deleted && known && !seen.has(fileRecord.path) && !(await this.o.fs.stat(fileRecord.path))) missingAll.push(fileRecord);
     }
 
     return missingAll;
@@ -2387,21 +2387,21 @@ export class SyncEngine {
 
       try {
         await this.createLocal(scanFresh.path, scanFresh.type, scanFresh.format);
-      } catch (err) {
-        this.log("scan item failed", scanFresh.path, err);
+      } catch (error) {
+        this.log("scan item failed", scanFresh.path, error);
       }
     }
 
     for (const id of bundles) await this.uploadBundle(id).catch((err) => this.log("plugin upload failed", id, err));
 
-    const missing = missingAll.filter((rec) => !this.renamedInScan.has(rec.file));
+    const missing = missingAll.filter((fileRecord) => !this.renamedInScan.has(fileRecord.file));
 
     this.renamedInScan.clear();
 
-    if (!(await this.massGuard(missing.filter((rec) => !this.skipExcluded(rec)).length, "local deletes"))) return;
+    if (!(await this.massGuard(missing.filter((fileRecord) => !this.skipExcluded(fileRecord)).length, "local deletes"))) return;
 
-    for (const rec of missing) {
-      await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
+    for (const fileRecord of missing) {
+      await this.lock(fileRecord.file, async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord))));
     }
   }
 
@@ -2426,46 +2426,46 @@ export class SyncEngine {
     return this.lock(id, () => this.reconcileInner(id));
   }
 
-  private docBlocked(rec: FileRec): boolean {
-    return !classify(rec.path, this.o.settings()) || this.collisionHold.has(rec.file);
+  private docBlocked(fileRecord: FileRec): boolean {
+    return !classify(fileRecord.path, this.o.settings()) || this.collisionHold.has(fileRecord.file);
   }
 
   private async reconcileInner(id: string): Promise<void> {
-    const rec = this.files.get(id);
+    const fileRecord = this.files.get(id);
 
-    if (!rec || rec.deleted || this.stopped) return;
+    if (!fileRecord || fileRecord.deleted || this.stopped) return;
 
-    if (!isDocType(rec.type)) return this.reconcileBlob(rec);
+    if (!isDocType(fileRecord.type)) return this.reconcileBlob(fileRecord);
 
-    if (this.docBlocked(rec)) return;
+    if (this.docBlocked(fileRecord)) return;
 
-    const state = await this.load(id);
+    const docState = await this.load(id);
 
-    if (!state.bound) await this.reconcileDoc(rec, state);
+    if (!docState.bound) await this.reconcileDoc(fileRecord, docState);
   }
 
-  private async reconcileDoc(rec: FileRec, state: DocState): Promise<void> {
-    const id = rec.file;
-    const exists = !!(await this.o.fs.stat(rec.path));
+  private async reconcileDoc(fileRecord: FileRec, docState: DocState): Promise<void> {
+    const id = fileRecord.file;
+    const exists = !!(await this.o.fs.stat(fileRecord.path));
     const gate = this.reconcileGate(id, exists);
 
-    if (gate === "delete") return this.localDeleted(rec);
+    if (gate === "delete") return this.localDeleted(fileRecord);
 
     if (gate === "skip") return;
 
     const unknownHash = !this.lastHash.has(id);
-    const format = rec.format ?? "text";
-    const merged = await this.mergeDisk(rec, state, format, exists ? await this.o.fs.read(rec.path) : null, unknownHash);
+    const format = fileRecord.format ?? "text";
+    const merged = await this.mergeDisk(fileRecord, docState, format, exists ? await this.o.fs.read(fileRecord.path) : null, unknownHash);
 
-    if (merged.stop || !(await this.writeRendered(rec, state, format, merged.disk))) return;
+    if (merged.stop || !(await this.writeRendered(fileRecord, docState, format, merged.disk))) return;
 
-    const stat = await this.o.fs.stat(rec.path);
+    const stat = await this.o.fs.stat(fileRecord.path);
 
     if (stat) this.setStat(id, stat);
 
-    if (rec.path === SHARED_PLUGINS) void this.sharedWritten().catch((err) => this.log("shared plugin list failed", err));
+    if (fileRecord.path === SHARED_PLUGINS) void this.sharedWritten().catch((err) => this.log("shared plugin list failed", err));
 
-    await this.pushDiff(state);
+    await this.pushDiff(docState);
   }
 
   /** Decides whether a doc is reconciled now, skipped, or its missing file is a local delete. */
@@ -2480,22 +2480,22 @@ export class SyncEngine {
   }
 
   /** Puts the disk text into the doc. A different disk copy of an unknown file moves aside. */
-  private async mergeDisk(rec: FileRec, state: DocState, format: Format, disk: string | null, unknownHash: boolean): Promise<{ stop: boolean; disk: string | null }> {
-    const id = rec.file;
+  private async mergeDisk(fileRecord: FileRec, docState: DocState, format: Format, disk: string | null, unknownHash: boolean): Promise<{ stop: boolean; disk: string | null }> {
+    const id = fileRecord.file;
 
     if (disk === null || fastHash(disk) === this.lastHash.get(id)) return { stop: false, disk };
 
-    const remote = renderFileAt(state.ydoc, rec.path, format, disk);
+    const remote = renderFileAt(docState.ydoc, fileRecord.path, format, disk);
 
     if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
-      await this.moveDiskAside(rec);
+      await this.moveDiskAside(fileRecord);
 
       return { stop: false, disk: null };
     }
 
-    this.log("apply disk", rec.path);
+    this.log("apply disk", fileRecord.path);
 
-    if (applyFileAt(state.ydoc, rec.path, format, disk, LOCAL)) {
+    if (applyFileAt(docState.ydoc, fileRecord.path, format, disk, LOCAL)) {
       this.invalid.delete(id);
 
       return { stop: false, disk };
@@ -2503,25 +2503,25 @@ export class SyncEngine {
 
     if (!this.invalid.has(id)) {
       this.invalid.add(id);
-      this.emit("error", { path: rec.path, message: "file is not valid, not synced until it is" });
+      this.emit("error", { path: fileRecord.path, message: "file is not valid, not synced until it is" });
     }
 
     return { stop: true, disk };
   }
 
-  private async moveDiskAside(rec: FileRec): Promise<void> {
-    const alt = this.uniquePath(rec.path);
+  private async moveDiskAside(fileRecord: FileRec): Promise<void> {
+    const alt = this.uniquePath(fileRecord.path);
 
-    this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
-    this.audit("conflict", { path: alt, doc: rec.file, message: `disk copy differs from the synced file, renamed from ${rec.path}` });
-    await this.renameLocal(rec.path, alt);
+    this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}` });
+    this.audit("conflict", { path: alt, doc: fileRecord.file, message: `disk copy differs from the synced file, renamed from ${fileRecord.path}` });
+    await this.renameLocal(fileRecord.path, alt);
     this.debounceLocal(alt);
   }
 
   /** Writes the doc text to disk when it differs. Returns false when the reconcile must end here. */
-  private async writeRendered(rec: FileRec, state: DocState, format: Format, disk: string | null): Promise<boolean> {
-    const id = rec.file;
-    const rendered = renderFileAt(state.ydoc, rec.path, format, disk);
+  private async writeRendered(fileRecord: FileRec, docState: DocState, format: Format, disk: string | null): Promise<boolean> {
+    const id = fileRecord.file;
+    const rendered = renderFileAt(docState.ydoc, fileRecord.path, format, disk);
 
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));
@@ -2537,21 +2537,21 @@ export class SyncEngine {
 
     if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return false;
 
-    return this.writeDisk(rec, state, format, disk, rendered);
+    return this.writeDisk(fileRecord, docState, format, disk, rendered);
   }
 
-  private async writeDisk(rec: FileRec, state: DocState, format: Format, disk: string | null, rendered: string): Promise<boolean> {
-    this.tag(rec.path, rendered);
+  private async writeDisk(fileRecord: FileRec, docState: DocState, format: Format, disk: string | null, rendered: string): Promise<boolean> {
+    this.tag(fileRecord.path, rendered);
 
-    if (!(await this.o.fs.write(rec.path, rendered, disk ?? undefined))) {
-      if (disk === null || !(await this.writeMerged(rec, state, format, disk, rendered))) this.scheduleReconcile(rec.file);
+    if (!(await this.o.fs.write(fileRecord.path, rendered, disk ?? undefined))) {
+      if (disk === null || !(await this.writeMerged(fileRecord, docState, format, disk, rendered))) this.scheduleReconcile(fileRecord.file);
 
       return false;
     }
 
-    this.setLastHash(rec.file, fastHash(rendered));
+    this.setLastHash(fileRecord.file, fastHash(rendered));
 
-    if (rec.type === "config") this.o.plugins?.configWritten(rec.path);
+    if (fileRecord.type === "config") this.o.plugins?.configWritten(fileRecord.path);
 
     return true;
   }
@@ -2586,136 +2586,136 @@ export class SyncEngine {
     }
   }
 
-  private async uploadBlob(rec: FileRec): Promise<boolean> {
-    const prefix = pluginFileOf(rec.path);
+  private async uploadBlob(fileRecord: FileRec): Promise<boolean> {
+    const prefix = pluginFileOf(fileRecord.path);
 
-    if (prefix && (((await this.o.fs.stat(rec.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.localManifestVersion(prefix.id)))) return false;
+    if (prefix && (((await this.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.localManifestVersion(prefix.id)))) return false;
 
-    const bytes = await this.o.fs.readBinary(rec.path);
+    const bytes = await this.o.fs.readBinary(fileRecord.path);
     const plain = await sha256Hex(bytes);
-    const sealed = this.o.codec.seal("blob", rec.file, bytes);
+    const sealed = this.o.codec.seal("blob", fileRecord.file, bytes);
     const hash = await sha256Hex(sealed);
 
     try {
       await this.api.putBlob(hash, sealed);
-    } catch (err) {
-      this.log("blob upload deferred", rec.path, err);
-      this.markBlobPending(rec.file, true);
-      this.setBlobState(rec.file, { blob: "", plain });
+    } catch (error) {
+      this.log("blob upload deferred", fileRecord.path, error);
+      this.markBlobPending(fileRecord.file, true);
+      this.setBlobState(fileRecord.file, { blob: "", plain });
 
       return false;
     }
 
-    rec.blob = hash;
-    this.markBlobPending(rec.file, false);
-    this.setBlobState(rec.file, { blob: hash, plain });
-    const stat = await this.o.fs.stat(rec.path);
+    fileRecord.blob = hash;
+    this.markBlobPending(fileRecord.file, false);
+    this.setBlobState(fileRecord.file, { blob: hash, plain });
+    const stat = await this.o.fs.stat(fileRecord.path);
 
-    if (stat) this.setStat(rec.file, stat);
+    if (stat) this.setStat(fileRecord.file, stat);
 
     return true;
   }
 
   private async flushBlobUploads(): Promise<void> {
     for (const id of [...this.blobPending]) {
-      const rec = this.files.get(id);
+      const fileRecord = this.files.get(id);
 
-      if (!rec || rec.deleted) {
+      if (!fileRecord || fileRecord.deleted) {
         this.markBlobPending(id, false);
         continue;
       }
 
       await this.lock(id, async () => {
-        if (!(await this.o.fs.stat(rec.path))) return;
+        if (!(await this.o.fs.stat(fileRecord.path))) return;
 
-        if (await this.uploadBlob(rec)) await this.putIndex(rec);
+        if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
       });
     }
   }
 
-  private async downloadBlob(rec: FileRec): Promise<Uint8Array | null> {
-    if (!rec.blob) return null;
+  private async downloadBlob(fileRecord: FileRec): Promise<Uint8Array | null> {
+    if (!fileRecord.blob) return null;
 
     try {
-      const sealed = await this.api.getBlob(rec.blob);
+      const sealed = await this.api.getBlob(fileRecord.blob);
 
-      if ((await sha256Hex(sealed)) !== rec.blob) throw new Error("blob hash mismatch");
+      if ((await sha256Hex(sealed)) !== fileRecord.blob) throw new Error("blob hash mismatch");
 
-      return this.o.codec.open("blob", rec.file, sealed);
-    } catch (err) {
-      this.log("blob download failed", rec.path, err);
+      return this.o.codec.open("blob", fileRecord.file, sealed);
+    } catch (error) {
+      this.log("blob download failed", fileRecord.path, error);
 
       return null;
     }
   }
 
-  private async writeBlobLocal(rec: FileRec, bytes: Uint8Array): Promise<void> {
+  private async writeBlobLocal(fileRecord: FileRec, bytes: Uint8Array): Promise<void> {
     const plain = await sha256Hex(bytes);
 
-    this.setBlobState(rec.file, { blob: rec.blob!, plain });
-    await this.o.fs.writeBinary(rec.path, bytes);
-    const stat = await this.o.fs.stat(rec.path);
+    this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
+    await this.o.fs.writeBinary(fileRecord.path, bytes);
+    const stat = await this.o.fs.stat(fileRecord.path);
 
-    if (stat) this.setStat(rec.file, stat);
+    if (stat) this.setStat(fileRecord.file, stat);
   }
 
-  private async onRemoteBlob(rec: FileRec): Promise<void> {
-    const synced = this.blobState.get(rec.file);
+  private async onRemoteBlob(fileRecord: FileRec): Promise<void> {
+    const synced = this.blobState.get(fileRecord.file);
 
-    if (synced && synced.blob === rec.blob) return;
+    if (synced && synced.blob === fileRecord.blob) return;
 
-    const prefix = pluginFileOf(rec.path);
+    const prefix = pluginFileOf(fileRecord.path);
 
     if (prefix) return this.scheduleBundle(prefix.id);
 
-    const exists = !!(await this.o.fs.stat(rec.path));
+    const exists = !!(await this.o.fs.stat(fileRecord.path));
 
-    await this.lock(rec.file, async () => {
-      if (exists !== !!synced) return this.reconcileBlob(rec);
+    await this.lock(fileRecord.file, async () => {
+      if (exists !== !!synced) return this.reconcileBlob(fileRecord);
 
-      const bytes = await this.downloadBlob(rec);
+      const bytes = await this.downloadBlob(fileRecord);
 
-      if (!bytes) return this.scheduleDownloadRetry(rec);
+      if (!bytes) return this.scheduleDownloadRetry(fileRecord);
 
-      this.dlFails.delete(rec.file);
-      await this.installBlob(rec, bytes, exists);
+      this.dlFails.delete(fileRecord.file);
+      await this.installBlob(fileRecord, bytes, exists);
     });
   }
 
   /** Writes a downloaded blob. A local edit of the file stays as a copy, unless it is the same content. */
-  private async installBlob(rec: FileRec, bytes: Uint8Array, exists: boolean): Promise<void> {
-    if (exists && (await this.blobEditedLocally(rec))) {
+  private async installBlob(fileRecord: FileRec, bytes: Uint8Array, exists: boolean): Promise<void> {
+    if (exists && (await this.blobEditedLocally(fileRecord))) {
       const plain = await sha256Hex(bytes);
 
-      if ((await sha256Hex(await this.o.fs.readBinary(rec.path))) === plain) {
-        this.markBlobPending(rec.file, false);
-        this.setBlobState(rec.file, { blob: rec.blob!, plain });
-        const stat = await this.o.fs.stat(rec.path);
+      if ((await sha256Hex(await this.o.fs.readBinary(fileRecord.path))) === plain) {
+        this.markBlobPending(fileRecord.file, false);
+        this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
+        const stat = await this.o.fs.stat(fileRecord.path);
 
-        if (stat) this.setStat(rec.file, stat);
+        if (stat) this.setStat(fileRecord.file, stat);
 
         return;
       }
 
-      await this.keepBlobCopy(rec);
+      await this.keepBlobCopy(fileRecord);
     }
 
-    await this.writeBlobLocal(rec, bytes);
+    await this.writeBlobLocal(fileRecord, bytes);
   }
 
-  private scheduleDownloadRetry(rec: FileRec): void {
+  private scheduleDownloadRetry(fileRecord: FileRec): void {
     if (this.stopped) return;
 
-    const prev = this.dlFails.get(rec.file);
-    const func = prev && prev.blob === rec.blob ? prev : { blob: rec.blob!, "n": 0 };
+    const prev = this.dlFails.get(fileRecord.file);
+    const func = prev && prev.blob === fileRecord.blob ? prev : { blob: fileRecord.blob!, "n": 0 };
 
-    if (func.n === 0) this.emit("error", { path: rec.path, message: "blob download failed, retrying" });
+    if (func.n === 0) this.emit("error", { path: fileRecord.path, message: "blob download failed, retrying" });
 
     const delay = BLOB_RETRY_MS[Math.min(func.n, BLOB_RETRY_MS.length - 1)];
 
     func.n++;
-    this.dlFails.set(rec.file, func);
-    const key = "d:" + rec.file;
+    this.dlFails.set(fileRecord.file, func);
+    const key = "d:" + fileRecord.file;
     const timeout = this.timers.get(key);
 
     if (timeout) clearTimeout(timeout);
@@ -2724,10 +2724,10 @@ export class SyncEngine {
       key,
       setTimeout(() => {
         this.timers.delete(key);
-        const cur = this.files.get(rec.file);
+        const cur = this.files.get(fileRecord.file);
 
         if (this.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== func.blob || this.blobState.get(cur.file)?.blob === cur.blob) {
-          this.dlFails.delete(rec.file);
+          this.dlFails.delete(fileRecord.file);
 
           return;
         }
@@ -2738,40 +2738,40 @@ export class SyncEngine {
   }
 
   /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `rec`. */
-  private async keepBlobCopy(rec: FileRec): Promise<void> {
-    const alt = this.uniquePath(rec.path);
+  private async keepBlobCopy(fileRecord: FileRec): Promise<void> {
+    const alt = this.uniquePath(fileRecord.path);
     const classified = classify(alt, this.o.settings());
 
-    this.emit("conflict", { path: alt, message: `renamed from ${rec.path}`, pending: true });
-    this.audit("conflict", { path: alt, doc: rec.file, message: `attachment changed on both sides, renamed from ${rec.path}` });
-    await this.renameLocal(rec.path, alt);
-    this.markBlobPending(rec.file, false);
+    this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}`, pending: true });
+    this.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment changed on both sides, renamed from ${fileRecord.path}` });
+    await this.renameLocal(fileRecord.path, alt);
+    this.markBlobPending(fileRecord.file, false);
     this.keptAfterDelete.add(alt);
     await this.createLocal(alt, classified?.type ?? "blob", classified?.format ?? null);
     this.keptAfterDelete.delete(alt);
     const copy = this.recByPath(alt);
 
-    if (copy && !copy.deleted) await this.addConflict({ file: copy.file, other: rec.file, origPath: rec.path, kind: "blob" });
+    if (copy && !copy.deleted) await this.addConflict({ file: copy.file, other: fileRecord.file, origPath: fileRecord.path, kind: "blob" });
   }
 
-  private missingBlob(rec: FileRec): boolean {
-    if (rec.deleted || rec.type !== "blob" || !rec.blob || this.blobPending.has(rec.file)) return false;
+  private missingBlob(fileRecord: FileRec): boolean {
+    if (fileRecord.deleted || fileRecord.type !== "blob" || !fileRecord.blob || this.blobPending.has(fileRecord.file)) return false;
 
-    return this.blobState.get(rec.file)?.blob !== rec.blob;
+    return this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob;
   }
 
   private async downloadMissingBlobs(alive: () => boolean): Promise<void> {
     const bundles = new Set<string>();
 
-    for (const rec of [...this.files.values()]) {
+    for (const fileRecord of [...this.files.values()]) {
       if (!alive()) return;
 
-      if (!this.missingBlob(rec)) continue;
+      if (!this.missingBlob(fileRecord)) continue;
 
-      const prefix = pluginFileOf(rec.path);
+      const prefix = pluginFileOf(fileRecord.path);
 
       if (prefix) bundles.add(prefix.id);
-      else await this.onRemoteBlob(rec).catch((err) => this.log("blob download failed", rec.path, err));
+      else await this.onRemoteBlob(fileRecord).catch((err) => this.log("blob download failed", fileRecord.path, err));
     }
 
     for (const id of bundles) if (alive()) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((err) => this.log("plugin bundle failed", id, err));
@@ -2811,7 +2811,7 @@ export class SyncEngine {
 
   /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
   private async serverManifestVersion(id: string): Promise<string | null> {
-    const man = [...this.files.values()].find((rec) => !rec.deleted && rec.blob && pluginFileOf(rec.path)?.id === id && pluginFileOf(rec.path)!.file === "manifest.json");
+    const man = [...this.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id && pluginFileOf(fileRecord.path)!.file === "manifest.json");
 
     if (!man) return null;
 
@@ -2850,9 +2850,9 @@ export class SyncEngine {
 
     try {
       for (const path of [...paths.filter((candidate) => candidate !== man), ...paths.filter((candidate) => candidate === man)]) {
-        const rec = this.recByPath(path);
+        const fileRecord = this.recByPath(path);
 
-        if (rec && !rec.deleted) await this.reconcile(rec.file);
+        if (fileRecord && !fileRecord.deleted) await this.reconcile(fileRecord.file);
         else if (await this.o.fs.stat(path)) await this.createLocal(path, "blob", null);
       }
     } finally {
@@ -2873,9 +2873,9 @@ export class SyncEngine {
 
       await this.uploadBundleFiles(id, paths, man);
 
-      const rec = this.recByPath(man);
+      const fileRecord = this.recByPath(man);
 
-      if (rec?.blob) await this.o.kv.set("mv:" + rec.blob, version);
+      if (fileRecord?.blob) await this.o.kv.set("mv:" + fileRecord.blob, version);
     });
   }
 
@@ -2884,20 +2884,20 @@ export class SyncEngine {
   private async applyBundle(id: string): Promise<void> {
     if (!this.o.settings().pluginRuns(id) || this.stopped) return;
 
-    const recs = [...this.files.values()].filter((rec) => !rec.deleted && rec.type === "blob" && rec.blob && pluginFileOf(rec.path)?.id === id);
-    const man = recs.find((rec) => pluginFileOf(rec.path)!.file === "manifest.json");
-    const todo = recs.filter((rec) => this.blobState.get(rec.file)?.blob !== rec.blob && !this.blobPending.has(rec.file));
+    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === "blob" && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id);
+    const man = recs.find((fileRecord) => pluginFileOf(fileRecord.path)!.file === "manifest.json");
+    const todo = recs.filter((fileRecord) => this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob && !this.blobPending.has(fileRecord.file));
 
     if (!man || !todo.length) return;
 
     const got = new Map<FileRec, Uint8Array>();
 
-    for (const rec of todo) {
-      const bytes = await this.downloadBlob(rec);
+    for (const fileRecord of todo) {
+      const bytes = await this.downloadBlob(fileRecord);
 
       if (!bytes) return;
 
-      got.set(rec, bytes);
+      got.set(fileRecord, bytes);
     }
 
     await this.installBundle(id, man, got);
@@ -2927,8 +2927,8 @@ export class SyncEngine {
 
     if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev) return this.refuseOlder(man, id, version, installed);
 
-    for (const rec of [...got.keys()].sort((first, second) => Number(first === man) - Number(second === man))) {
-      await this.lock(rec.file, () => this.writeBlobLocal(rec, got.get(rec)!));
+    for (const fileRecord of [...got.keys()].sort((first, second) => Number(first === man) - Number(second === man))) {
+      await this.lock(fileRecord.file, () => this.writeBlobLocal(fileRecord, got.get(fileRecord)!));
     }
 
     await this.o.kv.set("prev:" + id, Math.max(lastRev, man.rev));
@@ -2943,89 +2943,89 @@ export class SyncEngine {
   }
 
   /** A new local file at the path of a synced blob: the same content is adopted, other content moves aside. */
-  private async adoptRemoteBlob(rec: FileRec, plain: string, str: { mtime: number; size: number }): Promise<void> {
-    const remote = await this.downloadBlob(rec);
+  private async adoptRemoteBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }): Promise<void> {
+    const remote = await this.downloadBlob(fileRecord);
 
     if (!remote) return;
 
     if ((await sha256Hex(remote)) === plain) {
-      this.setBlobState(rec.file, { blob: rec.blob!, plain });
-      this.setStat(rec.file, str);
+      this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
+      this.setStat(fileRecord.file, str);
 
       return;
     }
 
-    const alt = this.uniquePath(rec.path);
+    const alt = this.uniquePath(fileRecord.path);
 
-    this.emit("conflict", { path: alt, message: `renamed from ${rec.path}` });
-    this.audit("conflict", { path: alt, doc: rec.file, message: `attachment differs from the synced file, renamed from ${rec.path}` });
-    await this.renameLocal(rec.path, alt);
+    this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}` });
+    this.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment differs from the synced file, renamed from ${fileRecord.path}` });
+    await this.renameLocal(fileRecord.path, alt);
     this.debounceLocal(alt);
-    await this.writeBlobLocal(rec, remote);
+    await this.writeBlobLocal(fileRecord, remote);
   }
 
-  private async reconcileBlob(rec: FileRec): Promise<void> {
-    const stat = await this.o.fs.stat(rec.path);
-    const synced = this.blobState.get(rec.file);
+  private async reconcileBlob(fileRecord: FileRec): Promise<void> {
+    const stat = await this.o.fs.stat(fileRecord.path);
+    const synced = this.blobState.get(fileRecord.file);
 
     if (!stat) {
-      if (synced) await this.localDeleted(rec);
+      if (synced) await this.localDeleted(fileRecord);
 
       return;
     }
 
-    const cached = this.stats.get(rec.file);
+    const cached = this.stats.get(fileRecord.file);
 
     if (synced && cached && cached.mtime === stat.mtime && cached.size === stat.size) return;
 
-    const plain = await sha256Hex(await this.o.fs.readBinary(rec.path));
+    const plain = await sha256Hex(await this.o.fs.readBinary(fileRecord.path));
 
     if (synced && synced.plain === plain) {
-      this.setStat(rec.file, stat);
+      this.setStat(fileRecord.file, stat);
 
       return;
     }
 
-    await this.publishBlob(rec, plain, stat, !!synced);
+    await this.publishBlob(fileRecord, plain, stat, !!synced);
   }
 
   /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */
-  private async publishBlob(rec: FileRec, plain: string, str: { mtime: number; size: number }, known: boolean): Promise<void> {
-    const prefix = pluginFileOf(rec.path);
+  private async publishBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }, known: boolean): Promise<void> {
+    const prefix = pluginFileOf(fileRecord.path);
 
     if (prefix && !this.bundleUploading.has(prefix.id)) {
-      if (!known && rec.blob && this.o.settings().pluginRuns(prefix.id)) this.scheduleBundle(prefix.id);
+      if (!known && fileRecord.blob && this.o.settings().pluginRuns(prefix.id)) this.scheduleBundle(prefix.id);
 
       return;
     }
 
-    if (!known && rec.blob && !prefix) return this.adoptRemoteBlob(rec, plain, str);
+    if (!known && fileRecord.blob && !prefix) return this.adoptRemoteBlob(fileRecord, plain, str);
 
-    if (await this.uploadBlob(rec)) await this.putIndex(rec);
+    if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
   }
 
   // ---------- editor ----------
 
   async attachEditor(path: string, view: EditorView, user: { name: string; color: string }, stillValid: () => boolean = () => true): Promise<(() => void) | null> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || rec.deleted || rec.type !== "note") return null;
+    if (!fileRecord || fileRecord.deleted || fileRecord.type !== "note") return null;
 
-    return this.lock(rec.file, async () => {
+    return this.lock(fileRecord.file, async () => {
       if (!stillValid()) return null;
 
-      const state = await this.load(rec.file);
+      const docState = await this.load(fileRecord.file);
 
-      if (state.bound) state.bound.handle.destroy();
+      if (docState.bound) docState.bound.handle.destroy();
 
-      await this.reconcileInner(rec.file);
+      await this.reconcileInner(fileRecord.file);
 
       if (!stillValid()) return null;
 
-      const awareness = state.awareness ?? new awarenessProtocol.Awareness(state.ydoc);
+      const awareness = docState.awareness ?? new awarenessProtocol.Awareness(docState.ydoc);
 
-      if (!state.awareness) {
-        state.awareness = awareness;
+      if (!docState.awareness) {
+        docState.awareness = awareness;
         awareness.on("update", ({ added, updated, removed }: any, origin: unknown) => {
           if (origin === "remote") return;
 
@@ -3033,34 +3033,34 @@ export class SyncEngine {
           const upd = awarenessProtocol.encodeAwarenessUpdate(awareness, changed);
           const payload = new Uint8Array(16 + upd.length);
 
-          payload.set(hexToBytes(state.id), 0);
+          payload.set(hexToBytes(docState.id), 0);
           payload.set(upd, 16);
           this.transport.send({ "t": "awareness", data: b64enc(this.o.codec.seal("awareness", "", payload)) });
         });
       }
 
       awareness.setLocalStateField("user", { name: user.name, color: user.color, colorLight: user.color + "33" });
-      const handle = createNoteBinding(view, state.ydoc, awareness, () => this.markActivity(state), stillValid);
+      const handle = createNoteBinding(view, docState.ydoc, awareness, () => this.markActivity(docState), stillValid);
 
-      state.bound = { handle };
+      docState.bound = { handle };
       const origDestroy = handle.destroy;
 
       handle.destroy = () => {
-        if (state.bound?.handle !== handle) return;
+        if (docState.bound?.handle !== handle) return;
 
         origDestroy();
-        state.bound = null;
+        docState.bound = null;
         awareness.setLocalState(null);
-        this.setLastHash(rec.file, fastHash(renderFile(state.ydoc, "md", null)));
-        this.scheduleReconcile(rec.file);
+        this.setLastHash(fileRecord.file, fastHash(renderFile(docState.ydoc, "md", null)));
+        this.scheduleReconcile(fileRecord.file);
       };
 
       return () => handle.destroy();
     });
   }
 
-  private markActivity(state: DocState): void {
-    state.last = Date.now();
+  private markActivity(docState: DocState): void {
+    docState.last = Date.now();
   }
 
   private async onAwareness(msg: { from: string; data: string }): Promise<void> {
@@ -3073,19 +3073,19 @@ export class SyncEngine {
     }
 
     const id = bytesToHex(payload.subarray(0, 16));
-    const state = this.docs.get(id);
+    const docState = this.docs.get(id);
 
-    if (!state?.awareness || !state.bound) return;
+    if (!docState?.awareness || !docState.bound) return;
 
-    const before = new Set(state.awareness.getStates().keys());
+    const before = new Set(docState.awareness.getStates().keys());
 
-    awarenessProtocol.applyAwarenessUpdate(state.awareness, payload.subarray(16), "remote");
+    awarenessProtocol.applyAwarenessUpdate(docState.awareness, payload.subarray(16), "remote");
 
-    for (const clientId of state.awareness.getStates().keys()) {
-      if (!before.has(clientId) && clientId !== state.ydoc.clientID) {
-        const localState = state.awareness.getLocalState();
+    for (const clientId of docState.awareness.getStates().keys()) {
+      if (!before.has(clientId) && clientId !== docState.ydoc.clientID) {
+        const localState = docState.awareness.getLocalState();
 
-        if (localState) state.awareness.setLocalState(localState);
+        if (localState) docState.awareness.setLocalState(localState);
 
         break;
       }
@@ -3116,21 +3116,21 @@ export class SyncEngine {
     return since >= threshold || aged;
   }
 
-  private maybeCompact(state: DocState): void {
-    const id = state.id;
+  private maybeCompact(docState: DocState): void {
+    const id = docState.id;
     const cur = this.cursors.get(id);
 
     if (cur === undefined || !this.compactDue(id, cur) || this.compactBlocked(id, cur)) return;
 
     this.compacting.add(id);
-    void this.sendSnapshot(state, cur);
+    void this.sendSnapshot(docState, cur);
   }
 
-  private async sendSnapshot(state: DocState, cur: number): Promise<void> {
-    const id = state.id;
+  private async sendSnapshot(docState: DocState, cur: number): Promise<void> {
+    const id = docState.id;
 
     try {
-      const sealed = this.o.codec.seal("snapshot", id, YDoc.encodeStateAsUpdate(state.ydoc));
+      const sealed = this.o.codec.seal("snapshot", id, YDoc.encodeStateAsUpdate(docState.ydoc));
       const res = await this.transport.request({ "t": "snapshot", doc: id, upto: cur, data: b64enc(sealed) });
 
       if (res.t === "ack") {
@@ -3138,39 +3138,39 @@ export class SyncEngine {
         this.emit("snapshot", { path: this.pathOf(id), size: sealed.length, seq: cur });
         this.audit("compact", { path: this.pathOf(id), doc: id, upto: cur });
       }
-    } catch (err) {
-      this.log("compaction failed", id, err);
-      this.emit("error", { path: this.pathOf(id), message: "compaction failed: " + (err as Error).message });
-      this.audit("error", { path: this.pathOf(id), doc: id, message: "compaction failed: " + (err as Error).message });
+    } catch (error) {
+      this.log("compaction failed", id, error);
+      this.emit("error", { path: this.pathOf(id), message: "compaction failed: " + (error as Error).message });
+      this.audit("error", { path: this.pathOf(id), doc: id, message: "compaction failed: " + (error as Error).message });
     } finally {
       this.compacting.delete(id);
     }
   }
 
   async compactNow(path: string): Promise<boolean> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || rec.deleted || !isDocType(rec.type)) return false;
+    if (!fileRecord || fileRecord.deleted || !isDocType(fileRecord.type)) return false;
 
-    const state = await this.load(rec.file);
+    const docState = await this.load(fileRecord.file);
     const saved = this.o.compactAfter;
 
     this.o.compactAfter = 1;
-    this.snapAt.set(rec.file, 0);
-    this.maybeCompact(state);
+    this.snapAt.set(fileRecord.file, 0);
+    this.maybeCompact(docState);
     this.o.compactAfter = saved;
 
-    while (this.compacting.has(rec.file)) await new Promise((res) => setTimeout(res, 10));
+    while (this.compacting.has(fileRecord.file)) await new Promise((res) => setTimeout(res, 10));
 
     return true;
   }
 
   async listVersions(path: string): Promise<VersionInfo[]> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || rec.deleted || !isDocType(rec.type)) return [];
+    if (!fileRecord || fileRecord.deleted || !isDocType(fileRecord.type)) return [];
 
-    const res = await this.transport.request({ "t": "versions", doc: rec.file });
+    const res = await this.transport.request({ "t": "versions", doc: fileRecord.file });
 
     if (res.t !== "versions") throw new Error(res.message ?? "versions failed");
 
@@ -3178,18 +3178,18 @@ export class SyncEngine {
   }
 
   async versionText(path: string, upto: number): Promise<string> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || !rec.format) throw new Error("unknown file");
+    if (!fileRecord || !fileRecord.format) throw new Error("unknown file");
 
-    const res = await this.transport.request({ "t": "get_snapshot", doc: rec.file, upto });
+    const res = await this.transport.request({ "t": "get_snapshot", doc: fileRecord.file, upto });
 
     if (res.t !== "snapshot_data") throw new Error(res.message ?? "snapshot fetch failed");
 
     const tmp = new YDoc.Doc();
 
-    YDoc.applyUpdate(tmp, this.o.codec.open("snapshot", rec.file, b64dec(res.data)));
-    const text = renderFile(tmp, rec.format, null);
+    YDoc.applyUpdate(tmp, this.o.codec.open("snapshot", fileRecord.file, b64dec(res.data)));
+    const text = renderFile(tmp, fileRecord.format, null);
 
     tmp.destroy();
 
@@ -3197,27 +3197,27 @@ export class SyncEngine {
   }
 
   async restoreVersion(path: string, upto: number): Promise<void> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || !rec.format) throw new Error("unknown file");
+    if (!fileRecord || !fileRecord.format) throw new Error("unknown file");
 
     const text = await this.versionText(path, upto);
 
-    await this.lock(rec.file, async () => {
-      const state = await this.load(rec.file);
+    await this.lock(fileRecord.file, async () => {
+      const docState = await this.load(fileRecord.file);
 
-      applyFile(state.ydoc, rec.format!, text, "restore");
+      applyFile(docState.ydoc, fileRecord.format!, text, "restore");
     });
-    this.emit("restore", { path: rec.path, size: enc.encode(text).length, seq: upto });
-    this.audit("restore", { path: rec.path, doc: rec.file, upto });
+    this.emit("restore", { path: fileRecord.path, size: enc.encode(text).length, seq: upto });
+    this.audit("restore", { path: fileRecord.path, doc: fileRecord.file, upto });
 
-    if (!this.docs.get(rec.file)?.bound) await this.reconcile(rec.file);
+    if (!this.docs.get(fileRecord.file)?.bound) await this.reconcile(fileRecord.file);
   }
   /** Files that a device deleted, as the index has them. */
   listDeleted(): { file: string; path: string; type: FileType }[] {
     const out: { file: string; path: string; type: FileType }[] = [];
 
-    for (const rec of this.files.values()) if (rec.deleted) out.push({ file: rec.file, path: rec.path, type: rec.type });
+    for (const fileRecord of this.files.values()) if (fileRecord.deleted) out.push({ file: fileRecord.file, path: fileRecord.path, type: fileRecord.type });
 
     return out.sort((left, second) => left.path.localeCompare(second.path));
   }
@@ -3243,11 +3243,11 @@ export class SyncEngine {
   }
 
   async listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || rec.deleted || isDocType(rec.type)) return [];
+    if (!fileRecord || fileRecord.deleted || isDocType(fileRecord.type)) return [];
 
-    return (await this.blobVersionList(rec.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
+    return (await this.blobVersionList(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
   }
 
   private async fetchBlobVersion(file: string, hash: string): Promise<Uint8Array> {
@@ -3260,14 +3260,14 @@ export class SyncEngine {
 
   /** Brings a deleted file back. Returns the path it has now. */
   async restoreDeleted(file: string): Promise<string> {
-    const rec = this.files.get(file);
+    const fileRecord = this.files.get(file);
 
-    if (!rec || !rec.deleted) throw new Error("file is not deleted");
+    if (!fileRecord || !fileRecord.deleted) throw new Error("file is not deleted");
 
     let bytes: Uint8Array | null = null;
     let blob: string | null = null;
 
-    if (isDocType(rec.type)) {
+    if (isDocType(fileRecord.type)) {
       this.setCursor(file, 0);
 
       if (!(await this.pull(file))) throw new Error("cannot load the file from the server");
@@ -3312,24 +3312,24 @@ export class SyncEngine {
   }
 
   async restoreBlobVersion(path: string, rev: number): Promise<void> {
-    const rec = this.recByPath(path);
+    const fileRecord = this.recByPath(path);
 
-    if (!rec || rec.deleted || isDocType(rec.type)) throw new Error("unknown file");
+    if (!fileRecord || fileRecord.deleted || isDocType(fileRecord.type)) throw new Error("unknown file");
 
-    const val = (await this.blobVersionList(rec.file)).find((elem) => elem.rev === rev);
+    const val = (await this.blobVersionList(fileRecord.file)).find((elem) => elem.rev === rev);
 
     if (!val) throw new Error("version is gone");
 
-    const bytes = await this.fetchBlobVersion(rec.file, val.blob);
+    const bytes = await this.fetchBlobVersion(fileRecord.file, val.blob);
 
-    await this.lock(rec.file, async () => {
-      rec.blob = val.blob;
-      await this.writeBlobLocal(rec, bytes);
+    await this.lock(fileRecord.file, async () => {
+      fileRecord.blob = val.blob;
+      await this.writeBlobLocal(fileRecord, bytes);
 
-      if (await this.uploadBlob(rec)) await this.putIndex(rec);
+      if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
     });
-    this.emit("restore", { path: rec.path, size: bytes.length });
-    this.audit("restore", { path: rec.path, doc: rec.file, message: `restored version ${rev}` });
+    this.emit("restore", { path: fileRecord.path, size: bytes.length });
+    this.audit("restore", { path: fileRecord.path, doc: fileRecord.file, message: `restored version ${rev}` });
   }
 }
 

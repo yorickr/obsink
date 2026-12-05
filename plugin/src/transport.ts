@@ -113,10 +113,10 @@ export class Transport {
 
     try {
       session = await this.o.auth.session(this.needFresh);
-    } catch (err) {
+    } catch (error) {
       if (gen !== this.gen || this.stopped) return;
 
-      if (!this.authFailed(err)) this.retryLater();
+      if (!this.authFailed(error)) this.retryLater();
 
       return;
     }
@@ -188,8 +188,8 @@ export class Transport {
         const session = await this.o.auth.session(true);
 
         if (gen === this.gen) this.send({ "t": "reauth", session });
-      } catch (err) {
-        if (gen === this.gen && !this.authFailed(err)) this.reauthTimer = setTimeout(() => void run(), 5000);
+      } catch (error) {
+        if (gen === this.gen && !this.authFailed(error)) this.reauthTimer = setTimeout(() => void run(), 5000);
       }
     };
 
