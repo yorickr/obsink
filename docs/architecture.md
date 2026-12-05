@@ -49,6 +49,7 @@ Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 - State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
 - Compaction: a client uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
+- The plugin marks a doc as broken when an update fails to decrypt or apply. A broken doc keeps its cursor (`synced` does not move it) and is not compacted. A snapshot that applies without error clears the mark.
 
 ### Diagram: reconnect, broadcast, and compaction
 
