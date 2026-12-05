@@ -146,6 +146,7 @@ struct DocState {
     ver: u64,
     dirty: bool,
     seq: i64,
+    broken: bool,
     has_cursor: bool,
     snap_upto: i64,
     snap_at: Option<Instant>,
@@ -466,11 +467,22 @@ impl Engine {
             ServerMsg::Update { doc, seq, data } => self.on_update(&doc, seq, &data).await?,
             ServerMsg::Snapshot { doc, upto, data } => {
                 if self.files.contains_key(&doc) {
-                    let _ = self.apply_remote_bytes(&doc, Kind::Snapshot, &data);
+                    let ok = match self.apply_remote_bytes(&doc, Kind::Snapshot, &data) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            tracing::warn!("{e:#}");
+                            false
+                        }
+                    };
                     if let Some(st) = self.docs.get_mut(&doc) {
-                        st.seq = st.seq.max(upto);
-                        st.has_cursor = true;
-                        st.snap_upto = upto;
+                        if ok {
+                            st.broken = false;
+                            st.seq = st.seq.max(upto);
+                            st.has_cursor = true;
+                            st.snap_upto = upto;
+                        } else {
+                            st.broken = true;
+                        }
                     }
                     self.persist_doc(&doc)?;
                     self.sched_reconcile(&doc, Duration::from_millis(60));
@@ -595,6 +607,7 @@ impl Engine {
             ver: 0,
             dirty: false,
             seq: 0,
+            broken: false,
             has_cursor: false,
             snap_upto: 0,
             snap_at: None,
@@ -715,6 +728,7 @@ impl Engine {
         self.load_doc(doc)?;
         if let Err(e) = self.apply_remote_bytes(doc, Kind::Update, data) {
             tracing::warn!("{e:#}");
+            self.docs.get_mut(doc).unwrap().broken = true;
             return Ok(());
         }
         let gap = {
@@ -757,10 +771,14 @@ impl Engine {
                 Ok(()) => {
                     changed = true;
                     let st = self.docs.get_mut(id).unwrap();
+                    st.broken = false;
                     st.snap_upto = *upto;
                     st.snap_at = Some(Instant::now());
                 }
-                Err(e) => tracing::warn!("{e:#}"),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    self.docs.get_mut(id).unwrap().broken = true;
+                }
             }
         }
         let mut ups = r.updates;
@@ -768,7 +786,10 @@ impl Engine {
         for (_, data) in &ups {
             match self.apply_remote_bytes(id, Kind::Update, data) {
                 Ok(()) => changed = true,
-                Err(e) => tracing::warn!("{e:#}"),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    self.docs.get_mut(id).unwrap().broken = true;
+                }
             }
         }
         let st = self.docs.get_mut(id).unwrap();
@@ -777,7 +798,9 @@ impl Engine {
             st.dirty = true;
             st.ver += 1;
         }
-        st.seq = r.synced_seq;
+        if !st.broken {
+            st.seq = r.synced_seq;
+        }
         st.has_cursor = true;
         self.persist_doc(id)?;
         let rec = &self.files[id];
@@ -796,7 +819,7 @@ impl Engine {
             return;
         };
         let Some(st) = self.docs.get(id) else { return };
-        if !st.has_cursor || st.dirty {
+        if !st.has_cursor || st.dirty || st.broken {
             return;
         }
         let since = st.seq - st.snap_upto;
@@ -1939,6 +1962,7 @@ impl Engine {
                     ver: 1,
                     dirty: true,
                     seq: 0,
+                    broken: false,
                     has_cursor: true,
                     snap_upto: 0,
                     snap_at: None,
