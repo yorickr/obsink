@@ -64,8 +64,8 @@ async fn first_session(
     stream: &mut SplitStream<WebSocket>,
     state: &AppState,
 ) -> Option<(String, Session)> {
-    let first = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
-    let Ok(Some(Ok(Message::Text(text)))) = first else {
+    let first_frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first_frame else {
         return None;
     };
     let Ok(ClientMsg::Auth { session }) = serde_json::from_str::<ClientMsg>(&text) else {
@@ -324,12 +324,12 @@ fn handle_blob_versions(ctx: &Ctx, id: String, file: String) {
         .db
         .blob_versions(&file)
         .into_iter()
-        .map(|val| BlobVersionInfo {
-            rev: val.rev,
-            blob: val.blob,
-            meta: val.meta,
-            created: val.created,
-            size: val.size,
+        .map(|version| BlobVersionInfo {
+            rev: version.rev,
+            blob: version.blob,
+            meta: version.meta,
+            created: version.created,
+            size: version.size,
         })
         .collect();
     send(ctx.sender, &ServerMsg::BlobVersions { id, file, list });
@@ -339,8 +339,8 @@ fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
     if !is_hex(&doc, FILE_ID_HEX) {
         return err(ctx.sender, "", "bad doc id");
     }
-    let res = ctx.state.db.pull(&doc, after);
-    if let Some((upto, data)) = res.snapshot {
+    let pulled = ctx.state.db.pull(&doc, after);
+    if let Some((upto, data)) = pulled.snapshot {
         send(
             ctx.sender,
             &ServerMsg::Snapshot {
@@ -350,7 +350,7 @@ fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
             },
         );
     }
-    for (seq, data) in res.updates {
+    for (seq, data) in pulled.updates {
         send(
             ctx.sender,
             &ServerMsg::Update {
@@ -360,7 +360,7 @@ fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
             },
         );
     }
-    send(ctx.sender, &ServerMsg::Synced { doc, seq: res.seq });
+    send(ctx.sender, &ServerMsg::Synced { doc, seq: pulled.seq });
 }
 
 fn handle_push(ctx: &Ctx, id: String, doc: String, data: String) {
