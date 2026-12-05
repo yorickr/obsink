@@ -1,6 +1,6 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
 import { SyncEngine, type Status } from "./engine";
-import { ActivityModal, ConflictModal, FileInfoModal, RestoreModal, ask } from "./modals";
+import { ActivityModal, BlobVersionsModal, ConflictModal, DeletedModal, FileInfoModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
 import { unlockVault } from "./vault";
 import { Api } from "./http";
@@ -78,6 +78,7 @@ export default class LiveVaultSync extends Plugin {
         .finally(() => this.tab?.display());
     });
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
+    this.addCommand({ id: "restore-deleted", name: "Restore a deleted file", callback: () => this.restoreDeletedCommand() });
     this.addCommand({ id: "resolve-conflicts", name: "Resolve sync conflicts", callback: () => this.showConflicts() });
     this.addCommand({ id: "show-activity", name: "Show sync activity", callback: () => this.showActivity("local") });
     this.addCommand({ id: "show-audit", name: "Show shared audit log", callback: () => this.showActivity("shared") });
@@ -406,12 +407,22 @@ export default class LiveVaultSync extends Plugin {
     if (!file || !engine) return void new Notice("Open a synced file first");
     let versions;
     try {
+      const blobs = await engine.listBlobVersions(file.path);
+      if (blobs.length) return void new BlobVersionsModal(this.app, file.path, blobs, engine).open();
       versions = await engine.listVersions(file.path);
     } catch (e) {
       return void new Notice("Cannot list versions: " + (e as Error).message);
     }
     if (!versions.length) return void new Notice("No earlier versions yet");
     new RestoreModal(this.app, file.path, versions, engine).open();
+  }
+
+  private restoreDeletedCommand(): void {
+    const engine = this.engine;
+    if (!engine) return void new Notice("Sync is not running");
+    const files = engine.listDeleted();
+    if (!files.length) return void new Notice("No deleted files");
+    new DeletedModal(this.app, files, engine).open();
   }
 }
 
