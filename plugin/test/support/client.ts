@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import sodium from "libsodium-wrappers-sumo";
 import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
-import { SyncEngine, type PluginHooks, type Status } from "../../src/engine";
+import { SyncEngine, type EngineOptions, type PluginHooks, type Status } from "../../src/engine";
 import { SodiumCodec } from "../../src/crypto";
 import { fetchHttp, type Http } from "../../src/http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../../src/auth";
@@ -63,6 +63,7 @@ export interface ClientOptions {
   start?: boolean;
   http?: Http;
   WebSocketCtor?: typeof WebSocket;
+  confirmMassDelete?: EngineOptions["confirmMassDelete"];
 }
 
 export interface Gate {
@@ -163,6 +164,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     settings: () => ({ pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,
+    confirmMassDelete: o.confirmMassDelete,
     pluginQuietMs: 100,
     onStatus: (s, d) => {
       statuses.push(s);

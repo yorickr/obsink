@@ -298,6 +298,7 @@ export default class LiveVaultSync extends Plugin {
       settings: () => this.classifyOptions(),
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
+      confirmMassDelete: (count, total, what) => ask(this.app, `${count} of ${total} files would be deleted (${what}). Continue?`, "Delete"),
       onStatus: (s, d) => this.setStatus(s, d),
       onActivity: (e) => {
         if (e.kind === "conflict" && e.pending) this.conflictNotice(e.path ?? "");
