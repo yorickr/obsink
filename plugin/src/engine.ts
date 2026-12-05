@@ -15,6 +15,8 @@ import { AUDIT_QUEUE_LIMIT, openAudit, sealAudit, type AuditEntry, type AuditFie
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
+const BLOB_RETRY_MS = [5000, 30000, 120000, 300000];
+
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
 
 export type ActivityKind = "push" | "pull" | "create" | "delete" | "rename" | "conflict" | "snapshot" | "restore" | "error" | "connect" | "disconnect" | "plugin";
@@ -191,6 +193,7 @@ export class SyncEngine {
   private tags = new Map<string, { hash: string; until: number }>();
   private selfOps = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private dlFails = new Map<string, { blob: string; n: number }>();
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
@@ -202,6 +205,7 @@ export class SyncEngine {
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
   private readyRev: number | null = null;
+  private readyEpoch: string | null = null;
   private epoch = 0;
   private ready = false;
   private busy = 0;
@@ -232,7 +236,10 @@ export class SyncEngine {
       onLoginRequired: () => this.setStatus("error", "log in again"),
       WebSocketCtor: opts.WebSocketCtor,
       onMessage: (m) => {
-        if (m.t === "ready" && typeof m.rev === "number") this.readyRev = m.rev;
+        if (m.t === "ready" && typeof m.rev === "number") {
+          this.readyRev = m.rev;
+          this.readyEpoch = typeof m.epoch === "string" ? m.epoch : null;
+        }
         this.enqueue(m);
       },
       onOpen: () => {
@@ -405,6 +412,7 @@ export class SyncEngine {
     if (this.evictTimer) clearInterval(this.evictTimer);
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    this.dlFails.clear();
     await this.inbox.catch(() => {});
     for (const st of [...this.docs.values()]) {
       st.bound?.handle.destroy();
@@ -737,7 +745,7 @@ export class SyncEngine {
 
   /** The server index is older than this device (restored backup): pull the whole index again. */
   private async resetIndexRev(): Promise<void> {
-    this.log("server index is older than this device, pulling the whole index again", this.readyRev, this.indexRev);
+    this.log("server index is older than this device or has a new epoch, pulling the whole index again", this.readyRev, this.indexRev);
     this.indexRev = 0;
     await this.o.kv.set("meta:indexRev", 0);
     for (const rec of this.files.values()) {
@@ -751,7 +759,13 @@ export class SyncEngine {
     const alive = () => epoch === this.epoch && !this.stopped;
     this.begin();
     try {
-      if (this.readyRev !== null && this.readyRev < this.indexRev) await this.resetIndexRev();
+      let epochChanged = false;
+      if (this.readyEpoch !== null) {
+        const stored = await this.o.kv.get<string>("meta:epoch");
+        epochChanged = stored !== undefined && stored !== this.readyEpoch;
+      }
+      if (epochChanged || (this.readyRev !== null && this.readyRev < this.indexRev)) await this.resetIndexRev();
+      if (this.readyEpoch !== null) await this.o.kv.set("meta:epoch", this.readyEpoch);
       const gotIndex = await new Promise<boolean>((resolve) => {
         this.indexWaiter = resolve;
         if (!this.tr.send({ t: "index_pull", after: this.indexRev })) resolve(false);
@@ -1712,8 +1726,36 @@ export class SyncEngine {
     await this.lock(rec.file, async () => {
       if (exists !== !!bs) return this.reconcileBlob(rec);
       const bytes = await this.downloadBlob(rec);
-      if (bytes) await this.writeBlobLocal(rec, bytes);
+      if (bytes) {
+        this.dlFails.delete(rec.file);
+        await this.writeBlobLocal(rec, bytes);
+      } else this.scheduleDownloadRetry(rec);
     });
+  }
+
+  private scheduleDownloadRetry(rec: FileRec): void {
+    if (this.stopped) return;
+    const prev = this.dlFails.get(rec.file);
+    const f = prev && prev.blob === rec.blob ? prev : { blob: rec.blob!, n: 0 };
+    if (f.n === 0) this.emit("error", { path: rec.path, message: "blob download failed, retrying" });
+    const delay = BLOB_RETRY_MS[Math.min(f.n, BLOB_RETRY_MS.length - 1)];
+    f.n++;
+    this.dlFails.set(rec.file, f);
+    const k = "d:" + rec.file;
+    const t = this.timers.get(k);
+    if (t) clearTimeout(t);
+    this.timers.set(
+      k,
+      setTimeout(() => {
+        this.timers.delete(k);
+        const cur = this.files.get(rec.file);
+        if (this.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== f.blob || this.blobState.get(cur.file)?.blob === cur.blob) {
+          this.dlFails.delete(rec.file);
+          return;
+        }
+        void this.onRemoteBlob(cur).catch((e) => this.log("blob download failed", cur.path, e));
+      }, delay),
+    );
   }
 
   private async downloadMissingBlobs(alive: () => boolean): Promise<void> {
@@ -2034,6 +2076,92 @@ export class SyncEngine {
     this.emit("restore", { path: rec.path, size: enc.encode(text).length, seq: upto });
     this.audit("restore", { path: rec.path, doc: rec.file, upto });
     if (!this.docs.get(rec.file)?.bound) await this.reconcile(rec.file);
+  }
+  /** Files that a device deleted, as the index has them. */
+  listDeleted(): { file: string; path: string; type: FileType }[] {
+    const out: { file: string; path: string; type: FileType }[] = [];
+    for (const r of this.files.values()) if (r.deleted) out.push({ file: r.file, path: r.path, type: r.type });
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  private async blobVersionList(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
+    const r = await this.tr.request({ t: "blob_versions", file });
+    if (r.t !== "blob_versions") throw new Error(r.message ?? "blob versions failed");
+    return r.list.map((v: any) => {
+      let device: string | null = null;
+      try {
+        const meta = JSON.parse(dec.decode(this.o.codec.open("meta", file, b64dec(v.meta))));
+        if (typeof meta.dev === "string") device = meta.dev;
+      } catch {
+        device = null;
+      }
+      return { rev: v.rev, blob: v.blob, created: v.created, device, size: v.size };
+    });
+  }
+
+  async listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted || isDocType(rec.type)) return [];
+    return (await this.blobVersionList(rec.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
+  }
+
+  private async fetchBlobVersion(file: string, hash: string): Promise<Uint8Array> {
+    const sealed = await this.api.getBlob(hash);
+    if ((await sha256Hex(sealed)) !== hash) throw new Error("blob hash mismatch");
+    return this.o.codec.open("blob", file, sealed);
+  }
+
+  /** Brings a deleted file back. Returns the path it has now. */
+  async restoreDeleted(file: string): Promise<string> {
+    const rec = this.files.get(file);
+    if (!rec || !rec.deleted) throw new Error("file is not deleted");
+    let bytes: Uint8Array | null = null;
+    let blob: string | null = null;
+    if (isDocType(rec.type)) {
+      this.setCursor(file, 0);
+      if (!(await this.pull(file))) throw new Error("cannot load the file from the server");
+    } else {
+      const newest = (await this.blobVersionList(file))[0];
+      if (!newest) throw new Error("the server has no copy of this file any more");
+      bytes = await this.fetchBlobVersion(file, newest.blob);
+      blob = newest.blob;
+    }
+    await this.lock(file, async () => {
+      const cur = this.files.get(file)!;
+      if (!cur.deleted) return;
+      if (this.byPathKey.has(this.o.codec.pathKey(cur.path))) {
+        cur.path = this.uniquePath(cur.path);
+        cur.pathKey = this.o.codec.pathKey(cur.path);
+      }
+      cur.deleted = false;
+      cur.format = classify(cur.path, this.o.settings())?.format ?? null;
+      this.byPathKey.set(cur.pathKey, cur.file);
+      if (bytes) {
+        cur.blob = blob;
+        await this.writeBlobLocal(cur, bytes);
+      }
+      await this.putIndex(cur);
+    });
+    const cur = this.files.get(file)!;
+    this.emit("restore", { path: cur.path, message: "restored deleted file" });
+    this.audit("restore", { path: cur.path, doc: file, message: "restored deleted file" });
+    if (isDocType(cur.type)) await this.reconcile(file);
+    return cur.path;
+  }
+
+  async restoreBlobVersion(path: string, rev: number): Promise<void> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted || isDocType(rec.type)) throw new Error("unknown file");
+    const v = (await this.blobVersionList(rec.file)).find((x) => x.rev === rev);
+    if (!v) throw new Error("version is gone");
+    const bytes = await this.fetchBlobVersion(rec.file, v.blob);
+    await this.lock(rec.file, async () => {
+      rec.blob = v.blob;
+      await this.writeBlobLocal(rec, bytes);
+      if (await this.uploadBlob(rec)) await this.putIndex(rec);
+    });
+    this.emit("restore", { path: rec.path, size: bytes.length });
+    this.audit("restore", { path: rec.path, doc: rec.file, message: `restored version ${rev}` });
   }
 }
 

@@ -60,7 +60,7 @@ Server settings, all environment variables:
 |---|---|---|
 | `OBSINK_BIND` | `127.0.0.1:8787` | listen address |
 | `OBSINK_DATA` | `./data` | holds `sync.db` and `blobs/` |
-| `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
+| `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which garbage collection deletes an unreferenced blob. It never deletes a blob younger than 1 hour |
 | `OBSINK_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
 | `OBSINK_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
 | `OBSINK_AUDIT_RETENTION_DAYS` | `7` | age at which an audit log row is deleted |
@@ -73,7 +73,17 @@ Server settings, all environment variables:
 | `OBSINK_OIDC_SCOPES` | `openid offline_access` | scopes that clients ask for |
 | `OBSINK_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
 
+To restore a backup, stop the server and run `obsink-server restore <backup-dir>`. The directory holds `sync.db` and `blobs/`. Clients then pull the whole index again.
+
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
+
+## Backup and recovery
+
+- Delete cost: a note keeps its newest `OBSINK_SNAPSHOT_RETENTION` snapshots on the server, also after the file is deleted. A blob keeps its old versions for `OBSINK_BLOB_RETENTION_DAYS` days.
+- Plugin: the command "Restore a deleted file" brings back a deleted file. The command "Restore file to an earlier version" restores a note snapshot or, for an attachment, an older blob.
+- CLI: `obsink history <path>` lists the blob versions of a file. `obsink restore <path> --version <rev>` restores one blob version. `obsink restore <path> --deleted` restores a deleted file. When several deleted files have the same path, it lists their IDs and stops.
+- The CLI deletes a file on disk at once and for good. There is no local trash. Recover it from the server with the commands above.
+- Backup: `obsink-server backup <dest>` writes `<dest>/sync.db` and copies new blob files to `<dest>/blobs`. It is safe while the server runs. Run it again to update the backup.
 
 ## Limits
 

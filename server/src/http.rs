@@ -102,6 +102,48 @@ fn blob_path(state: &AppState, hash: &str) -> Option<std::path::PathBuf> {
     is_hex(hash, HASH_HEX).then(|| state.cfg.data.join("blobs").join(hash))
 }
 
+/// Writes `body` to a temp file, syncs it, renames it to `path`, then syncs the parent directory.
+/// On error the temp file is removed.
+pub async fn write_blob_durable(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let tmp = path.with_extension(format!("tmp{}", hex::encode(random::<[u8; 4]>())));
+    let res = async {
+        let mut f = tokio::fs::File::create(&tmp).await?;
+        f.write_all(body).await?;
+        f.sync_all().await?;
+        drop(f);
+        tokio::fs::rename(&tmp, path).await?;
+        if let Some(dir) = path.parent() {
+            tokio::fs::File::open(dir).await?.sync_all().await?;
+        }
+        Ok(())
+    }
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    res
+}
+
+/// Writes the blob file when it is missing or truncated and records it, under `blob_lock`.
+pub async fn store_blob(
+    state: &AppState,
+    path: &std::path::Path,
+    hash: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let _guard = state.blob_lock.lock().await;
+    let intact = tokio::fs::metadata(path)
+        .await
+        .map(|m| m.len() == body.len() as u64)
+        .unwrap_or(false);
+    if !intact {
+        write_blob_durable(path, body).await?;
+    }
+    state.db.record_blob(hash, body.len() as i64, now_secs());
+    Ok(())
+}
+
 pub async fn blob_put(
     State(state): S,
     headers: HeaderMap,
@@ -118,16 +160,9 @@ pub async fn blob_put(
     if sha256_hex(&body) != hash {
         return StatusCode::BAD_REQUEST;
     }
-    if !path.exists() {
-        let tmp = path.with_extension(format!("tmp{}", hex::encode(random::<[u8; 4]>())));
-        if tokio::fs::write(&tmp, &body).await.is_err()
-            || tokio::fs::rename(&tmp, &path).await.is_err()
-        {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return StatusCode::INTERNAL_SERVER_ERROR;
-        }
+    if store_blob(&state, &path, &hash, &body).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
     }
-    state.db.record_blob(&hash, body.len() as i64, now_secs());
     state.audit(
         &sess.device,
         "blob_put",
@@ -166,9 +201,27 @@ pub async fn blob_head(
     if let Err(c) = authed(&state, &headers) {
         return c;
     }
-    match blob_path(&state, &hash) {
-        Some(p) if p.exists() => StatusCode::OK,
-        Some(_) => StatusCode::NOT_FOUND,
-        None => StatusCode::BAD_REQUEST,
+    let Some(p) = blob_path(&state, &hash) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let on_disk = tokio::fs::metadata(&p).await.ok().map(|m| m.len() as i64);
+    if on_disk.is_some() && on_disk == state.db.blob_size(&hash) {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_blob_durable;
+
+    #[tokio::test]
+    async fn write_blob_durable_leaves_only_the_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc");
+        write_blob_durable(&path, b"hello").await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

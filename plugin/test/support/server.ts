@@ -81,3 +81,8 @@ export function restoreData(server: TestServer, backup: string): void {
 export function sql(server: TestServer, query: string): string {
   return execFileSync("sqlite3", [join(server.dir, "sync.db"), query]).toString().trim();
 }
+
+/** Runs `obsink-server restore <backup>` on the stopped server. */
+export function restoreCommand(server: TestServer, backup: string): void {
+  execFileSync(serverBin, ["restore", backup], { env: { ...process.env, OBSINK_DATA: server.dir } });
+}

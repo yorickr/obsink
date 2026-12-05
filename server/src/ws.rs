@@ -6,7 +6,9 @@ use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
-use obsink_protocol::frames::{AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, ClientMsg, ServerMsg};
+use obsink_protocol::frames::{
+    AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, BlobVersionInfo, ClientMsg, ServerMsg,
+};
 use obsink_protocol::ids::{FILE_ID_HEX, is_hex, valid_entry};
 use obsink_protocol::time::now_secs;
 use std::sync::Arc;
@@ -144,6 +146,7 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
         &tx,
         &ServerMsg::Ready {
             rev: state.db.index_rev(),
+            epoch: state.db.epoch(),
         },
     );
 
@@ -319,6 +322,21 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &Tx, msg: ClientMsg) {
             ),
             None => err(tx, &id, "no such snapshot"),
         },
+        ClientMsg::BlobVersions { id, file } => {
+            let list = state
+                .db
+                .blob_versions(&file)
+                .into_iter()
+                .map(|v| BlobVersionInfo {
+                    rev: v.rev,
+                    blob: v.blob,
+                    meta: v.meta,
+                    created: v.created,
+                    size: v.size,
+                })
+                .collect();
+            send(tx, &ServerMsg::BlobVersions { id, file, list });
+        }
         ClientMsg::IndexPull { after } => {
             let (rev, entries) = state.db.index_since(after);
             send(tx, &ServerMsg::Index { rev, entries });
@@ -330,7 +348,7 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &Tx, msg: ClientMsg) {
             if B64.decode(&entry.meta).is_err() {
                 return err(tx, &id, "bad base64");
             }
-            match state.db.index_put(&entry) {
+            match state.db.index_put(&entry, now_secs()) {
                 Ok(e) => {
                     let rev = e.rev;
                     state.audit(device, "index_put", Some(&e.file), rev, None);
