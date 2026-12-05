@@ -184,6 +184,7 @@ export class SyncEngine {
   private pendingIdx = new Set<string>();
   private pendingIdxVer = new Map<string, number>();
   private dirty = new Set<string>();
+  private keptAfterDelete = new Set<string>();
   private deferredEntries = new Map<string, any>();
   private snapUpto = new Map<string, number>();
   private docs = new Map<string, DocState>();
@@ -1157,8 +1158,16 @@ export class SyncEngine {
     };
     if (old && !old.deleted) {
       if (rec.deleted) {
+        const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
         this.clearDirty(old.file);
-        if (old.type === "blob" && (await this.blobEditedLocally(old))) {
+        if (keepDoc) {
+          this.keptAfterDelete.add(old.path);
+          this.setLastHash(old.file, undefined);
+          this.setStat(old.file, null);
+          const st = this.docs.get(old.file);
+          if (st?.bound) st.bound.handle.destroy();
+          this.debounceLocal(old.path);
+        } else if (old.type === "blob" && (await this.blobEditedLocally(old))) {
           this.setBlobState(old.file, null);
           this.markBlobPending(old.file, false);
           this.setStat(old.file, null);
@@ -1216,6 +1225,12 @@ export class SyncEngine {
   private clearDirty(id: string): void {
     this.dirty.delete(id);
     void this.o.kv.del("dirty:" + id);
+  }
+
+  private async docEditedLocally(rec: FileRec): Promise<boolean> {
+    if (this.dirty.has(rec.file)) return true;
+    if (!(await this.o.fs.stat(rec.path))) return false;
+    return fastHash(await this.o.fs.read(rec.path)) !== this.lastHash.get(rec.file);
   }
 
   private async blobEditedLocally(rec: FileRec): Promise<boolean> {
@@ -1469,7 +1484,8 @@ export class SyncEngine {
   private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
     const pf = pluginFileOf(path);
     if (pf && (!this.bundleUploading.has(pf.id) || ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX)) return;
-    const old = await this.oldCopy(path, type, format);
+    const kept = this.keptAfterDelete.delete(path);
+    const old = kept ? null : await this.oldCopy(path, type, format);
     if (old) {
       const message = old.kind === "deleted" ? "old copy of a file deleted on the server" : `old copy of ${old.to}`;
       this.selfOp("del:" + path);
