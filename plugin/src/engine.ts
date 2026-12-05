@@ -1636,10 +1636,50 @@ export class SyncEngine {
     return null;
   }
 
+  private renamedInScan = new Set<string>();
+
+  /** Matches new files to missing records by content hash. A match is a rename done while the plugin was off. Returns the paths it handled. */
+  private async matchRenames(fresh: { path: string; type: FileType; format: Format | null }[], missing: FileRec[]): Promise<Set<string>> {
+    const handled = new Set<string>();
+    if (!fresh.length || !missing.length) return handled;
+    const byHash = new Map<string, FileRec[]>();
+    for (const rec of missing) {
+      const h = isDocType(rec.type) ? this.lastHash.get(rec.file) : this.blobState.get(rec.file)?.plain;
+      if (!h) continue;
+      const k = rec.type + ":" + h;
+      byHash.set(k, [...(byHash.get(k) ?? []), rec]);
+    }
+    if (!byHash.size) return handled;
+    for (const f of fresh) {
+      try {
+        const h = isDocType(f.type) ? fastHash(await this.o.fs.read(f.path)) : await sha256Hex(await this.o.fs.readBinary(f.path));
+        const list = byHash.get(f.type + ":" + h);
+        const rec = list?.shift();
+        if (!rec) continue;
+        await this.lock(rec.file, async () => {
+          this.emit("rename", { path: f.path, message: `from ${rec.path}` });
+          this.audit("rename", { path: f.path, doc: rec.file, message: `from ${rec.path}` });
+          this.byPathKey.delete(rec.pathKey);
+          rec.path = f.path;
+          rec.pathKey = this.o.codec.pathKey(f.path);
+          rec.format = f.format;
+          this.byPathKey.set(rec.pathKey, rec.file);
+          await this.putIndex(rec);
+        });
+        handled.add(f.path);
+        this.renamedInScan.add(rec.file);
+      } catch (e) {
+        this.log("rename match failed", f.path, e);
+      }
+    }
+    return handled;
+  }
+
   async scan(): Promise<void> {
     const paths = await this.o.fs.list();
     const seen = new Set<string>();
     const bundles = new Set<string>();
+    const fresh: { path: string; type: FileType; format: Format | null }[] = [];
     for (const path of paths) {
       const c = classify(path, this.o.settings());
       if (!c) continue;
@@ -1657,18 +1697,29 @@ export class SyncEngine {
           if (s && cached && cached.mtime === s.mtime && cached.size === s.size && known) continue;
           await this.reconcile(rec.file);
         } else {
-          await this.createLocal(path, c.type, c.format);
+          fresh.push({ path, type: c.type, format: c.format });
         }
       } catch (e) {
         this.log("scan item failed", path, e);
       }
     }
-    for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
-    const missing: FileRec[] = [];
+    const missingAll: FileRec[] = [];
     for (const rec of [...this.files.values()]) {
       const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
-      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missing.push(rec);
+      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missingAll.push(rec);
     }
+    const handled = await this.matchRenames(fresh, missingAll).catch((e) => (this.log("rename match failed", e), new Set<string>()));
+    for (const f of fresh) {
+      if (handled.has(f.path)) continue;
+      try {
+        await this.createLocal(f.path, f.type, f.format);
+      } catch (e) {
+        this.log("scan item failed", f.path, e);
+      }
+    }
+    for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
+    const missing = missingAll.filter((r) => !this.renamedInScan.has(r.file));
+    this.renamedInScan.clear();
     if (!(await this.massGuard(missing.filter((r) => !this.skipExcluded(r)).length, "local deletes"))) return;
     for (const rec of missing) {
       await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
