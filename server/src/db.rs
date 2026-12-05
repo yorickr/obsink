@@ -95,6 +95,18 @@ impl Db {
         Ok(Db(Mutex::new(c)))
     }
 
+    pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
+        let file = dest.join("sync.db");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(dest.join("sync.db-wal"));
+        let _ = std::fs::remove_file(dest.join("sync.db-shm"));
+        self.c()
+            .execute("VACUUM INTO ?", params![file.to_string_lossy()])?;
+        std::fs::File::open(&file)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    }
+
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.0.lock().unwrap()
     }

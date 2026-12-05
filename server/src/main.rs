@@ -202,6 +202,40 @@ fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, S
     Ok(db.new_epoch())
 }
 
+fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usize, String> {
+    let blobs = dest.join("blobs");
+    std::fs::create_dir_all(&blobs)
+        .map_err(|e| format!("cannot create {}: {e}", blobs.display()))?;
+    db.backup_to(dest)
+        .map_err(|e| format!("cannot back up database: {e}"))?;
+    let mut copied = 0;
+    if let Ok(rd) = std::fs::read_dir(data.join("blobs")) {
+        for f in rd.flatten() {
+            if !f.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let to = blobs.join(f.file_name());
+            if to.exists() {
+                continue;
+            }
+            let tmp = blobs.join(format!("{}.tmp", f.file_name().to_string_lossy()));
+            let res = std::fs::copy(f.path(), &tmp)
+                .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+                .and_then(|_| std::fs::rename(&tmp, &to));
+            if let Err(e) = res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("cannot copy blob {:?}: {e}", f.file_name()));
+            }
+            copied += 1;
+        }
+    }
+    std::fs::File::open(&blobs)
+        .and_then(|d| d.sync_all())
+        .and_then(|_| std::fs::File::open(dest)?.sync_all())
+        .map_err(|e| format!("cannot sync {}: {e}", dest.display()))?;
+    Ok(copied)
+}
+
 fn print_audit(db: &Db, since: i64) {
     for r in db.audit_since(0, since, i64::MAX) {
         let opt = |v: Option<i64>| v.map_or("-".to_string(), |v| v.to_string());
@@ -275,6 +309,13 @@ async fn main() {
             eprintln!("error: no device {id}");
             std::process::exit(1);
         }
+        ["backup", dest] => match backup(&db, &cfg.data, std::path::Path::new(dest)) {
+            Ok(n) => return println!("backup done, {n} blobs copied"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        },
         ["audit"] => return print_audit(&db, 0),
         ["audit", "--since", dur] => match parse_duration(dur) {
             Some(secs) => return print_audit(&db, now_secs() - secs),
@@ -285,7 +326,7 @@ async fn main() {
         },
         _ => {
             eprintln!(
-                "Usage: obsink-server [pairing-code | devices list | devices revoke <id> | restore <backup-dir> | audit [--since <dur>]]"
+                "Usage: obsink-server [pairing-code | devices list | devices revoke <id> | restore <backup-dir> | backup <dest> | audit [--since <dur>]]"
             );
             std::process::exit(2);
         }
