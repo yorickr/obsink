@@ -47,7 +47,7 @@ struct Collector {
 }
 
 pub enum Event {
-    Connected(Arc<Conn>, i64),
+    Connected(Arc<Conn>, i64, String),
     Disconnected,
     ConnectFailed(String),
     Server(ServerMsg),
@@ -236,12 +236,12 @@ pub async fn run_connection(
             _ = stop.changed() => return,
         };
         match connect {
-            Ok((mut ws, rev, mut refresh_at)) => {
+            Ok((mut ws, rev, epoch, mut refresh_at)) => {
                 attempt = 0;
                 fresh = false;
                 let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
                 let conn = Arc::new(Conn::new(out_tx));
-                let _ = events.send(Event::Connected(conn.clone(), rev));
+                let _ = events.send(Event::Connected(conn.clone(), rev, epoch));
                 let mut ping =
                     tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
                 let mut pong_deadline: Option<tokio::time::Instant> = None;
@@ -323,7 +323,7 @@ async fn connect_and_auth(
     url: &str,
     auth: &crate::auth::Auth,
     fresh: bool,
-) -> Result<(Ws, i64, tokio::time::Instant)> {
+) -> Result<(Ws, i64, String, tokio::time::Instant)> {
     let s = if fresh {
         auth.fresh().await?
     } else {
@@ -350,7 +350,7 @@ async fn connect_and_auth(
     .await
     .map_err(|_| anyhow!("no ready from server"))??;
     match first {
-        ServerMsg::Ready { rev } => Ok((ws, rev, s.refresh_at)),
+        ServerMsg::Ready { rev, epoch } => Ok((ws, rev, epoch, s.refresh_at)),
         other => bail!("unexpected first frame: {other:?}"),
     }
 }

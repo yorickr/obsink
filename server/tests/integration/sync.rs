@@ -336,3 +336,54 @@ async fn head_rejects_truncated_blob() {
         .unwrap();
     assert_eq!(r.bytes().await.unwrap().to_vec(), body);
 }
+
+async fn ready_epoch(s: &Server, session: &str) -> String {
+    let mut ws = s.ws_raw(session).await;
+    let m = ws.recv().await;
+    assert_eq!(m["t"], "ready");
+    m["epoch"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn ready_carries_epoch() {
+    let s = start();
+    let session = s.pair("a").await;
+    let first = ready_epoch(&s, &session).await;
+    assert_eq!(first.len(), 16);
+    assert_eq!(ready_epoch(&s, &session).await, first);
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    db.execute(
+        "UPDATE vault SET v = 'ffffffffffffffff' WHERE k = 'epoch'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let after = ready_epoch(&s, &session).await;
+    assert_ne!(after, first);
+    assert_eq!(after, "ffffffffffffffff");
+}
+
+#[tokio::test]
+async fn restore_changes_epoch() {
+    let mut s = start();
+    let session = s.pair("a").await;
+    let before = ready_epoch(&s, &session).await;
+    let backup = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(backup.path().join("blobs")).unwrap();
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    db.execute(
+        "VACUUM INTO ?",
+        [backup.path().join("sync.db").to_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    let bdir = backup.path().to_str().unwrap();
+    assert!(!s.admin(&["restore", bdir]).status.success());
+    s.stop();
+    let out = s.admin(&["restore", bdir]);
+    assert!(out.status.success(), "{out:?}");
+    s.restart(&[]);
+    s.client = reqwest::Client::new();
+    let session = s.pair("b").await;
+    assert_ne!(ready_epoch(&s, &session).await, before);
+}

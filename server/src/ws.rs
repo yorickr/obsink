@@ -144,6 +144,7 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
         &tx,
         &ServerMsg::Ready {
             rev: state.db.index_rev(),
+            epoch: state.db.epoch(),
         },
     );
 

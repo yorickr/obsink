@@ -148,6 +148,60 @@ pub async fn gc_once(state: &AppState) -> usize {
     gone.len()
 }
 
+const DB_FILE: &str = "sync.db";
+const LOCK_FILE: &str = "server.lock";
+
+fn open_lock(data: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join(LOCK_FILE))
+}
+
+fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, String> {
+    let lock = open_lock(data).map_err(|e| format!("cannot open lock file: {e}"))?;
+    if lock.try_lock().is_err() {
+        return Err("a server is running on this data directory. Stop it first.".into());
+    }
+    let src = backup.join(DB_FILE);
+    let tmp = data.join("restore.db.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(&src, &tmp).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+    let src_wal = backup.join(format!("{DB_FILE}-wal"));
+    if src_wal.exists() {
+        std::fs::copy(&src_wal, data.join("restore.db.tmp-wal"))
+            .map_err(|e| format!("cannot read {}: {e}", src_wal.display()))?;
+    }
+    match Db::open(&tmp) {
+        Ok(db) => drop(db),
+        Err(e) => {
+            for ext in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(data.join(format!("restore.db.tmp{ext}")));
+            }
+            return Err(format!("{} cannot be opened: {e}", src.display()));
+        }
+    }
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(data.join(format!("{DB_FILE}{ext}")));
+        let _ = std::fs::remove_file(data.join(format!("restore.db.tmp{ext}")));
+    }
+    std::fs::rename(&tmp, data.join(DB_FILE))
+        .map_err(|e| format!("cannot replace database: {e}"))?;
+    let blobs = data.join("blobs");
+    std::fs::create_dir_all(&blobs).map_err(|e| e.to_string())?;
+    if let Ok(rd) = std::fs::read_dir(backup.join("blobs")) {
+        for f in rd.flatten() {
+            if f.file_type().is_ok_and(|t| t.is_file()) {
+                std::fs::copy(f.path(), blobs.join(f.file_name()))
+                    .map_err(|e| format!("cannot copy blob {:?}: {e}", f.file_name()))?;
+            }
+        }
+    }
+    let db = Db::open(&data.join(DB_FILE)).map_err(|e| e.to_string())?;
+    Ok(db.new_epoch())
+}
+
 fn print_audit(db: &Db, since: i64) {
     for r in db.audit_since(0, since, i64::MAX) {
         let opt = |v: Option<i64>| v.map_or("-".to_string(), |v| v.to_string());
@@ -182,8 +236,23 @@ async fn main() {
         audit_max_rows: env_num("OBSINK_AUDIT_MAX_ROWS", 100_000i64),
     };
     std::fs::create_dir_all(cfg.data.join("blobs")).expect("create data dir");
-    let db = Db::open(&cfg.data.join("sync.db")).expect("open database");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [cmd, dir] = args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+        && *cmd == "restore"
+    {
+        match restore(&cfg.data, std::path::Path::new(dir)) {
+            Ok(epoch) => return println!("restored, new epoch {epoch}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let db = Db::open(&cfg.data.join(DB_FILE)).expect("open database");
     match args
         .iter()
         .map(String::as_str)
@@ -216,12 +285,17 @@ async fn main() {
         },
         _ => {
             eprintln!(
-                "Usage: obsink-server [pairing-code | devices list | devices revoke <id> | audit [--since <dur>]]"
+                "Usage: obsink-server [pairing-code | devices list | devices revoke <id> | restore <backup-dir> | audit [--since <dur>]]"
             );
             std::process::exit(2);
         }
     }
 
+    let _lock = open_lock(&cfg.data).expect("open lock file");
+    if _lock.try_lock().is_err() {
+        eprintln!("error: another server runs on this data directory");
+        std::process::exit(1);
+    }
     let auth = match auth::Auth::from_env().await {
         Ok(a) => a,
         Err(e) => {

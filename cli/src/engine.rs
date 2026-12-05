@@ -425,13 +425,13 @@ impl Engine {
 
     async fn on_net(&mut self, ev: Event) -> Result<()> {
         match ev {
-            Event::Connected(conn, server_rev) => {
+            Event::Connected(conn, server_rev, epoch) => {
                 tracing::info!("connected");
                 self.ever_connected = true;
                 self.conn = Some(conn);
                 self.set_state("connected");
                 self.flush_audit().await;
-                match self.resync(server_rev).await {
+                match self.resync(server_rev, &epoch).await {
                     Ok(()) => {
                         self.synced_once = true;
                         let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
@@ -847,15 +847,21 @@ impl Engine {
 
     // ---------- resync ----------
 
-    async fn resync(&mut self, server_rev: i64) -> Result<()> {
+    async fn resync(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
         let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
-        if server_rev < self.index_rev {
+        let stored_epoch = self.store.meta_get("epoch")?;
+        let epoch_changed = stored_epoch.as_deref().is_some_and(|e| e != epoch);
+        if epoch_changed || server_rev < self.index_rev {
             tracing::warn!(
                 server_rev,
                 local = self.index_rev,
-                "server index is older than this device: pulling the whole index again"
+                epoch_changed,
+                "server index is older than this device or has a new epoch: pulling the whole index again"
             );
             self.reset_index_rev()?;
+        }
+        if stored_epoch.as_deref() != Some(epoch) {
+            self.store.meta_set("epoch", epoch)?;
         }
         let (rev, entries) = conn.index_pull(self.index_rev).await?;
         self.guard_remote_deletes(&entries)?;
@@ -2618,10 +2624,12 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
-            let live = self.files.get(&id).is_some_and(|r| {
-                !r.deleted && r.blob.is_some() && r.synced_blob != r.blob
-            }) && self.files.get(&id).and_then(|r| r.blob.as_ref())
-                == self.dl_fails.get(&id).map(|f| &f.blob);
+            let live = self
+                .files
+                .get(&id)
+                .is_some_and(|r| !r.deleted && r.blob.is_some() && r.synced_blob != r.blob)
+                && self.files.get(&id).and_then(|r| r.blob.as_ref())
+                    == self.dl_fails.get(&id).map(|f| &f.blob);
             if !live {
                 self.dl_fails.remove(&id);
                 continue;

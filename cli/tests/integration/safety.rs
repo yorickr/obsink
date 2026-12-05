@@ -278,3 +278,38 @@ fn empty_new_file_is_never_an_old_copy() {
     a.once();
     assert_eq!(a.read("empty.md").as_deref(), Some(""));
 }
+
+#[test]
+fn epoch_change_resets_index() {
+    let (mut s, a, b) = pair();
+    a.write("first.md", "first\n");
+    a.once();
+    b.once();
+    s.stop();
+    let backup = s.snapshot();
+    s.restart();
+
+    a.write("x1.md", "x1\n");
+    a.write("x2.md", "x2\n");
+    a.once();
+
+    s.stop();
+    let out = s.admin(&["restore", backup.path().to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    s.restart();
+
+    let c = Dev::new(&s, "C");
+    for i in 1..=4 {
+        c.write(&format!("c{i}.md"), format!("c{i}\n"));
+    }
+    c.once();
+
+    a.once();
+    for i in 1..=4 {
+        assert_eq!(a.read(&format!("c{i}.md")), Some(format!("c{i}\n")));
+    }
+    b.once();
+    for i in 1..=4 {
+        assert_eq!(b.read(&format!("c{i}.md")), Some(format!("c{i}\n")));
+    }
+}

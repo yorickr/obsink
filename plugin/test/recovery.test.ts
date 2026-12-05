@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backupData, restoreData, sql } from "./support/server";
+import { backupData, restoreCommand, restoreData, sql } from "./support/server";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { makeClient, waitFor, settle, indexed, fileId, type TestClient } from "./support/client";
@@ -68,6 +68,48 @@ describe("server restored from an old backup", () => {
     await waitFor(() => c.fs.text("after-loss.md") === "created after the restore", "fresh device gets the new file");
     await settle(500);
     expect(c.fs.files.has("only-old.md")).toBe(false);
+  });
+});
+
+describe("server restored with a new epoch", () => {
+  it("epoch_change_resets_index: pulls all entries although the server rev passes the old indexRev", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("first.md", "first");
+    await waitFor(() => b.fs.text("first.md") === "first" && indexed(a, "first.md"), "first synced");
+    await settle(300);
+    await a.stop();
+    await b.stop();
+    await cl.server.halt();
+    const backup = backupData(cl.server);
+    await cl.restart();
+
+    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
+    cl.track(a2);
+    await waitFor(() => a2.engine.connected, "A connected");
+    a2.fs.userWrite("x1.md", "x1");
+    a2.fs.userWrite("x2.md", "x2");
+    await waitFor(() => indexed(a2, "x1.md") && indexed(a2, "x2.md"), "x files indexed");
+    await settle(300);
+    const oldRev = (a2.engine as any).indexRev;
+    expect(oldRev).toBe(3);
+    await a2.stop();
+    await cl.server.halt();
+    restoreCommand(cl.server, backup);
+    await cl.restart();
+
+    const c = await makeClient(cl.server, "C", cl.master);
+    cl.track(c);
+    await waitFor(() => c.engine.connected, "C connected");
+    for (const n of ["c1", "c2", "c3", "c4"]) c.fs.userWrite(n + ".md", n);
+    await waitFor(() => ["c1", "c2", "c3", "c4"].every((n) => indexed(c, n + ".md")), "c files indexed");
+    await settle(300);
+    expect(Number(sql(cl.server, "select max(rev) from files"))).toBeGreaterThan(oldRev);
+
+    const a3 = await makeClient(cl.server, "A", cl.master, { fs: a2.fs, vaultId: a2.vaultId, auth: (a2.engine as any).o.auth });
+    cl.track(a3);
+    await waitFor(() => a3.engine.connected, "A reconnected");
+    for (const n of ["c1", "c2", "c3", "c4"]) await waitFor(() => a3.fs.text(n + ".md") === n, n + " on A");
+    expect(a3.fs.text("first.md")).toBe("first");
   });
 });
 
