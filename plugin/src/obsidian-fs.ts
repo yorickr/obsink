@@ -100,8 +100,8 @@ export class ObsidianFS implements VaultFS {
     return true;
   }
 
-  async writeBinary(path: string, bytes: Uint8Array): Promise<void> {
-    const buf = new Uint8Array(bytes).buffer as ArrayBuffer;
+  async writeBinary(path: string, blobBytes: Uint8Array): Promise<void> {
+    const buf = new Uint8Array(blobBytes).buffer as ArrayBuffer;
 
     if (this.isDot(path)) {
       await this.ensureDir(path);
@@ -237,8 +237,8 @@ function contentTypeOf(type: string | undefined, body: Uint8Array | string | und
   return body ? "application/octet-stream" : undefined;
 }
 
-function exceedsLimit(res: { headers: Record<string, string>; arrayBuffer: ArrayBuffer }, max: number | undefined): boolean {
-  return max !== undefined && (Number(res.headers["content-length"] ?? 0) > max || res.arrayBuffer.byteLength > max);
+function exceedsLimit(response: { headers: Record<string, string>; arrayBuffer: ArrayBuffer }, max: number | undefined): boolean {
+  return max !== undefined && (Number(response.headers["content-length"] ?? 0) > max || response.arrayBuffer.byteLength > max);
 }
 
 export const obsidianHttp: Http = {
@@ -249,8 +249,8 @@ export const obsidianHttp: Http = {
 
     if (exceedsLimit(requestUrlResponse, opts?.maxBytes)) throw new Error(`response is larger than ${opts?.maxBytes} bytes`);
 
-    const bytes = new Uint8Array(requestUrlResponse.arrayBuffer);
+    const blobBytes = new Uint8Array(requestUrlResponse.arrayBuffer);
 
-    return { status: requestUrlResponse.status, bytes, json: () => JSON.parse(new TextDecoder().decode(bytes)) };
+    return { status: requestUrlResponse.status, bytes: blobBytes, json: () => JSON.parse(new TextDecoder().decode(blobBytes)) };
   },
 };

@@ -1,16 +1,16 @@
 import diff from "fast-diff";
 import type * as YDoc from "yjs";
 
-export function b64enc(bytes: Uint8Array): string {
-  let text = "";
+export function b64enc(rawBytes: Uint8Array): string {
+  let binaryString = "";
 
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < rawBytes.length; i += 0x8000) binaryString += String.fromCharCode(...rawBytes.subarray(i, i + 0x8000));
 
-  return btoa(text);
+  return btoa(binaryString);
 }
 
-export function b64dec(text: string): Uint8Array {
-  const bin = atob(text);
+export function b64dec(encodedText: string): Uint8Array {
+  const bin = atob(encodedText);
   const out = new Uint8Array(bin.length);
 
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -18,20 +18,20 @@ export function b64dec(text: string): Uint8Array {
   return out;
 }
 
-export function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+export function toHex(rawBytes: Uint8Array): string {
+  return Array.from(rawBytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function fromHex(text: string): Uint8Array {
-  const out = new Uint8Array(text.length / 2);
+export function fromHex(hexText: string): Uint8Array {
+  const out = new Uint8Array(hexText.length / 2);
 
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hexText.slice(i * 2, i * 2 + 2), 16);
 
   return out;
 }
 
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const buf = new Uint8Array(bytes).buffer as ArrayBuffer;
+export async function sha256Hex(rawBytes: Uint8Array): Promise<string> {
+  const buf = new Uint8Array(rawBytes).buffer as ArrayBuffer;
 
   return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
 }
@@ -40,12 +40,12 @@ export function newFileId(): string {
   return toHex(crypto.getRandomValues(new Uint8Array(16)));
 }
 
-export function fastHash(text: string): string {
+export function fastHash(inputText: string): string {
   let hashLow = 0xdeadbeef;
   let hashHigh = 0x41c6ce57;
 
-  for (let i = 0; i < text.length; i++) {
-    const change = text.charCodeAt(i);
+  for (let i = 0; i < inputText.length; i++) {
+    const change = inputText.charCodeAt(i);
 
     hashLow = Math.imul(hashLow ^ change, 2654435761);
     hashHigh = Math.imul(hashHigh ^ change, 1597334677);
@@ -54,22 +54,22 @@ export function fastHash(text: string): string {
   hashLow = Math.imul(hashLow ^ (hashLow >>> 16), 2246822507) ^ Math.imul(hashHigh ^ (hashHigh >>> 13), 3266489909);
   hashHigh = Math.imul(hashHigh ^ (hashHigh >>> 16), 2246822507) ^ Math.imul(hashLow ^ (hashLow >>> 13), 3266489909);
 
-  return (4294967296 * (2097151 & hashHigh) + (hashLow >>> 0)).toString(36) + ":" + text.length;
+  return (4294967296 * (2097151 & hashHigh) + (hashLow >>> 0)).toString(36) + ":" + inputText.length;
 }
 
-export function deepEqual(first: unknown, second: unknown): boolean {
-  if (first === second) return true;
+export function deepEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
 
-  if (typeof first !== "object" || typeof second !== "object" || first === null || second === null) return false;
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
 
-  if (Array.isArray(first) !== Array.isArray(second)) return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
 
-  const keysFirst = Object.keys(first as object);
-  const keysSecond = Object.keys(second as object);
+  const keysFirst = Object.keys(left as object);
+  const keysSecond = Object.keys(right as object);
 
   if (keysFirst.length !== keysSecond.length) return false;
 
-  return keysFirst.every((key) => deepEqual((first as Record<string, unknown>)[key], (second as Record<string, unknown>)[key]));
+  return keysFirst.every((fieldKey) => deepEqual((left as Record<string, unknown>)[fieldKey], (right as Record<string, unknown>)[fieldKey]));
 }
 
 const DIFF_LIMIT = 400_000;
@@ -109,12 +109,12 @@ export function applyTextDiff(ytext: YDoc.Text, next: string): boolean {
 
   let pos = 0;
 
-  for (const [operation, text] of diff(prev, next)) {
-    if (operation === diff.EQUAL) pos += text.length;
-    else if (operation === diff.DELETE) ytext.delete(pos, text.length);
+  for (const [operation, diffText] of diff(prev, next)) {
+    if (operation === diff.EQUAL) pos += diffText.length;
+    else if (operation === diff.DELETE) ytext.delete(pos, diffText.length);
     else {
-      ytext.insert(pos, text);
-      pos += text.length;
+      ytext.insert(pos, diffText);
+      pos += diffText.length;
     }
   }
 
@@ -139,17 +139,17 @@ export function textChanges(prev: string, next: string): TextChange[] {
     pending = null;
   };
 
-  for (const [operation, text] of diff(prev, next)) {
+  for (const [operation, diffText] of diff(prev, next)) {
     if (operation === diff.EQUAL) {
       flush();
-      pos += text.length;
+      pos += diffText.length;
     } else if (operation === diff.DELETE) {
       pending ??= { from: pos, to: pos, insert: "" };
-      pending.to += text.length;
-      pos += text.length;
+      pending.to += diffText.length;
+      pos += diffText.length;
     } else {
       pending ??= { from: pos, to: pos, insert: "" };
-      pending.insert += text;
+      pending.insert += diffText;
     }
   }
 

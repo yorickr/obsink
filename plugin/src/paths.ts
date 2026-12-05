@@ -1,16 +1,16 @@
 export function normalizePath(path: string): string {
-  let text = path.replace(/\\/g, "/").normalize("NFC");
+  let normalizedPath = path.replace(/\\/g, "/").normalize("NFC");
 
-  text = text.replace(/\/+/g, "/");
+  normalizedPath = normalizedPath.replace(/\/+/g, "/");
 
-  while (text.startsWith("./")) text = text.slice(2);
+  while (normalizedPath.startsWith("./")) normalizedPath = normalizedPath.slice(2);
 
-  text = text.replace(/^\/+/, "").replace(/\/+$/, "");
-  const segs = text.split("/");
+  normalizedPath = normalizedPath.replace(/^\/+/, "").replace(/\/+$/, "");
+  const segs = normalizedPath.split("/");
 
-  if (text === "" || segs.some((seg) => seg === "" || seg === ".." || seg === ".")) throw new Error(`invalid path: ${path}`);
+  if (normalizedPath === "" || segs.some((seg) => seg === "" || seg === ".." || seg === ".")) throw new Error(`invalid path: ${path}`);
 
-  return text;
+  return normalizedPath;
 }
 
 export function foldPath(path: string): string {

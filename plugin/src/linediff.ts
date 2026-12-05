@@ -9,10 +9,10 @@ export interface DiffLine {
 
 const MAX_UNIQUE = 0xffff - 0x800;
 
-function splitLines(text: string): string[] {
-  if (text === "") return [];
+function splitLines(inputText: string): string[] {
+  if (inputText === "") return [];
 
-  const lines = text.split(/\r\n|\n/);
+  const lines = inputText.split(/\r\n|\n/);
 
   if (lines[lines.length - 1] === "") lines.pop();
 
@@ -57,7 +57,7 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   const encodedRight = encode(right);
 
   if (encodedLeft === null || encodedRight === null) {
-    return [...left.map((text): DiffLine => ({ "op": "remove", text })), ...right.map((text): DiffLine => ({ "op": "add", text }))];
+    return [...left.map((lineText): DiffLine => ({ "op": "remove", text: lineText })), ...right.map((lineText): DiffLine => ({ "op": "add", text: lineText }))];
   }
 
   const out: DiffLine[] = [];
@@ -82,12 +82,12 @@ interface Hunk {
   side: 0 | 1;
 }
 
-function hunksOf(base: string, text: string, side: 0 | 1): Hunk[] {
+function hunksOf(base: string, sideText: string, side: 0 | 1): Hunk[] {
   const out: Hunk[] = [];
   let i = 0;
   let cur: Hunk | null = null;
 
-  for (const line of diffLines(base, text)) {
+  for (const line of diffLines(base, sideText)) {
     if (line.op === "equal") {
       cur = null;
       i++;
@@ -127,9 +127,9 @@ function clusterHunks(hunks: Hunk[]): Hunk[][] {
 
 /** Two sides made the same edit. */
 function isSameEdit(cluster: Hunk[]): boolean {
-  const [first, second] = cluster;
+  const [leftHunk, rightHunk] = cluster;
 
-  return cluster.length === 2 && first.side !== second.side && first.start === second.start && first.end === second.end && first.lines.join("\n") === second.lines.join("\n");
+  return cluster.length === 2 && leftHunk.side !== rightHunk.side && leftHunk.start === rightHunk.start && leftHunk.end === rightHunk.end && leftHunk.lines.join("\n") === rightHunk.lines.join("\n");
 }
 
 /** Merges two line edits of the same base text. Returns null when two edits overlap and differ. */
@@ -139,7 +139,7 @@ export function merge3(base: string, ours: string, theirs: string): string | nul
   if (ours === base) return theirs;
 
   const baseLines = splitLines(base);
-  const hunks = [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((hunk, second) => hunk.start - second.start || hunk.end - second.end);
+  const hunks = [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((hunk, otherHunk) => hunk.start - otherHunk.start || hunk.end - otherHunk.end);
   const out: string[] = [];
   let pos = 0;
 

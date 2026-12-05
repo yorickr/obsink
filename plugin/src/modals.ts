@@ -11,26 +11,26 @@ function stamp(sec: number): string {
   return new Date(sec).toLocaleString();
 }
 
-function eventText(err: ActivityEvent): string {
-  const parts = [new Date(err.time).toLocaleTimeString(), err.kind];
+function eventText(activityEvent: ActivityEvent): string {
+  const parts = [new Date(activityEvent.time).toLocaleTimeString(), activityEvent.kind];
 
-  if (err.path) parts.push(err.path);
+  if (activityEvent.path) parts.push(activityEvent.path);
 
-  if (err.size !== undefined) parts.push(`${err.size} bytes`);
+  if (activityEvent.size !== undefined) parts.push(`${activityEvent.size} bytes`);
 
-  if (err.seq !== undefined) parts.push(`seq ${err.seq}`);
+  if (activityEvent.seq !== undefined) parts.push(`seq ${activityEvent.seq}`);
 
-  if (err.message) parts.push(err.message);
+  if (activityEvent.message) parts.push(activityEvent.message);
 
   return parts.join("  ");
 }
 
-function eventRow(parent: HTMLElement, err: ActivityEvent): void {
-  const row = parent.createDiv({ text: eventText(err) });
+function eventRow(parent: HTMLElement, activityEvent: ActivityEvent): void {
+  const row = parent.createDiv({ text: eventText(activityEvent) });
 
   css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
 
-  if (err.kind === "error") row.style.color = "var(--text-error)";
+  if (activityEvent.kind === "error") row.style.color = "var(--text-error)";
 }
 
 export class ActivityModal extends Modal {
@@ -108,11 +108,11 @@ export class ActivityModal extends Modal {
     if (this.tab === "shared") return void this.renderShared(this.listEl);
 
     this.listEl.empty();
-    const events = this.events().filter((err) => !this.errorsOnly || err.kind === "error");
+    const events = this.events().filter((activityEvent) => !this.errorsOnly || activityEvent.kind === "error");
 
     if (!events.length) this.listEl.createDiv({ text: "No events" });
 
-    for (const err of events) eventRow(this.listEl, err);
+    for (const activityEvent of events) eventRow(this.listEl, activityEvent);
   }
 
   private renderShared(element: HTMLElement): void {
@@ -137,8 +137,8 @@ export class ActivityModal extends Modal {
           if (entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail") row.style.color = "var(--text-error)";
         }
       },
-      (err) => {
-        if (token === this.token) element.setText("Cannot load the audit log: " + (err as Error).message);
+      (error) => {
+        if (token === this.token) element.setText("Cannot load the audit log: " + (error as Error).message);
       },
     );
   }
@@ -160,11 +160,11 @@ export class FileInfoModal extends Modal {
 
     element.createEl("p", { text: i.path });
     const table = element.createEl("table");
-    const row = (key: string, val: string) => {
+    const row = (label: string, value: string) => {
       const trace = table.createEl("tr");
 
-      trace.createEl("td", { text: key });
-      trace.createEl("td", { text: val });
+      trace.createEl("td", { text: label });
+      trace.createEl("td", { text: value });
     };
 
     row("Type", i.type);
@@ -182,7 +182,7 @@ export class FileInfoModal extends Modal {
 
     if (!i.events.length) element.createDiv({ text: "No events" });
 
-    for (const err of i.events) eventRow(element, err);
+    for (const activityEvent of i.events) eventRow(element, activityEvent);
   }
 
   onClose(): void {
@@ -356,9 +356,9 @@ export class DeletedModal extends Modal {
             new Notice("Restored " + path);
             this.close();
           },
-          (err) => {
+          (error) => {
             btn.disabled = false;
-            new Notice("Restore failed: " + (err as Error).message);
+            new Notice("Restore failed: " + (error as Error).message);
           },
         );
       });
@@ -402,9 +402,9 @@ export class BlobVersionsModal extends Modal {
             new Notice("Restored " + this.path);
             this.close();
           },
-          (err) => {
+          (error) => {
             btn.disabled = false;
-            new Notice("Restore failed: " + (err as Error).message);
+            new Notice("Restore failed: " + (error as Error).message);
           },
         );
       });
@@ -570,12 +570,12 @@ export class OldCopyModal extends Modal {
 }
 
 /** An in-app yes/no question. The native `confirm()` takes the focus away from the Obsidian window. */
-export function ask(app: App, text: string, action: string): Promise<boolean> {
+export function ask(app: App, question: string, action: string): Promise<boolean> {
   return new Promise((resolve) => {
     let answer = false;
     const modal = new Modal(app);
 
-    modal.contentEl.createEl("p", { text });
+    modal.contentEl.createEl("p", { text: question });
     const row = modal.contentEl.createDiv({ cls: "modal-button-container" });
 
     row.createEl("button", { text: "Cancel" }).onclick = () => modal.close();

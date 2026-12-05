@@ -72,13 +72,13 @@ function cursorStyle(user: any): { color: string; colorLight: string; name: stri
   return { color, colorLight: user?.colorLight ?? color + "33", name: user?.name ?? "Anonymous" };
 }
 
-function decorateCursor(state: any, ydoc: YDoc.Doc, ytext: YDoc.Text, len: number, off: number): any[] {
-  const anchorPosition = YDoc.createAbsolutePositionFromRelativePosition(state.cursor.anchor, ydoc);
-  const headPosition = YDoc.createAbsolutePositionFromRelativePosition(state.cursor.head, ydoc);
+function decorateCursor(awarenessState: any, ydoc: YDoc.Doc, ytext: YDoc.Text, len: number, off: number): any[] {
+  const anchorPosition = YDoc.createAbsolutePositionFromRelativePosition(awarenessState.cursor.anchor, ydoc);
+  const headPosition = YDoc.createAbsolutePositionFromRelativePosition(awarenessState.cursor.head, ydoc);
 
   if (!anchorPosition || !headPosition || anchorPosition.type !== ytext || headPosition.type !== ytext) return [];
 
-  const { color, colorLight, name } = cursorStyle(state.user);
+  const { color, colorLight, name } = cursorStyle(awarenessState.user);
   const start = Math.min(len, Math.min(anchorPosition.index, headPosition.index) + off);
   const end = Math.min(len, Math.max(anchorPosition.index, headPosition.index) + off);
   const out: any[] = [];
@@ -93,10 +93,10 @@ function decorateCursor(state: any, ydoc: YDoc.Doc, ytext: YDoc.Text, len: numbe
 function remoteDecorations(awareness: Awareness, ydoc: YDoc.Doc, ytext: YDoc.Text, len: number, off: number): any[] {
   const decos: any[] = [];
 
-  awareness.getStates().forEach((state: any, id: number) => {
-    if (id === ydoc.clientID || !state.cursor?.anchor || !state.cursor?.head) return;
+  awareness.getStates().forEach((clientState: any, id: number) => {
+    if (id === ydoc.clientID || !clientState.cursor?.anchor || !clientState.cursor?.head) return;
 
-    decos.push(...decorateCursor(state, ydoc, ytext, len, off));
+    decos.push(...decorateCursor(clientState, ydoc, ytext, len, off));
   });
 
   return decos;
@@ -126,7 +126,7 @@ function remoteSelections(ytext: YDoc.Text, awareness: Awareness, fmLen: () => n
         this.decorations = Decoration.set(remoteDecorations(awareness, ydoc, ytext, update.state.doc.length, fmLen()), true);
       }
     },
-    { decorations: (val) => val.decorations },
+    { decorations: (pluginValue) => pluginValue.decorations },
   );
 }
 
@@ -172,13 +172,13 @@ function mirrorLocal(transaction: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text,
     let adj = 0;
 
     transaction.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
-      const text = ins.sliceString(0, ins.length, "\n");
+      const insertedText = ins.sliceString(0, ins.length, "\n");
 
       if (toA > fromA) ytext.delete(fromA - fmLen + adj, toA - fromA);
 
-      if (text.length) ytext.insert(fromA - fmLen + adj, text);
+      if (insertedText.length) ytext.insert(fromA - fmLen + adj, insertedText);
 
-      adj += text.length - (toA - fromA);
+      adj += insertedText.length - (toA - fromA);
     });
   }, EDITOR);
 

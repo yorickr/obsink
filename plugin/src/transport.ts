@@ -99,10 +99,10 @@ export class Transport {
     this.retry = setTimeout(() => void this.open(), delay);
   }
 
-  private authFailed(err: unknown): boolean {
-    if (!(err instanceof LoginRequired)) return false;
+  private authFailed(error: unknown): boolean {
+    if (!(error instanceof LoginRequired)) return false;
 
-    this.o.onLoginRequired?.(err);
+    this.o.onLoginRequired?.(error);
 
     return true;
   }
@@ -131,35 +131,35 @@ export class Transport {
 
     ws.onmessage = (messageEvent) => {
       this.lastSeen = Date.now();
-      const msg = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
+      const serverMessage = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
 
-      if (msg.t === "pong") return;
+      if (serverMessage.t === "pong") return;
 
-      if (msg.t === "reauthed") return this.scheduleReauth();
+      if (serverMessage.t === "reauthed") return this.scheduleReauth();
 
-      if (msg.t === "ready" && !this.ready) {
+      if (serverMessage.t === "ready" && !this.ready) {
         this.ready = true;
         this.attempt = 0;
         this.failsBeforeReady = 0;
         this.needFresh = false;
         this.startPing();
         this.scheduleReauth();
-        this.o.onMessage(msg);
+        this.o.onMessage(serverMessage);
         this.o.onOpen();
 
         return;
       }
 
-      if (msg.id !== undefined && msg.id !== "" && this.waiters.has(msg.id)) {
-        const waiter = this.waiters.get(msg.id)!;
+      if (serverMessage.id !== undefined && serverMessage.id !== "" && this.waiters.has(serverMessage.id)) {
+        const waiter = this.waiters.get(serverMessage.id)!;
 
-        this.waiters.delete(msg.id);
-        waiter.resolve(msg);
+        this.waiters.delete(serverMessage.id);
+        waiter.resolve(serverMessage);
 
         return;
       }
 
-      this.o.onMessage(msg);
+      this.o.onMessage(serverMessage);
     };
 
     const lost = () => {
@@ -221,13 +221,13 @@ export class Transport {
     return true;
   }
 
-  request(msg: Record<string, unknown>): Promise<any> {
+  request(requestMessage: Record<string, unknown>): Promise<any> {
     const id = String(++this.reqId);
 
     return new Promise((resolve, reject) => {
       this.waiters.set(id, { resolve, reject });
 
-      if (!this.send({ ...msg, id })) {
+      if (!this.send({ ...requestMessage, id })) {
         this.waiters.delete(id);
         reject(new Error("offline"));
       }
