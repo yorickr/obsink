@@ -19,8 +19,8 @@ class Caret extends WidgetType {
     super();
   }
   // eslint-disable-next-line id-length
-  eq(obj: Caret): boolean {
-    return obj.color === this.color && obj.name === this.name;
+  eq(caret: Caret): boolean {
+    return caret.color === this.color && caret.name === this.name;
   }
   toDOM(): HTMLElement {
     const span = document.createElement("span");
@@ -73,19 +73,19 @@ function cursorStyle(user: any): { color: string; colorLight: string; name: stri
 }
 
 function decorateCursor(state: any, ydoc: YDoc.Doc, ytext: YDoc.Text, len: number, off: number): any[] {
-  const first = YDoc.createAbsolutePositionFromRelativePosition(state.cursor.anchor, ydoc);
-  const hash = YDoc.createAbsolutePositionFromRelativePosition(state.cursor.head, ydoc);
+  const anchorPosition = YDoc.createAbsolutePositionFromRelativePosition(state.cursor.anchor, ydoc);
+  const headPosition = YDoc.createAbsolutePositionFromRelativePosition(state.cursor.head, ydoc);
 
-  if (!first || !hash || first.type !== ytext || hash.type !== ytext) return [];
+  if (!anchorPosition || !headPosition || anchorPosition.type !== ytext || headPosition.type !== ytext) return [];
 
   const { color, colorLight, name } = cursorStyle(state.user);
-  const start = Math.min(len, Math.min(first.index, hash.index) + off);
-  const end = Math.min(len, Math.max(first.index, hash.index) + off);
+  const start = Math.min(len, Math.min(anchorPosition.index, headPosition.index) + off);
+  const end = Math.min(len, Math.max(anchorPosition.index, headPosition.index) + off);
   const out: any[] = [];
 
   if (start !== end) out.push(Decoration.mark({ attributes: { style: `background-color: ${colorLight}` }, class: "cm-ySelection" }).range(start, end));
 
-  out.push(Decoration.widget({ widget: new Caret(color, name), side: hash.index - first.index > 0 ? 1 : -1 }).range(Math.min(len, hash.index + off)));
+  out.push(Decoration.widget({ widget: new Caret(color, name), side: headPosition.index - anchorPosition.index > 0 ? 1 : -1 }).range(Math.min(len, headPosition.index + off)));
 
   return out;
 }
@@ -121,9 +121,9 @@ function remoteSelections(ytext: YDoc.Text, awareness: Awareness, fmLen: () => n
       destroy() {
         awareness.off("change", this.listener);
       }
-      update(user3: ViewUpdate) {
-        publishCursor(awareness, ytext, user3, fmLen());
-        this.decorations = Decoration.set(remoteDecorations(awareness, ydoc, ytext, user3.state.doc.length, fmLen()), true);
+      update(update: ViewUpdate) {
+        publishCursor(awareness, ytext, update, fmLen());
+        this.decorations = Decoration.set(remoteDecorations(awareness, ydoc, ytext, update.state.doc.length, fmLen()), true);
       }
     },
     { decorations: (val) => val.decorations },
@@ -136,42 +136,42 @@ function deltaToChanges(delta: YDoc.YTextEvent["delta"], fmLen: number): { chang
   const changes: ChangeSpec[] = [];
   let pos = fmLen;
 
-  for (const dir2 of delta) {
-    if (dir2.retain !== undefined) pos += dir2.retain;
-    else if (dir2.insert !== undefined) changes.push({ from: pos, to: pos, insert: dir2.insert as string });
-    else if (dir2.delete !== undefined) {
-      changes.push({ from: pos, to: pos + dir2.delete, insert: "" });
-      pos += dir2.delete;
+  for (const dir of delta) {
+    if (dir.retain !== undefined) pos += dir.retain;
+    else if (dir.insert !== undefined) changes.push({ from: pos, to: pos, insert: dir.insert as string });
+    else if (dir.delete !== undefined) {
+      changes.push({ from: pos, to: pos + dir.delete, insert: "" });
+      pos += dir.delete;
     }
   }
 
   return { changes, pos };
 }
 
-function touchesFrontMatter(trace: Transaction, fmLen: number): boolean {
+function touchesFrontMatter(txn: Transaction, fmLen: number): boolean {
   let slow = false;
 
-  trace.changes.iterChanges((fromA) => {
+  txn.changes.iterChanges((fromA) => {
     if (fromA < fmLen || (fmLen === 0 && fromA < 4)) slow = true;
   });
 
-  return slow || (fmLen === 0 && trace.state.doc.sliceString(0, 3) === "---");
+  return slow || (fmLen === 0 && txn.state.doc.sliceString(0, 3) === "---");
 }
 
 /** Writes one local editor transaction into the doc. Returns the new front matter length. */
-function mirrorLocal(trace: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen: number): number {
-  if (touchesFrontMatter(trace, fmLen)) {
-    const text = trace.state.doc.toString();
+function mirrorLocal(txn: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen: number): number {
+  if (touchesFrontMatter(txn, fmLen)) {
+    const doc = txn.state.doc.toString();
 
-    applyFile(ydoc, "md", text, EDITOR);
+    applyFile(ydoc, "md", doc, EDITOR);
 
-    return splitNote(text).fmLen;
+    return splitNote(doc).fmLen;
   }
 
   ydoc.transact(() => {
     let adj = 0;
 
-    trace.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
+    txn.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
       const text = ins.sliceString(0, ins.length, "\n");
 
       if (toA > fromA) ytext.delete(fromA - fmLen + adj, toA - fromA);
@@ -185,11 +185,11 @@ function mirrorLocal(trace: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen
   return fmLen;
 }
 
-function installExtension(view: EditorView, event: Extension): void {
+function installExtension(view: EditorView, extension: Extension): void {
   try {
-    view.dispatch({ effects: bindingCompartment.reconfigure(event) });
+    view.dispatch({ effects: bindingCompartment.reconfigure(extension) });
   } catch {
-    view.dispatch({ effects: StateEffect.appendConfig.of(event) });
+    view.dispatch({ effects: StateEffect.appendConfig.of(extension) });
   }
 }
 
@@ -239,35 +239,35 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
     fmLen = replaceFromDoc(view, ydoc, ytext);
   };
 
-  const bodyObserver = (entry: YDoc.YTextEvent, trace3: YDoc.Transaction) => {
-    if (trace3.origin === EDITOR || !valid()) return;
+  const bodyObserver = (textEvent: YDoc.YTextEvent, txn: YDoc.Transaction) => {
+    if (txn.origin === EDITOR || !valid()) return;
 
-    const { changes, pos } = deltaToChanges(entry.delta, fmLen);
+    const { changes, pos } = deltaToChanges(textEvent.delta, fmLen);
 
     if (pos > view.state.doc.length) return syncAllFromDoc();
 
     view.dispatch({ changes, annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
   };
 
-  const fmObserver = (_: YDoc.YEvent<any>[], trace2: YDoc.Transaction) => {
-    if (trace2.origin === EDITOR || !valid()) return;
+  const fmObserver = (_: YDoc.YEvent<any>[], txn: YDoc.Transaction) => {
+    if (txn.origin === EDITOR || !valid()) return;
 
     fmLen = replaceFrontMatter(view, ydoc, fmLen);
   };
 
-  const onLocal = (user2: ViewUpdate) => {
-    if (!user2.docChanged || !valid()) return;
+  const onLocal = (update: ViewUpdate) => {
+    if (!update.docChanged || !valid()) return;
 
-    for (const trace of user2.transactions) {
-      if (!trace.docChanged || trace.annotation(fromRemote)) continue;
+    for (const txn of update.transactions) {
+      if (!txn.docChanged || txn.annotation(fromRemote)) continue;
 
       onActivity();
-      fmLen = mirrorLocal(trace, ydoc, ytext, fmLen);
+      fmLen = mirrorLocal(txn, ydoc, ytext, fmLen);
     }
   };
 
   const ext: Extension = [yRemoteSelectionsTheme, remoteSelections(ytext, awareness, () => fmLen), EditorView.updateListener.of(onLocal)];
-  const install = (event: Extension) => installExtension(view, event);
+  const install = (extension: Extension) => installExtension(view, extension);
 
   handle = {
     destroy() {
@@ -319,41 +319,41 @@ export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: E
         this.sync(url.view);
       }
       sync(view: EditorView) {
-        const err = engine();
+        const editorAttacher = engine();
         const path = pathOf(view);
 
-        if (path === this.path && (this.detach || this.attaching || !err)) return;
+        if (path === this.path && (this.detach || this.attaching || !editorAttacher)) return;
 
         if (path === this.path && this.path === null) return;
 
         this.teardown();
         this.path = path;
 
-        if (!err || !path || !path.endsWith(".md")) return;
+        if (!editorAttacher || !path || !path.endsWith(".md")) return;
 
-        const time = ++this.token;
-        const stillValid = () => time === this.token && pathOf(view) === path;
+        const token = ++this.token;
+        const stillValid = () => token === this.token && pathOf(view) === path;
 
         this.attaching = true;
-        void err
+        void editorAttacher
           .attachEditor(path, view, user(), stillValid)
           .then((data) => {
-            if (time !== this.token) return data?.();
+            if (token !== this.token) return data?.();
 
             this.attaching = false;
             this.detach = data;
           })
           .catch(() => {
-            if (time === this.token) this.attaching = false;
+            if (token === this.token) this.attaching = false;
           });
       }
       teardown() {
         this.token++;
         this.attaching = false;
-        const dir = this.detach;
+        const detach = this.detach;
 
         this.detach = null;
-        dir?.();
+        detach?.();
       }
       destroy() {
         this.teardown();

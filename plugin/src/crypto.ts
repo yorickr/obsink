@@ -63,13 +63,13 @@ export class SodiumCodec implements Codec {
     return new SodiumCodec(master);
   }
 
-  useFixedNonceForTests(num: Uint8Array): void {
-    this.fixedNonce = num;
+  useFixedNonceForTests(bytes: Uint8Array): void {
+    this.fixedNonce = bytes;
   }
 
-  seal(kind: SealKind, id: string, data: Uint8Array): Uint8Array {
+  seal(sealKind: SealKind, id: string, bytes: Uint8Array): Uint8Array {
     const nonce = this.fixedNonce ?? sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-    const content = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(data, `${kind}:${id}`, null, nonce, this.contentKey);
+    const content = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(bytes, `${sealKind}:${id}`, null, nonce, this.contentKey);
     const out = new Uint8Array(1 + nonce.length + content.length);
 
     out[0] = VERSION;
@@ -79,12 +79,12 @@ export class SodiumCodec implements Codec {
     return out;
   }
 
-  open(kind: SealKind, id: string, data: Uint8Array): Uint8Array {
-    if (data.length < 1 + 24 + 16 || data[0] !== VERSION) throw new Error("bad envelope");
+  open(sealKind: SealKind, id: string, bytes: Uint8Array): Uint8Array {
+    if (bytes.length < 1 + 24 + 16 || bytes[0] !== VERSION) throw new Error("bad envelope");
 
-    const nonce = data.subarray(1, 25);
+    const nonce = bytes.subarray(1, 25);
 
-    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, data.subarray(25), `${kind}:${id}`, nonce, this.contentKey);
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, bytes.subarray(25), `${sealKind}:${id}`, nonce, this.contentKey);
   }
 
   pathKey(path: string): string {

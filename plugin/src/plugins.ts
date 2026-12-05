@@ -33,7 +33,7 @@ export class PluginReloader implements PluginHooks {
   }
 
   destroy(): void {
-    for (const time2 of this.timers.values()) clearTimeout(time2);
+    for (const timeout of this.timers.values()) clearTimeout(timeout);
 
     this.timers.clear();
   }
@@ -43,9 +43,9 @@ export class PluginReloader implements PluginHooks {
   }
 
   private has(...names: string[]): boolean {
-    const permission = this.pluginManager;
+    const pluginManager = this.pluginManager;
 
-    return !!permission && names.every((name) => typeof permission[name] === "function");
+    return !!pluginManager && names.every((name) => typeof pluginManager[name] === "function");
   }
 
   private running(id: string): boolean {
@@ -53,9 +53,9 @@ export class PluginReloader implements PluginHooks {
   }
 
   private schedule(key: string, func: () => Promise<void>, millis = SETTLE_MS): void {
-    const item = this.timers.get(key);
+    const timeout = this.timers.get(key);
 
-    if (item) clearTimeout(item);
+    if (timeout) clearTimeout(timeout);
 
     this.timers.set(
       key,
@@ -134,14 +134,14 @@ export class PluginReloader implements PluginHooks {
   /** With plugin code sync on: enables the installed plugins that run here, disables the others,
    *  and writes `community-plugins.json` with the running set. With it off: does nothing. */
   private async syncEnabled(): Promise<void> {
-    const str2 = this.settings();
+    const settings = this.settings();
 
-    if (!str2.syncPluginCode) return;
+    if (!settings.syncPluginCode) return;
 
     if (!this.has("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded("community plugins");
 
     await this.pluginManager.loadManifests();
-    const want = new Set(Object.keys(this.pluginManager.manifests ?? {}).filter((id) => id !== this.selfId && str2.runs(id)));
+    const want = new Set(Object.keys(this.pluginManager.manifests ?? {}).filter((id) => id !== this.selfId && settings.runs(id)));
 
     await this.applyRunning(want);
     want.add(this.selfId);
@@ -168,9 +168,9 @@ export class PluginReloader implements PluginHooks {
 
   private settingsTabOpen(id: string): boolean {
     try {
-      const str = (this.app as any).setting;
+      const setting = (this.app as any).setting;
 
-      return str?.activeTab?.id === id && !!str.containerEl?.isConnected;
+      return setting?.activeTab?.id === id && !!setting.containerEl?.isConnected;
     } catch {
       return false;
     }
@@ -220,9 +220,9 @@ export class PluginReloader implements PluginHooks {
   }
 
   private runAppReload(): void {
-    const ctx = (this.app as any).commands;
+    const commands = (this.app as any).commands;
 
-    if (typeof ctx?.executeCommandById === "function" && ctx.executeCommandById("app:reload")) return;
+    if (typeof commands?.executeCommandById === "function" && commands.executeCommandById("app:reload")) return;
 
     this.restartNeeded("app settings");
   }

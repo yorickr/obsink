@@ -14,9 +14,9 @@ export type PluginOverride = "on" | "off";
 export function runsHere(id: string, shared: ReadonlySet<string>, overrides: Record<string, PluginOverride>, blocked = false): boolean {
   if (blocked) return false;
 
-  const obj = overrides[id];
+  const pluginOverride = overrides[id];
 
-  return obj === "on" || (obj !== "off" && shared.has(id));
+  return pluginOverride === "on" || (pluginOverride !== "off" && shared.has(id));
 }
 
 export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
@@ -45,22 +45,22 @@ const PER_DEVICE = new Set([
 
 const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);
 
-export function enableTypes(...time: FileType[]): void {
-  for (const item of time) SUPPORTED.add(item);
+export function enableTypes(...fileTypes: FileType[]): void {
+  for (const fileType of fileTypes) SUPPORTED.add(fileType);
 }
 
 export function classify(rawPath: string, opts: ClassifyOptions): Classified | null {
-  let path5: string;
+  let path: string;
 
   try {
-    path5 = normalizePath(rawPath);
+    path = normalizePath(rawPath);
   } catch {
     return null;
   }
 
-  const res = classifyInner(path5, opts);
+  const classified = classifyInner(path, opts);
 
-  return res && SUPPORTED.has(res.type) ? res : null;
+  return classified && SUPPORTED.has(classified.type) ? classified : null;
 }
 
 const BY_EXTENSION = new Map<string, Classified>([
@@ -74,17 +74,17 @@ const BY_EXTENSION = new Map<string, Classified>([
 
 const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db"]);
 
-function classifyInner(path4: string, opts: ClassifyOptions): Classified | null {
-  const segs = path4.split("/");
-  const name = segs[segs.length - 1];
+function classifyInner(path: string, opts: ClassifyOptions): Classified | null {
+  const segs = path.split("/");
+  const seg = segs[segs.length - 1];
 
-  if (IGNORED_NAMES.has(name) || name.endsWith(".tmp")) return null;
+  if (IGNORED_NAMES.has(seg) || seg.endsWith(".tmp")) return null;
 
-  if (segs[0] === ".obsidian") return classifyConfig(path4, segs, opts);
+  if (segs[0] === ".obsidian") return classifyConfig(path, segs, opts);
 
-  if (segs.some((text2) => text2.startsWith("."))) return null;
+  if (segs.some((text) => text.startsWith("."))) return null;
 
-  return BY_EXTENSION.get(extOf(path4)) ?? { type: "blob", format: null };
+  return BY_EXTENSION.get(extOf(path)) ?? { type: "blob", format: null };
 }
 
 function classifyPlugin(segs: string[], opts: ClassifyOptions): Classified | null {
@@ -99,12 +99,12 @@ function classifyPlugin(segs: string[], opts: ClassifyOptions): Classified | nul
   return opts.pluginSync(id) ? { type: "blob", format: null } : null;
 }
 
-function classifyConfig(path3: string, segs: string[], opts: ClassifyOptions): Classified | null {
-  if (PER_DEVICE.has(path3)) return null;
+function classifyConfig(path: string, segs: string[], opts: ClassifyOptions): Classified | null {
+  if (PER_DEVICE.has(path)) return null;
 
   if (segs[1] === "plugins") return classifyPlugin(segs, opts);
 
-  const ext = extOf(path3);
+  const ext = extOf(path);
 
   if (ext === "json" && (segs.length === 2 || segs[1] === "themes")) return { type: "config", format: "json" };
 
@@ -114,15 +114,15 @@ function classifyConfig(path3: string, segs: string[], opts: ClassifyOptions): C
 }
 
 /** A file in a plugin folder other than `data.json`: part of the plugin bundle. */
-export function pluginFileOf(path2: string): { id: string; file: string } | null {
-  const match = /^\.obsidian\/plugins\/([^/]+)\/(.+)$/.exec(path2);
+export function pluginFileOf(path: string): { id: string; file: string } | null {
+  const match = /^\.obsidian\/plugins\/([^/]+)\/(.+)$/.exec(path);
 
   return match && match[1] !== PLUGIN_ID && match[2] !== "data.json" ? { id: match[1], file: match[2] } : null;
 }
 
 /** The plugin ID of `.obsidian/plugins/<id>/data.json`. */
 export function pluginSettingsOf(path: string): string | null {
-  const msg = /^\.obsidian\/plugins\/([^/]+)\/data\.json$/.exec(path);
+  const match = /^\.obsidian\/plugins\/([^/]+)\/data\.json$/.exec(path);
 
-  return msg && msg[1] !== PLUGIN_ID ? msg[1] : null;
+  return match && match[1] !== PLUGIN_ID ? match[1] : null;
 }

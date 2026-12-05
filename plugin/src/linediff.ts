@@ -19,8 +19,8 @@ function splitLines(text: string): string[] {
   return lines;
 }
 
-function charFor(num2: number): string {
-  return String.fromCharCode(num2 < 0xd800 ? num2 : num2 + 0x800);
+function charFor(num: number): string {
+  return String.fromCharCode(num < 0xd800 ? num : num + 0x800);
 }
 
 function indexFor(chunk: string): number {
@@ -37,15 +37,15 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   const encode = (lines: string[]): string | null => {
     let out = "";
 
-    for (const line2 of lines) {
-      let id = ids.get(line2);
+    for (const line of lines) {
+      let id = ids.get(line);
 
       if (id === undefined) {
         if (table.length >= MAX_UNIQUE) return null;
 
         id = table.length;
-        ids.set(line2, id);
-        table.push(line2);
+        ids.set(line, id);
+        table.push(line);
       }
 
       out += charFor(id);
@@ -53,26 +53,26 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
 
     return out;
   };
-  const entryA = encode(left);
-  const entryB = encode(right);
+  const encodedLeft = encode(left);
+  const encodedRight = encode(right);
 
-  if (entryA === null || entryB === null) {
+  if (encodedLeft === null || encodedRight === null) {
     return [...left.map((text): DiffLine => ({ "op": "remove", text })), ...right.map((text): DiffLine => ({ "op": "add", text }))];
   }
 
   const out: DiffLine[] = [];
 
-  for (const [operation, chars] of diff(entryA, entryB)) {
-    const kind: DiffOp = operation === diff.EQUAL ? "equal" : operation === diff.DELETE ? "remove" : "add";
+  for (const [operation, chars] of diff(encodedLeft, encodedRight)) {
+    const diffOp: DiffOp = operation === diff.EQUAL ? "equal" : operation === diff.DELETE ? "remove" : "add";
 
-    for (const ctx of chars) out.push({ "op": kind, text: table[indexFor(ctx)] });
+    for (const char of chars) out.push({ "op": diffOp, text: table[indexFor(char)] });
   }
 
   return out;
 }
 
 export function hasChanges(lines: DiffLine[]): boolean {
-  return lines.some((list) => list.op !== "equal");
+  return lines.some((line) => line.op !== "equal");
 }
 
 interface Hunk {
@@ -139,7 +139,7 @@ export function merge3(base: string, ours: string, theirs: string): string | nul
   if (ours === base) return theirs;
 
   const baseLines = splitLines(base);
-  const hunks = [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((first, second) => first.start - second.start || first.end - second.end);
+  const hunks = [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((hunk, second) => hunk.start - second.start || hunk.end - second.end);
   const out: string[] = [];
   let pos = 0;
 

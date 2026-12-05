@@ -1,16 +1,16 @@
 import diff from "fast-diff";
 import type * as YDoc from "yjs";
 
-export function b64enc(bytes2: Uint8Array): string {
-  let text5 = "";
+export function b64enc(bytes: Uint8Array): string {
+  let text = "";
 
-  for (let i = 0; i < bytes2.length; i += 0x8000) text5 += String.fromCharCode(...bytes2.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
 
-  return btoa(text5);
+  return btoa(text);
 }
 
-export function b64dec(text4: string): Uint8Array {
-  const bin = atob(text4);
+export function b64dec(text: string): Uint8Array {
+  const bin = atob(text);
   const out = new Uint8Array(bin.length);
 
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -19,19 +19,19 @@ export function b64dec(text4: string): Uint8Array {
 }
 
 export function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (right) => right.toString(16).padStart(2, "0")).join("");
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function fromHex(text3: string): Uint8Array {
-  const out = new Uint8Array(text3.length / 2);
+export function fromHex(text: string): Uint8Array {
+  const out = new Uint8Array(text.length / 2);
 
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(text3.slice(i * 2, i * 2 + 2), 16);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16);
 
   return out;
 }
 
-export async function sha256Hex(data: Uint8Array): Promise<string> {
-  const buf = new Uint8Array(data).buffer as ArrayBuffer;
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const buf = new Uint8Array(bytes).buffer as ArrayBuffer;
 
   return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
 }
@@ -40,21 +40,21 @@ export function newFileId(): string {
   return toHex(crypto.getRandomValues(new Uint8Array(16)));
 }
 
-export function fastHash(text2: string): string {
-  let hashOne = 0xdeadbeef;
-  let hashTwo = 0x41c6ce57;
+export function fastHash(text: string): string {
+  let hashLow = 0xdeadbeef;
+  let hashHigh = 0x41c6ce57;
 
-  for (let i = 0; i < text2.length; i++) {
-    const change = text2.charCodeAt(i);
+  for (let i = 0; i < text.length; i++) {
+    const change = text.charCodeAt(i);
 
-    hashOne = Math.imul(hashOne ^ change, 2654435761);
-    hashTwo = Math.imul(hashTwo ^ change, 1597334677);
+    hashLow = Math.imul(hashLow ^ change, 2654435761);
+    hashHigh = Math.imul(hashHigh ^ change, 1597334677);
   }
 
-  hashOne = Math.imul(hashOne ^ (hashOne >>> 16), 2246822507) ^ Math.imul(hashTwo ^ (hashTwo >>> 13), 3266489909);
-  hashTwo = Math.imul(hashTwo ^ (hashTwo >>> 16), 2246822507) ^ Math.imul(hashOne ^ (hashOne >>> 13), 3266489909);
+  hashLow = Math.imul(hashLow ^ (hashLow >>> 16), 2246822507) ^ Math.imul(hashHigh ^ (hashHigh >>> 13), 3266489909);
+  hashHigh = Math.imul(hashHigh ^ (hashHigh >>> 16), 2246822507) ^ Math.imul(hashLow ^ (hashLow >>> 13), 3266489909);
 
-  return (4294967296 * (2097151 & hashTwo) + (hashOne >>> 0)).toString(36) + ":" + text2.length;
+  return (4294967296 * (2097151 & hashHigh) + (hashLow >>> 0)).toString(36) + ":" + text.length;
 }
 
 export function deepEqual(first: unknown, second: unknown): boolean {
@@ -64,12 +64,12 @@ export function deepEqual(first: unknown, second: unknown): boolean {
 
   if (Array.isArray(first) !== Array.isArray(second)) return false;
 
-  const keyA = Object.keys(first as object);
-  const keyB = Object.keys(second as object);
+  const keysFirst = Object.keys(first as object);
+  const keysSecond = Object.keys(second as object);
 
-  if (keyA.length !== keyB.length) return false;
+  if (keysFirst.length !== keysSecond.length) return false;
 
-  return keyA.every((key) => deepEqual((first as Record<string, unknown>)[key], (second as Record<string, unknown>)[key]));
+  return keysFirst.every((key) => deepEqual((first as Record<string, unknown>)[key], (second as Record<string, unknown>)[key]));
 }
 
 const DIFF_LIMIT = 400_000;

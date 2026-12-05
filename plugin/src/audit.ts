@@ -48,9 +48,9 @@ const FIELD_MAX = 400;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-export function sealAudit(codec: Codec, file: AuditFields, app: string | undefined): string {
-  const clip = (str: string | undefined) => (str === undefined ? undefined : str.slice(0, FIELD_MAX));
-  const body = { ...file, path: clip(file.path), message: clip(file.message), app: clip(app) };
+export function sealAudit(codec: Codec, auditFields: AuditFields, app: string | undefined): string {
+  const clip = (text: string | undefined) => (text === undefined ? undefined : text.slice(0, FIELD_MAX));
+  const body = { ...auditFields, path: clip(auditFields.path), message: clip(auditFields.message), app: clip(app) };
 
   return b64enc(codec.seal("audit", "audit", enc.encode(JSON.stringify(body))));
 }
@@ -58,58 +58,58 @@ export function sealAudit(codec: Codec, file: AuditFields, app: string | undefin
 /** Decrypts audit rows. A conflict names the device that last wrote the file it lost to. */
 const PAYLOAD_KEYS = ["path", "message", "doc", "seq", "upto", "other", "app"] as const;
 
-function applyPayload(event: AuditEntry, payload: string, codec: Codec, writer: Map<string, string>, nameOf: (id: string) => string): void {
+function applyPayload(entry: AuditEntry, payload: string, codec: Codec, writer: Map<string, string>, nameOf: (id: string) => string): void {
   try {
     const part = JSON.parse(dec.decode(codec.open("audit", "audit", b64dec(payload))));
 
-    for (const key of PAYLOAD_KEYS) if (part[key] !== undefined) (event as any)[key] = part[key];
+    for (const key of PAYLOAD_KEYS) if (part[key] !== undefined) (entry as any)[key] = part[key];
 
-    const wrt = event.other ? writer.get(event.other) : undefined;
+    const writerId = entry.other ? writer.get(entry.other) : undefined;
 
-    if (wrt) event.otherDevice = nameOf(wrt);
+    if (writerId) entry.otherDevice = nameOf(writerId);
   } catch {
-    event.unreadable = true;
+    entry.unreadable = true;
   }
 }
 
 export function openAudit(codec: Codec, rows: AuditRow[], devices: { id: string; name: string }[]): AuditEntry[] {
-  const names = new Map(devices.map((dir) => [dir.id, dir.name]));
+  const names = new Map(devices.map((device) => [device.id, device.name]));
   const nameOf = (id: string) => names.get(id) ?? id;
   const writer = new Map<string, string>();
 
-  for (const result of rows) if (result.kind === "index_put" && result.doc) writer.set(result.doc, result.device);
+  for (const row of rows) if (row.kind === "index_put" && row.doc) writer.set(row.doc, row.device);
 
-  return rows.map((res) => {
-    const event: AuditEntry = { id: res.id, time: res.time * 1000, device: res.device, deviceName: nameOf(res.device), kind: res.kind };
+  return rows.map((row) => {
+    const entry: AuditEntry = { id: row.id, time: row.time * 1000, device: row.device, deviceName: nameOf(row.device), kind: row.kind };
 
-    if (res.doc !== undefined) event.doc = res.doc;
+    if (row.doc !== undefined) entry.doc = row.doc;
 
-    if (res.seq !== undefined) event.seq = res.seq;
+    if (row.seq !== undefined) entry.seq = row.seq;
 
-    if (res.size !== undefined) event.size = res.size;
+    if (row.size !== undefined) entry.size = row.size;
 
-    if (res.payload !== undefined) applyPayload(event, res.payload, codec, writer, nameOf);
+    if (row.payload !== undefined) applyPayload(entry, row.payload, codec, writer, nameOf);
 
-    return event;
+    return entry;
   });
 }
 
-export function auditText(err: AuditEntry): string {
-  const parts = [new Date(err.time).toLocaleString(), err.deviceName, err.kind];
+export function auditText(entry: AuditEntry): string {
+  const parts = [new Date(entry.time).toLocaleString(), entry.deviceName, entry.kind];
 
-  if (err.path) parts.push(err.path);
+  if (entry.path) parts.push(entry.path);
 
-  if (err.doc && !err.path) parts.push(err.doc);
+  if (entry.doc && !entry.path) parts.push(entry.doc);
 
-  if (err.seq !== undefined) parts.push(`seq ${err.seq}`);
+  if (entry.seq !== undefined) parts.push(`seq ${entry.seq}`);
 
-  if (err.size !== undefined) parts.push(`${err.size} bytes`);
+  if (entry.size !== undefined) parts.push(`${entry.size} bytes`);
 
-  if (err.message) parts.push(err.message);
+  if (entry.message) parts.push(entry.message);
 
-  if (err.otherDevice) parts.push(`other device ${err.otherDevice}`);
+  if (entry.otherDevice) parts.push(`other device ${entry.otherDevice}`);
 
-  if (err.unreadable) parts.push("(cannot decrypt)");
+  if (entry.unreadable) parts.push("(cannot decrypt)");
 
   return parts.join("  ");
 }
