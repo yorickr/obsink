@@ -234,3 +234,25 @@ describe("auth expiry while offline", () => {
     expect(a.engine.summary().unsynced).toBe(0);
   });
 });
+
+describe("write_skips_when_disk_changed", () => {
+  it("keeps a local edit made between read and write, then reconciles again", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("race.md", "top\n\nmiddle\n\nbottom\n");
+    await waitFor(() => b.fs.text("race.md") === "top\n\nmiddle\n\nbottom\n" && indexed(b, "race.md"), "base on B");
+    await settle(300);
+    const edited = "top\n\nmiddle\n\nbottom\n\nlocal edit\n";
+    let raced = false;
+    const before = a.fs.writes.length;
+    a.fs.beforeWrite = (p) => {
+      raced = true;
+      a.fs.userWrite(p, edited);
+    };
+    b.fs.userWrite("race.md", "remote edit\n\ntop\n\nmiddle\n\nbottom\n");
+    await waitFor(() => raced, "write raced on A");
+    await settle(1500);
+    expect(a.fs.text("race.md")).toContain("local edit");
+    expect(a.fs.writes.slice(before)).not.toContain("race.md");
+    await waitFor(() => b.fs.text("race.md") === a.fs.text("race.md"), "A and B converge");
+  });
+});
