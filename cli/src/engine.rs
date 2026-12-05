@@ -120,22 +120,22 @@ impl Rec {
         }
     }
 
-    fn from_row(r: FileRow) -> Option<Rec> {
-        let ftype = FileType::parse(&r.ftype)?;
+    fn from_row(res: FileRow) -> Option<Rec> {
+        let ftype = FileType::parse(&res.ftype)?;
         Some(Rec {
-            format: format_for(&r.path, ftype),
-            file: r.file,
+            format: format_for(&res.path, ftype),
+            file: res.file,
             ftype,
-            path: r.path,
-            path_key: r.path_key,
-            blob: r.blob,
-            deleted: r.deleted,
-            rev: r.rev,
-            last_hash: r.last_hash,
-            mtime_ms: r.mtime_ms,
-            size: r.size as u64,
-            synced_blob: r.synced_blob,
-            blob_pending: r.blob_pending,
+            path: res.path,
+            path_key: res.path_key,
+            blob: res.blob,
+            deleted: res.deleted,
+            rev: res.rev,
+            last_hash: res.last_hash,
+            mtime_ms: res.mtime_ms,
+            size: res.size as u64,
+            synced_blob: res.synced_blob,
+            blob_pending: res.blob_pending,
         })
     }
 }
@@ -266,43 +266,161 @@ pub struct Engine {
     next_scan: Instant,
 }
 
+fn load_client_id(store: &Store) -> Result<u64> {
+    if let Some(client) = store
+        .meta_get("client_id")?
+        .and_then(|val| val.parse::<u64>().ok())
+    {
+        return Ok(client);
+    }
+    let client = (rand::random::<u32>() as u64).max(1);
+    store.meta_set("client_id", &client.to_string())?;
+    Ok(client)
+}
+
+struct Channels {
+    net_rx: mpsc::UnboundedReceiver<Event>,
+    fs_rx: mpsc::UnboundedReceiver<FsEvent>,
+    blob_rx: mpsc::UnboundedReceiver<BlobDone>,
+    tick: tokio::time::Interval,
+    shutdown: watch::Receiver<bool>,
+}
+
+#[derive(Default)]
+struct FirstSyncCounts {
+    upload: usize,
+    old: usize,
+    ask: usize,
+    different: usize,
+}
+
+fn print_first_sync(counts: &FirstSyncCounts, both: usize, download: usize) {
+    eprintln!("First sync of a folder that already has files:");
+    eprintln!("  to upload:      {}", counts.upload);
+    eprintln!("  to download:    {download}");
+    eprintln!("  same path on both sides: {both}");
+    eprintln!("  old copies (moved on the server), removed here: {}", counts.old);
+    eprintln!(
+        "  maybe old copies (deleted on the server), kept until you decide: {}",
+        counts.ask
+    );
+    eprintln!(
+        "  deleted on the server, different here, uploaded as new: {}",
+        counts.different
+    );
+    eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
+}
+
+fn new_local_rec(id: &str, path: &str, client: &Classified, stat: &Stat, path_key: String) -> Rec {
+    Rec {
+        file: id.to_string(),
+        ftype: client.ftype,
+        format: client.format,
+        path: path.to_string(),
+        path_key,
+        blob: None,
+        deleted: false,
+        rev: 0,
+        last_hash: None,
+        mtime_ms: stat.mtime_ms,
+        size: stat.size,
+        synced_blob: None,
+        blob_pending: false,
+    }
+}
+
+type FreshFile = (String, Classified, Stat);
+
+enum Pass {
+    Retry,
+    Skip,
+    Done,
+}
+
+async fn fetch_blob(
+    api: &crate::transport::Api,
+    codec: &Codec,
+    blob: &str,
+    file: &str,
+    budget: &Arc<Semaphore>,
+) -> Result<(String, Vec<u8>)> {
+    let data = api.get_blob_budgeted(blob, budget, BLOB_BUDGET_KB).await?;
+    if sha256_hex(&data.0) != blob {
+        bail!("blob hash mismatch");
+    }
+    let plain = codec
+        .open_vec(Kind::Blob, file, data.0)
+        .map_err(|err| anyhow!("{err}"))?;
+    drop(data.1);
+    Ok((sha256_hex(&plain), plain))
+}
+
+fn mark_snapshot(state: &mut DocState, applied: bool, upto: i64) {
+    if applied {
+        state.broken = false;
+        state.seq = state.seq.max(upto);
+        state.has_cursor = true;
+        state.snap_upto = upto;
+    } else {
+        state.broken = true;
+    }
+}
+
+fn debug_msg(args: std::fmt::Arguments) {
+    tracing::debug!("{args}");
+}
+
+fn warn_msg(args: std::fmt::Arguments) {
+    tracing::warn!("{args}");
+}
+
+fn info_msg(args: std::fmt::Arguments) {
+    tracing::info!("{args}");
+}
+
+fn warn_err(err: &anyhow::Error) {
+    tracing::warn!("{err:#}");
+}
+
+fn debug_err(err: &anyhow::Error) {
+    tracing::debug!("{err:#}");
+}
+
+fn is_fatal(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Fatal>().is_some()
+}
+
+type FileMaps = (HashMap<String, Rec>, HashMap<String, String>);
+
+fn load_files(store: &Store) -> Result<FileMaps> {
+    let mut files = HashMap::new();
+    let mut by_key = HashMap::new();
+    for row in store.files()? {
+        if let Some(rec) = Rec::from_row(row) {
+            if !rec.deleted {
+                by_key.insert(rec.path_key.clone(), rec.file.clone());
+            }
+            files.insert(rec.file.clone(), rec);
+        }
+    }
+    Ok((files, by_key))
+}
+
 impl Engine {
     pub fn new(cfg: EngineCfg) -> Result<Engine> {
         let root = Root::open(&cfg.root)
             .with_context(|| format!("cannot open folder {}", cfg.root.display()))?;
         let store = Store::open(&cfg.state_db)?;
-        let client_id = match store
-            .meta_get("client_id")?
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            Some(c) => c,
-            None => {
-                let c = (rand::random::<u32>() as u64).max(1);
-                store.meta_set("client_id", &c.to_string())?;
-                c
-            }
-        };
+        let client_id = load_client_id(&store)?;
         let first_run = store.meta_get("initialized")?.is_none();
         if first_run && store.meta_get("enrolled_ms")?.is_none() {
             store.meta_set("enrolled_ms", &now_ms().to_string())?;
         }
         let enrolled_ms = store
             .meta_get("enrolled_ms")?
-            .and_then(|v| v.parse::<i64>().ok());
-        let mut files = HashMap::new();
-        let mut by_key = HashMap::new();
-        let mut pending_idx = HashSet::new();
-        for r in store.files()? {
-            if let Some(rec) = Rec::from_row(r) {
-                if !rec.deleted {
-                    by_key.insert(rec.path_key.clone(), rec.file.clone());
-                }
-                files.insert(rec.file.clone(), rec);
-            }
-        }
-        for f in store.pending("index_put")? {
-            pending_idx.insert(f);
-        }
+            .and_then(|val| val.parse::<i64>().ok());
+        let (files, by_key) = load_files(&store)?;
+        let pending_idx: HashSet<String> = store.pending("index_put")?.into_iter().collect();
         let index_rev = store.meta_int("index_rev")?;
         let (blob_tx, blob_rx) = mpsc::unbounded_channel();
         let slots = cfg.max_parallel.max(1);
@@ -347,8 +465,8 @@ impl Engine {
 
     pub async fn run(
         mut self,
-        mut fs_rx: mpsc::UnboundedReceiver<FsEvent>,
-        mut shutdown: watch::Receiver<bool>,
+        fs_rx: mpsc::UnboundedReceiver<FsEvent>,
+        shutdown: watch::Receiver<bool>,
     ) -> Result<()> {
         if !self.cfg.root.is_dir() {
             return fatal(
@@ -356,7 +474,7 @@ impl Engine {
                 format!("folder {} does not exist", self.cfg.root.display()),
             );
         }
-        let (net_tx, mut net_rx) = mpsc::unbounded_channel();
+        let (net_tx, net_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = watch::channel(false);
         let conn_task = tokio::spawn(run_connection(
             self.cfg.base_url.clone(),
@@ -364,40 +482,32 @@ impl Engine {
             net_tx,
             stop_rx,
         ));
-        let mut blob_rx = self.blob_rx.take().expect("blob rx");
+        let blob_rx = self.blob_rx.take().expect("blob rx");
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         self.set_state("offline");
         if self.ready
-            && let Err(e) = self.scan_inner(true).await
+            && let Err(err) = self.scan_inner(true).await
         {
-            if e.downcast_ref::<Fatal>().is_some() {
-                return Err(e);
+            if is_fatal(&err) {
+                return Err(err);
             }
-            tracing::warn!("startup scan failed: {e:#}");
+            tracing::warn!("startup scan failed: {err:#}");
         }
-        let result: Result<()> = loop {
-            let step: Result<()> = tokio::select! {
-                Some(ev) = net_rx.recv() => self.on_net(ev).await,
-                Some(ev) = fs_rx.recv() => self.on_fs(ev).await,
-                Some(done) = blob_rx.recv() => self.on_blob_done(done).await,
-                _ = tick.tick() => self.on_tick().await,
-                _ = shutdown.changed() => {
-                    self.shutdown_flush().await;
-                    break Ok(());
-                }
-            };
-            if let Err(e) = step {
-                if e.downcast_ref::<Fatal>().is_some() {
-                    break Err(e);
-                }
-                tracing::warn!("{e:#}");
-                self.audit_error(format!("{e:#}"));
-            }
-            self.flush_audit().await;
-            if self.cfg.once && self.is_idle() {
-                self.flush_audit().await;
+        let mut chans = Channels {
+            net_rx,
+            fs_rx,
+            blob_rx,
+            tick,
+            shutdown,
+        };
+        let result = loop {
+            let Some(step) = self.next_step(&mut chans).await else {
+                self.shutdown_flush().await;
                 break Ok(());
+            };
+            if let Some(done) = self.after_step(step).await {
+                break done;
             }
         };
         let _ = stop_tx.send(true);
@@ -406,8 +516,37 @@ impl Engine {
         result
     }
 
-    fn set_state(&self, s: &str) {
-        let _ = self.store.meta_set("conn_state", s);
+    /// Waits for the next event and handles it. Returns None on shutdown.
+    async fn next_step(&mut self, chans: &mut Channels) -> Option<Result<()>> {
+        let step = tokio::select! {
+            Some(event) = chans.net_rx.recv() => self.on_net(event).await,
+            Some(event) = chans.fs_rx.recv() => self.on_fs(event).await,
+            Some(done) = chans.blob_rx.recv() => self.on_blob_done(done).await,
+            _ = chans.tick.tick() => self.on_tick().await,
+            _ = chans.shutdown.changed() => return None,
+        };
+        Some(step)
+    }
+
+    /// Reports a step error and flushes the audit queue. Returns the final result when the loop must end.
+    async fn after_step(&mut self, step: Result<()>) -> Option<Result<()>> {
+        if let Err(err) = step {
+            if is_fatal(&err) {
+                return Some(Err(err));
+            }
+            warn_err(&err);
+            self.audit_error(format!("{err:#}"));
+        }
+        self.flush_audit().await;
+        if self.cfg.once && self.is_idle() {
+            self.flush_audit().await;
+            return Some(Ok(()));
+        }
+        None
+    }
+
+    fn set_state(&self, text: &str) {
+        let _ = self.store.meta_set("conn_state", text);
     }
 
     fn is_idle(&self) -> bool {
@@ -420,88 +559,102 @@ impl Engine {
             && self
                 .store
                 .pending("blob_up")
-                .map(|p| p.is_empty())
+                .map(|path| path.is_empty())
                 .unwrap_or(false)
             && self.store.dirty_docs().is_ok_and(|ids| {
                 ids.iter()
-                    .all(|id| self.files.get(id).is_some_and(|r| r.rev == 0))
+                    .all(|id| self.files.get(id).is_some_and(|res| res.rev == 0))
             })
             && (self.cfg.action.is_none() || self.action_done)
     }
 
-    async fn on_net(&mut self, ev: Event) -> Result<()> {
-        match ev {
+    async fn on_connected(&mut self, conn: Arc<Conn>, server_rev: i64, epoch: &str) -> Result<()> {
+        tracing::info!("connected");
+        self.ever_connected = true;
+        self.conn = Some(conn);
+        self.set_state("connected");
+        self.flush_audit().await;
+        let outcome = self.resync(server_rev, epoch).await;
+        self.finish_resync(outcome)
+    }
+
+    fn finish_resync(&mut self, outcome: Result<()>) -> Result<()> {
+        match outcome {
+            Ok(()) => {
+                self.synced_once = true;
+                let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
+                tracing::info!("initial sync done");
+                Ok(())
+            }
+            Err(err) if is_fatal(&err) => Err(err),
+            Err(err) => {
+                self.warn_and_audit("sync failed", &err);
+                Ok(())
+            }
+        }
+    }
+
+    fn on_disconnected(&mut self) {
+        tracing::info!("disconnected");
+        self.conn = None;
+        self.set_state("offline");
+    }
+
+    fn on_connect_failed(&self, msg: &str) -> Result<()> {
+        if self.cfg.once && !self.ever_connected {
+            return fatal(4, format!("server unreachable: {msg}"));
+        }
+        tracing::warn!("cannot connect: {msg}");
+        Ok(())
+    }
+
+    async fn on_net(&mut self, event: Event) -> Result<()> {
+        match event {
             Event::Connected(conn, server_rev, epoch) => {
-                tracing::info!("connected");
-                self.ever_connected = true;
-                self.conn = Some(conn);
-                self.set_state("connected");
-                self.flush_audit().await;
-                match self.resync(server_rev, &epoch).await {
-                    Ok(()) => {
-                        self.synced_once = true;
-                        let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
-                        tracing::info!("initial sync done");
-                    }
-                    Err(e) if e.downcast_ref::<Fatal>().is_some() => return Err(e),
-                    Err(e) => {
-                        tracing::warn!("sync failed: {e:#}");
-                        self.audit_error(format!("sync failed: {e:#}"));
-                    }
-                }
+                self.on_connected(conn, server_rev, &epoch).await
             }
             Event::Disconnected => {
-                tracing::info!("disconnected");
-                self.conn = None;
-                self.set_state("offline");
+                self.on_disconnected();
+                Ok(())
             }
-            Event::ConnectFailed(msg) => {
-                if self.cfg.once && !self.ever_connected {
-                    return fatal(4, format!("server unreachable: {msg}"));
-                }
-                tracing::warn!("cannot connect: {msg}");
-            }
-            Event::Server(m) => self.on_server(m).await?,
+            Event::ConnectFailed(msg) => self.on_connect_failed(&msg),
+            Event::Server(msg) => self.on_server(msg).await,
+        }
+    }
+
+    fn on_snapshot(&mut self, doc: &str, upto: i64, data: &str) -> Result<()> {
+        if !self.files.contains_key(doc) {
+            return Ok(());
+        }
+        let applied = self.apply_remote_bytes(doc, Kind::Snapshot, data);
+        if let Some(state) = self.docs.get_mut(doc) {
+            mark_snapshot(state, applied.is_ok(), upto);
+        }
+        if let Err(err) = applied {
+            warn_err(&err);
+        }
+        self.persist_doc(doc)?;
+        self.sched_reconcile(doc, Duration::from_millis(60));
+        Ok(())
+    }
+
+    async fn on_index_entry(&mut self, entry: &Entry) -> Result<()> {
+        let new_doc = self.apply_entry(entry).await?;
+        if let Some(rev) = entry.rev {
+            self.set_index_rev(rev)?;
+        }
+        if let Some(id) = new_doc {
+            self.pull_one(&id).await?;
+            self.reconcile(&id).await?;
         }
         Ok(())
     }
 
-    async fn on_server(&mut self, m: ServerMsg) -> Result<()> {
-        match m {
+    async fn on_server(&mut self, msg: ServerMsg) -> Result<()> {
+        match msg {
             ServerMsg::Update { doc, seq, data } => self.on_update(&doc, seq, &data).await?,
-            ServerMsg::Snapshot { doc, upto, data } => {
-                if self.files.contains_key(&doc) {
-                    let ok = match self.apply_remote_bytes(&doc, Kind::Snapshot, &data) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            tracing::warn!("{e:#}");
-                            false
-                        }
-                    };
-                    if let Some(st) = self.docs.get_mut(&doc) {
-                        if ok {
-                            st.broken = false;
-                            st.seq = st.seq.max(upto);
-                            st.has_cursor = true;
-                            st.snap_upto = upto;
-                        } else {
-                            st.broken = true;
-                        }
-                    }
-                    self.persist_doc(&doc)?;
-                    self.sched_reconcile(&doc, Duration::from_millis(60));
-                }
-            }
-            ServerMsg::IndexEntry { entry } => {
-                let new_doc = self.apply_entry(&entry).await?;
-                if let Some(r) = entry.rev {
-                    self.set_index_rev(r)?;
-                }
-                if let Some(id) = new_doc {
-                    self.pull_one(&id).await?;
-                    self.reconcile(&id).await?;
-                }
-            }
+            ServerMsg::Snapshot { doc, upto, data } => self.on_snapshot(&doc, upto, &data)?,
+            ServerMsg::IndexEntry { entry } => self.on_index_entry(&entry).await?,
             ServerMsg::Error { message, .. } => {
                 tracing::warn!("server error: {message}");
                 self.audit_error(format!("server: {message}"));
@@ -517,8 +670,8 @@ impl Engine {
         self.index_rev = 0;
         self.store.meta_set("index_rev", "0")?;
         self.store.reset_file_revs()?;
-        for r in self.files.values_mut() {
-            r.rev = 0;
+        for res in self.files.values_mut() {
+            res.rev = 0;
         }
         Ok(())
     }
@@ -542,22 +695,22 @@ impl Engine {
 
     fn id_by_path(&self, path: &str) -> Option<String> {
         self.rec_by_path(path)
-            .filter(|r| !r.deleted)
-            .map(|r| r.file.clone())
+            .filter(|res| !res.deleted)
+            .map(|res| res.file.clone())
     }
 
     fn persist_rec(&self, id: &str) -> Result<()> {
-        if let Some(r) = self.files.get(id) {
-            self.store.put_file(&r.row())?;
+        if let Some(res) = self.files.get(id) {
+            self.store.put_file(&res.row())?;
         }
         Ok(())
     }
 
     fn sched_reconcile(&mut self, id: &str, after: Duration) {
         let at = Instant::now() + after;
-        let e = self.sched.entry(id.to_string()).or_insert(at);
-        if at < *e {
-            *e = at;
+        let entry2 = self.sched.entry(id.to_string()).or_insert(at);
+        if at < *entry2 {
+            *entry2 = at;
         }
     }
 
@@ -572,7 +725,7 @@ impl Engine {
     }
 
     fn all_known_live(&self) -> usize {
-        self.files.values().filter(|r| !r.deleted).count()
+        self.files.values().filter(|res| !res.deleted).count()
     }
 
     fn mass_guard(&self, count: usize, what: &str) -> Result<()> {
@@ -599,13 +752,13 @@ impl Engine {
     // ---------- documents ----------
 
     fn load_doc(&mut self, id: &str) -> Result<()> {
-        if let Some(st) = self.docs.get_mut(id) {
-            st.last_used = Instant::now();
+        if let Some(status) = self.docs.get_mut(id) {
+            status.last_used = Instant::now();
             return Ok(());
         }
         let doc = new_doc_for_client(self.client_id);
         let row = self.store.doc(id)?;
-        let mut st = DocState {
+        let mut status = DocState {
             doc,
             acked: empty_sv(),
             ver: 0,
@@ -617,36 +770,36 @@ impl Engine {
             snap_at: None,
             last_used: Instant::now(),
         };
-        if let Some(r) = row {
-            if !r.state.is_empty() {
-                apply_update(&st.doc, &r.state, REMOTE)
-                    .map_err(|e| anyhow!("corrupt doc state: {e}"))?;
+        if let Some(res) = row {
+            if !res.state.is_empty() {
+                apply_update(&status.doc, &res.state, REMOTE)
+                    .map_err(|err| anyhow!("corrupt doc state: {err}"))?;
             }
-            st.acked = if r.acked.is_empty() {
+            status.acked = if res.acked.is_empty() {
                 empty_sv()
             } else {
-                r.acked
+                res.acked
             };
-            st.seq = r.seq;
-            st.has_cursor = r.has_cursor;
-            st.snap_upto = r.snap_upto;
-            st.dirty = r.dirty;
+            status.seq = res.seq;
+            status.has_cursor = res.has_cursor;
+            status.snap_upto = res.snap_upto;
+            status.dirty = res.dirty;
         }
-        self.docs.insert(id.to_string(), st);
+        self.docs.insert(id.to_string(), status);
         Ok(())
     }
 
     fn persist_doc(&self, id: &str) -> Result<()> {
-        if let Some(st) = self.docs.get(id) {
+        if let Some(status) = self.docs.get(id) {
             self.store.put_doc(
                 id,
                 &DocRow {
-                    state: encode_full(&st.doc),
-                    seq: st.seq,
-                    acked: st.acked.clone(),
-                    snap_upto: st.snap_upto,
-                    dirty: st.dirty,
-                    has_cursor: st.has_cursor,
+                    state: encode_full(&status.doc),
+                    seq: status.seq,
+                    acked: status.acked.clone(),
+                    snap_upto: status.snap_upto,
+                    dirty: status.dirty,
+                    has_cursor: status.has_cursor,
                 },
             )?;
         }
@@ -660,18 +813,18 @@ impl Engine {
             .cfg
             .codec
             .open(kind, id, &raw)
-            .map_err(|e| anyhow!("cannot decrypt {id}: {e}"))?;
+            .map_err(|err| anyhow!("cannot decrypt {id}: {err}"))?;
         let own = self.client_id;
-        let st = self.docs.get_mut(id).unwrap();
-        apply_update(&st.doc, &bytes, REMOTE).map_err(|e| anyhow!("bad update for {id}: {e}"))?;
+        let state = self.docs.get_mut(id).unwrap();
+        apply_update(&state.doc, &bytes, REMOTE).map_err(|err| anyhow!("bad update for {id}: {err}"))?;
         let clients = update_clients(&bytes);
-        st.acked = sv_advance_for(&st.acked, &st.doc, &clients, own);
+        state.acked = sv_advance_for(&state.acked, &state.doc, &clients, own);
         Ok(())
     }
 
     fn can_push(&self, id: &str) -> bool {
         self.conn.is_some()
-            && self.files.get(id).is_some_and(|r| r.rev > 0 && !r.deleted)
+            && self.files.get(id).is_some_and(|res| res.rev > 0 && !res.deleted)
             && !self.pending_idx.contains(id)
     }
 
@@ -681,33 +834,33 @@ impl Engine {
         }
         self.load_doc(id)?;
         let (data, covered, ver) = {
-            let st = self.docs.get(id).unwrap();
-            if !st.dirty {
+            let state = self.docs.get(id).unwrap();
+            if !state.dirty {
                 return Ok(());
             }
-            (encode_diff(&st.doc, &st.acked), doc_sv(&st.doc), st.ver)
+            (encode_diff(&state.doc, &state.acked), doc_sv(&state.doc), state.ver)
         };
         let sealed = b64e(&self.cfg.codec.seal(Kind::Update, id, &data));
         tracing::debug!(bytes = data.len(), "push update");
         let conn = self.conn.clone().unwrap();
-        let r = conn
+        let res = conn
             .request(|rid| ClientMsg::Push {
                 id: rid,
                 doc: id.to_string(),
                 data: sealed,
             })
             .await?;
-        match r {
+        match res {
             ServerMsg::Ack { seq, .. } => {
-                let st = self.docs.get_mut(id).unwrap();
-                st.acked = sv_merge(&st.acked, &covered);
-                if st.ver == ver {
-                    st.dirty = false;
+                let state = self.docs.get_mut(id).unwrap();
+                state.acked = sv_merge(&state.acked, &covered);
+                if state.ver == ver {
+                    state.dirty = false;
                 }
                 if let Some(seq) = seq
-                    && seq == st.seq + 1
+                    && seq == state.seq + 1
                 {
-                    st.seq = seq;
+                    state.seq = seq;
                 }
                 self.persist_doc(id)?;
                 self.maybe_compact(id).await;
@@ -719,9 +872,9 @@ impl Engine {
     }
 
     fn mark_dirty(&mut self, id: &str) {
-        if let Some(st) = self.docs.get_mut(id) {
-            st.ver += 1;
-            st.dirty = true;
+        if let Some(state) = self.docs.get_mut(id) {
+            state.ver += 1;
+            state.dirty = true;
         }
     }
 
@@ -730,19 +883,19 @@ impl Engine {
             return Ok(());
         }
         self.load_doc(doc)?;
-        if let Err(e) = self.apply_remote_bytes(doc, Kind::Update, data) {
-            tracing::warn!("{e:#}");
+        if let Err(err) = self.apply_remote_bytes(doc, Kind::Update, data) {
+            warn_err(&err);
             self.docs.get_mut(doc).unwrap().broken = true;
             return Ok(());
         }
         let gap = {
-            let st = self.docs.get_mut(doc).unwrap();
-            if seq == st.seq + 1 {
-                st.seq = seq;
-                st.has_cursor = true;
+            let state = self.docs.get_mut(doc).unwrap();
+            if seq == state.seq + 1 {
+                state.seq = seq;
+                state.has_cursor = true;
                 false
             } else {
-                seq > st.seq + 1
+                seq > state.seq + 1
             }
         };
         self.persist_doc(doc)?;
@@ -760,56 +913,60 @@ impl Engine {
         };
         self.load_doc(id)?;
         let after = self.docs[id].seq;
-        let r = conn.pull(id, after).await?;
-        self.apply_pull(id, r)
+        let res = conn.pull(id, after).await?;
+        self.apply_pull(id, res)
     }
 
-    fn apply_pull(&mut self, id: &str, r: crate::transport::PullResult) -> Result<()> {
+    /// Applies remote bytes to a doc. Marks the doc broken and returns false when they do not apply.
+    fn apply_or_break(&mut self, id: &str, kind: Kind, data: &str) -> bool {
+        match self.apply_remote_bytes(id, kind, data) {
+            Ok(()) => {
+                if kind == Kind::Snapshot {
+                    self.docs.get_mut(id).unwrap().broken = false;
+                }
+                true
+            }
+            Err(err) => {
+                warn_err(&err);
+                self.docs.get_mut(id).unwrap().broken = true;
+                false
+            }
+        }
+    }
+
+    fn apply_pull(&mut self, id: &str, res: crate::transport::PullResult) -> Result<()> {
         if !self.files.contains_key(id) {
             return Ok(());
         }
         self.load_doc(id)?;
         let mut changed = false;
-        if let Some((upto, data)) = &r.snapshot {
-            match self.apply_remote_bytes(id, Kind::Snapshot, data) {
-                Ok(()) => {
-                    changed = true;
-                    let st = self.docs.get_mut(id).unwrap();
-                    st.broken = false;
-                    st.snap_upto = *upto;
-                    st.snap_at = Some(Instant::now());
-                }
-                Err(e) => {
-                    tracing::warn!("{e:#}");
-                    self.docs.get_mut(id).unwrap().broken = true;
-                }
-            }
+        if let Some((upto, data)) = &res.snapshot
+            && self.apply_or_break(id, Kind::Snapshot, data)
+        {
+            changed = true;
+            let state = self.docs.get_mut(id).unwrap();
+            state.snap_upto = *upto;
+            state.snap_at = Some(Instant::now());
         }
-        let mut ups = r.updates;
-        ups.sort_by_key(|u| u.0);
+        let mut ups = res.updates;
+        ups.sort_by_key(|update| update.0);
         for (_, data) in &ups {
-            match self.apply_remote_bytes(id, Kind::Update, data) {
-                Ok(()) => changed = true,
-                Err(e) => {
-                    tracing::warn!("{e:#}");
-                    self.docs.get_mut(id).unwrap().broken = true;
-                }
-            }
+            changed |= self.apply_or_break(id, Kind::Update, data);
         }
-        let st = self.docs.get_mut(id).unwrap();
-        if r.synced_seq < st.seq {
-            st.acked = empty_sv();
-            st.dirty = true;
-            st.ver += 1;
+        let state = self.docs.get_mut(id).unwrap();
+        if res.synced_seq < state.seq {
+            state.acked = empty_sv();
+            state.dirty = true;
+            state.ver += 1;
         }
-        if !st.broken {
-            st.seq = r.synced_seq;
+        if !state.broken {
+            state.seq = res.synced_seq;
         }
-        st.has_cursor = true;
+        state.has_cursor = true;
         self.persist_doc(id)?;
         let rec = &self.files[id];
         if !rec.deleted {
-            if r.synced_seq == 0 && rec.last_hash.is_none() {
+            if res.synced_seq == 0 && rec.last_hash.is_none() {
                 self.sched_reconcile(id, NEW_DOC_DELAY);
             } else if changed || rec.last_hash.is_none() {
                 self.sched_reconcile(id, Duration::ZERO);
@@ -822,42 +979,46 @@ impl Engine {
         let Some(conn) = self.conn.clone() else {
             return;
         };
-        let Some(st) = self.docs.get(id) else { return };
-        if !st.has_cursor || st.dirty || st.broken {
+        let Some(state) = self.docs.get(id) else { return };
+        if !state.has_cursor || state.dirty || state.broken {
             return;
         }
-        let since = st.seq - st.snap_upto;
+        let since = state.seq - state.snap_upto;
         let aged = since >= 10
-            && st
+            && state
                 .snap_at
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(600));
+                .is_none_or(|time| time.elapsed() >= Duration::from_secs(600));
         if since < self.cfg.compact_after && !aged {
             return;
         }
-        let upto = st.seq;
+        let upto = state.seq;
         let data = b64e(
             &self
                 .cfg
                 .codec
-                .seal(Kind::Snapshot, id, &encode_full(&st.doc)),
+                .seal(Kind::Snapshot, id, &encode_full(&state.doc)),
         );
-        match conn
+        let reply = conn
             .request(|rid| ClientMsg::Snapshot {
                 id: rid,
                 doc: id.to_string(),
                 upto,
                 data,
             })
-            .await
-        {
+            .await;
+        self.on_snapshot_reply(id, upto, reply);
+    }
+
+    fn on_snapshot_reply(&mut self, id: &str, upto: i64, reply: Result<ServerMsg>) {
+        match reply {
             Ok(ServerMsg::Ack { .. }) => {
-                if let Some(st) = self.docs.get_mut(id) {
-                    st.snap_upto = upto;
-                    st.snap_at = Some(Instant::now());
+                if let Some(state) = self.docs.get_mut(id) {
+                    state.snap_upto = upto;
+                    state.snap_at = Some(Instant::now());
                 }
                 let _ = self.persist_doc(id);
-                tracing::debug!(upto, "snapshot sent");
-                let path = self.files.get(id).map(|r| r.path.clone());
+                debug_msg(format_args!("snapshot sent at {upto}"));
+                let path = self.files.get(id).map(|res| res.path.clone());
                 self.audit(
                     "compact",
                     Fields {
@@ -868,17 +1029,16 @@ impl Engine {
                     },
                 );
             }
-            Ok(other) => tracing::debug!("snapshot not accepted: {other:?}"),
-            Err(e) => tracing::debug!("snapshot failed: {e:#}"),
+            Ok(other) => debug_msg(format_args!("snapshot not accepted: {other:?}")),
+            Err(err) => debug_msg(format_args!("snapshot failed: {err:#}")),
         }
     }
 
     // ---------- resync ----------
 
-    async fn resync(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
-        let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+    fn check_epoch(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
         let stored_epoch = self.store.meta_get("epoch")?;
-        let epoch_changed = stored_epoch.as_deref().is_some_and(|e| e != epoch);
+        let epoch_changed = stored_epoch.as_deref().is_some_and(|entry| entry != epoch);
         if epoch_changed || server_rev < self.index_rev {
             tracing::warn!(
                 server_rev,
@@ -891,20 +1051,41 @@ impl Engine {
         if stored_epoch.as_deref() != Some(epoch) {
             self.store.meta_set("epoch", epoch)?;
         }
+        Ok(())
+    }
+
+    async fn apply_entries(&mut self, entries: &[Entry]) -> Result<()> {
+        for entry in entries {
+            match self.apply_entry(entry).await {
+                Ok(_) => {}
+                Err(err) if is_fatal(&err) => return Err(err),
+                Err(err) => tracing::warn!("index entry failed: {err:#}"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn push_dirty_docs(&mut self) -> Result<()> {
+        let dirty: Vec<String> = self.store.dirty_docs()?;
+        for id in dirty {
+            if self.files.get(&id).is_some_and(|res| !res.deleted)
+                && let Err(err) = self.push_diff(&id).await
+            {
+                self.warn_and_audit("push failed", &err);
+            }
+        }
+        Ok(())
+    }
+
+    async fn resync(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
+        let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+        self.check_epoch(server_rev, epoch)?;
         let (rev, entries) = conn.index_pull(self.index_rev).await?;
         self.guard_remote_deletes(&entries)?;
         if self.first_run {
             self.first_run_check(&entries).await?;
         }
-        let mut new_docs = Vec::new();
-        for e in &entries {
-            match self.apply_entry(e).await {
-                Ok(Some(id)) => new_docs.push(id),
-                Ok(None) => {}
-                Err(err) if err.downcast_ref::<Fatal>().is_some() => return Err(err),
-                Err(err) => tracing::warn!("index entry failed: {err:#}"),
-            }
-        }
+        self.apply_entries(&entries).await?;
         self.set_index_rev(rev)?;
         self.ready = true;
         if self.first_run {
@@ -925,21 +1106,13 @@ impl Engine {
         self.send_pending_index().await?;
         self.flush_blob_uploads().await?;
         self.scan_inner(true).await?;
-        let dirty: Vec<String> = self.store.dirty_docs()?;
-        for id in dirty {
-            if self.files.get(&id).is_some_and(|r| !r.deleted)
-                && let Err(e) = self.push_diff(&id).await
-            {
-                tracing::warn!("push failed: {e:#}");
-                self.audit_error(format!("push failed: {e:#}"));
-            }
-        }
+        self.push_dirty_docs().await?;
         self.pull_all().await?;
         self.retry_blob_downloads().await;
         if !self.action_done
-            && let Some(a) = self.cfg.action.clone()
+            && let Some(first) = self.cfg.action.clone()
         {
-            self.run_action(a).await?;
+            self.run_action(first).await?;
             self.action_done = true;
         }
         Ok(())
@@ -952,7 +1125,7 @@ impl Engine {
         let known = self
             .files
             .values()
-            .filter(|r| !r.deleted && r.last_hash.is_some())
+            .filter(|res| !res.deleted && res.last_hash.is_some())
             .count();
         if known > 0 && self.root.list().is_empty() && !self.cfg.allow_mass_delete {
             return fatal(
@@ -969,8 +1142,8 @@ impl Engine {
         let ids: Vec<String> = self
             .files
             .values()
-            .filter(|r| !r.deleted && r.ftype.is_doc())
-            .map(|r| r.file.clone())
+            .filter(|reader| !reader.deleted && reader.ftype.is_doc())
+            .map(|reader| reader.file.clone())
             .collect();
         for batch in ids.chunks(24) {
             let Some(conn) = self.conn.clone() else {
@@ -982,26 +1155,26 @@ impl Engine {
                 cursors.push(self.docs[id].seq);
             }
             let futs = batch.iter().zip(cursors).map(|(id, after)| {
-                let c = conn.clone();
+                let client = conn.clone();
                 let id = id.clone();
-                async move { (id.clone(), c.pull(&id, after).await) }
+                async move { (id.clone(), client.pull(&id, after).await) }
             });
             for (id, res) in futures_util::future::join_all(futs).await {
                 match res {
-                    Ok(r) => self.apply_pull(&id, r)?,
-                    Err(e) => bail!("pull failed: {e:#}"),
+                    Ok(reader) => self.apply_pull(&id, reader)?,
+                    Err(err) => bail!("pull failed: {err:#}"),
                 }
             }
             let ready: Vec<String> = self
                 .sched
                 .iter()
-                .filter(|(_, t)| **t <= Instant::now())
-                .map(|(k, _)| k.clone())
+                .filter(|(_, time)| **time <= Instant::now())
+                .map(|(key, _)| key.clone())
                 .collect();
             for id in ready {
                 self.sched.remove(&id);
-                if let Err(e) = self.reconcile(&id).await {
-                    tracing::warn!("reconcile failed: {e:#}");
+                if let Err(err) = self.reconcile(&id).await {
+                    tracing::warn!("reconcile failed: {err:#}");
                 }
             }
         }
@@ -1011,12 +1184,12 @@ impl Engine {
     fn guard_remote_deletes(&self, entries: &[Entry]) -> Result<()> {
         let n = entries
             .iter()
-            .filter(|e| {
-                e.deleted
+            .filter(|err| {
+                err.deleted
                     && self
                         .files
-                        .get(&e.file)
-                        .is_some_and(|r| !r.deleted && r.last_hash.is_some())
+                        .get(&err.file)
+                        .is_some_and(|res| !res.deleted && res.last_hash.is_some())
             })
             .count();
         if n > 0 {
@@ -1025,44 +1198,29 @@ impl Engine {
         Ok(())
     }
 
-    async fn first_run_check(&mut self, entries: &[Entry]) -> Result<()> {
-        let local: Vec<String> = self
-            .root
-            .list()
-            .into_iter()
-            .filter(|p| classify(p).is_some())
-            .collect();
-        if local.is_empty() {
-            return Ok(());
-        }
-        let mut remote: HashMap<String, String> = HashMap::new();
-        for e in entries.iter().filter(|e| !e.deleted) {
-            if let Ok(p) = self.decode_meta(e) {
-                remote.insert(fold_path(&p), p);
-            }
-        }
-        let local_keys: HashSet<String> = local.iter().map(|p| fold_path(p)).collect();
+    /// Adds temporary records for the remote entries so that old copies can be recognized.
+    fn insert_temp_records(&mut self, entries: &[Entry]) -> Vec<String> {
         let mut temp = Vec::new();
-        for e in entries {
-            let (Ok(path), Some(ftype)) = (self.decode_meta(e), FileType::parse(&e.kind)) else {
+        for err in entries {
+            let (Ok(path), Some(ftype)) = (self.decode_meta(err), FileType::parse(&err.kind)) else {
                 continue;
             };
-            if self.files.contains_key(&e.file)
-                || !e.deleted && (self.root.resolve(&path).is_err() || classify(&path).is_none())
+            if self.files.contains_key(&err.file)
+                || !err.deleted && (self.root.resolve(&path).is_err() || classify(&path).is_none())
             {
                 continue;
             }
-            temp.push(e.file.clone());
+            temp.push(err.file.clone());
             self.files.insert(
-                e.file.clone(),
+                err.file.clone(),
                 Rec {
-                    file: e.file.clone(),
+                    file: err.file.clone(),
                     ftype,
                     format: format_for(&path, ftype),
                     path,
-                    path_key: e.path_key.clone(),
-                    blob: e.blob.clone(),
-                    deleted: e.deleted,
+                    path_key: err.path_key.clone(),
+                    blob: err.blob.clone(),
+                    deleted: err.deleted,
                     rev: 0,
                     last_hash: None,
                     mtime_ms: 0,
@@ -1072,38 +1230,61 @@ impl Engine {
                 },
             );
         }
-        let (mut upload, mut old, mut ask, mut different) = (0, 0, 0, 0);
-        for p in local.iter().filter(|p| !remote.contains_key(&fold_path(p))) {
-            let c = classify(p).unwrap();
-            let found = self.old_copy(p, &c).await;
-            let key = self.path_key(p);
+        temp
+    }
+
+    async fn count_first_sync(
+        &mut self,
+        local: &[String],
+        remote: &HashMap<String, String>,
+    ) -> FirstSyncCounts {
+        let mut counts = FirstSyncCounts::default();
+        for pth in local.iter().filter(|pth| !remote.contains_key(&fold_path(pth))) {
+            let client = classify(pth).unwrap();
+            let found = self.old_copy(pth, &client).await;
+            let key = self.path_key(pth);
             if matches!(found, Ok(Some(OldCopy::Moved { .. }))) {
-                old += 1;
+                counts.old += 1;
             } else if matches!(found, Ok(Some(OldCopy::Ask { .. }))) {
-                ask += 1;
-            } else if self.files.values().any(|r| r.deleted && r.path_key == key) {
-                different += 1;
+                counts.ask += 1;
+            } else if self.files.values().any(|res| res.deleted && res.path_key == key) {
+                counts.different += 1;
             } else {
-                upload += 1;
+                counts.upload += 1;
             }
         }
+        counts
+    }
+
+    async fn first_run_check(&mut self, entries: &[Entry]) -> Result<()> {
+        let local: Vec<String> = self
+            .root
+            .list()
+            .into_iter()
+            .filter(|pth| classify(pth).is_some())
+            .collect();
+        if local.is_empty() {
+            return Ok(());
+        }
+        let mut remote: HashMap<String, String> = HashMap::new();
+        for err in entries.iter().filter(|err| !err.deleted) {
+            if let Ok(pth) = self.decode_meta(err) {
+                remote.insert(fold_path(&pth), pth);
+            }
+        }
+        let local_keys: HashSet<String> = local.iter().map(|pth| fold_path(pth)).collect();
+        let temp = self.insert_temp_records(entries);
+        let counts = self.count_first_sync(&local, &remote).await;
         for id in temp {
             self.files.remove(&id);
             self.sched.remove(&id);
         }
         let both = local
             .iter()
-            .filter(|p| remote.contains_key(&fold_path(p)))
+            .filter(|pth| remote.contains_key(&fold_path(pth)))
             .count();
-        let download = remote.keys().filter(|k| !local_keys.contains(*k)).count();
-        eprintln!("First sync of a folder that already has files:");
-        eprintln!("  to upload:      {upload}");
-        eprintln!("  to download:    {download}");
-        eprintln!("  same path on both sides: {both}");
-        eprintln!("  old copies (moved on the server), removed here: {old}");
-        eprintln!("  maybe old copies (deleted on the server), kept until you decide: {ask}");
-        eprintln!("  deleted on the server, different here, uploaded as new: {different}");
-        eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
+        let download = remote.keys().filter(|kid| !local_keys.contains(*kid)).count();
+        print_first_sync(&counts, both, download);
         if self.cfg.yes {
             return Ok(());
         }
@@ -1121,19 +1302,19 @@ impl Engine {
 
     // ---------- index ----------
 
-    fn decode_meta(&self, e: &Entry) -> Result<String> {
-        let raw = b64d(&e.meta)?;
+    fn decode_meta(&self, entry: &Entry) -> Result<String> {
+        let raw = b64d(&entry.meta)?;
         let plain = self
             .cfg
             .codec
-            .open(Kind::Meta, &e.file, &raw)
+            .open(Kind::Meta, &entry.file, &raw)
             .map_err(|x| anyhow!("{x}"))?;
-        let v: serde_json::Value = serde_json::from_slice(&plain)?;
-        let p = v
+        let val: serde_json::Value = serde_json::from_slice(&plain)?;
+        let path = val
             .get("path")
-            .and_then(|p| p.as_str())
+            .and_then(|path| path.as_str())
             .ok_or_else(|| anyhow!("meta has no path"))?;
-        normalize_path(p).map_err(|_| anyhow!("invalid path in meta"))
+        normalize_path(path).map_err(|_| anyhow!("invalid path in meta"))
     }
 
     fn meta_for(&self, rec: &Rec) -> String {
@@ -1141,80 +1322,99 @@ impl Engine {
         b64e(&self.cfg.codec.seal(Kind::Meta, &rec.file, json.as_bytes()))
     }
 
-    /// Returns the id of a doc that is new on this device and needs a pull.
-    async fn apply_entry(&mut self, e: &Entry) -> Result<Option<String>> {
-        if self.pending_idx.contains(&e.file) {
-            return Ok(None);
-        }
-        let rev = e.rev.unwrap_or(0);
-        let old = self.files.get(&e.file).cloned();
-        if old.as_ref().is_some_and(|o| rev <= o.rev) {
-            return Ok(None);
-        }
-        let path = match self.decode_meta(e) {
-            Ok(p) => p,
+    /// Builds the record of a remote entry. Returns None when this device skips the entry.
+    /// Returns the path of a remote entry when this device syncs it.
+    fn remote_path(&self, entry: &Entry) -> Option<String> {
+        let path = match self.decode_meta(entry) {
+            Ok(found) => found,
             Err(err) => {
-                tracing::warn!(file = %e.file, "cannot read index entry: {err:#}");
-                return Ok(None);
+                warn_msg(format_args!("cannot read index entry {}: {err:#}", entry.file));
+                return None;
             }
         };
-        if !e.deleted
-            && let Err(err) = self.root.resolve(&path)
-        {
-            tracing::warn!(file = %e.file, "rejected remote path: {err}");
-            tracing::debug!(%path, "rejected remote path");
-            return Ok(None);
+        if entry.deleted {
+            return Some(path);
         }
-        let Some(ftype) = FileType::parse(&e.kind) else {
-            return Ok(None);
-        };
-        let cls: Option<Classified> = classify(&path);
-        if !e.deleted && cls.is_none() {
-            tracing::debug!(%path, "remote file is not synced on this device");
-            return Ok(None);
+        if let Err(err) = self.root.resolve(&path) {
+            warn_msg(format_args!("rejected remote path of {}: {err}", entry.file));
+            debug_msg(format_args!("rejected remote path {path}"));
+            return None;
         }
-        let mut rec = Rec {
-            file: e.file.clone(),
+        if classify(&path).is_none() {
+            debug_msg(format_args!("remote file {path} is not synced on this device"));
+            return None;
+        }
+        Some(path)
+    }
+
+    fn parse_remote(&self, entry: &Entry, old: Option<&Rec>) -> Option<Rec> {
+        let rev = entry.rev.unwrap_or(0);
+        let path = self.remote_path(entry)?;
+        let ftype = FileType::parse(&entry.kind)?;
+        let rec = Rec {
+            file: entry.file.clone(),
             ftype,
             format: format_for(&path, ftype),
             path: path.clone(),
-            path_key: e.path_key.clone(),
-            blob: e.blob.clone(),
-            deleted: e.deleted,
+            path_key: entry.path_key.clone(),
+            blob: entry.blob.clone(),
+            deleted: entry.deleted,
             rev,
-            last_hash: old.as_ref().and_then(|o| o.last_hash.clone()),
-            mtime_ms: old.as_ref().map_or(0, |o| o.mtime_ms),
-            size: old.as_ref().map_or(0, |o| o.size),
-            synced_blob: old.as_ref().and_then(|o| o.synced_blob.clone()),
+            last_hash: old.and_then(|other| other.last_hash.clone()),
+            mtime_ms: old.map_or(0, |other| other.mtime_ms),
+            size: old.map_or(0, |other| other.size),
+            synced_blob: old.and_then(|other| other.synced_blob.clone()),
             blob_pending: false,
         };
-        if let Some(o) = &old
-            && !o.deleted
-        {
-            if rec.deleted {
-                if self.edited_locally(o) {
-                    self.kept_after_delete.insert(o.path.clone());
-                    if let Some(st) = self.docs.get_mut(&o.file) {
-                        st.dirty = false;
-                    }
-                    if let Some(mut d) = self.store.doc(&o.file)?
-                        && d.dirty
-                    {
-                        d.dirty = false;
-                        self.store.put_doc(&o.file, &d)?;
-                    }
-                } else {
-                    self.remove_local(o)?;
+        Some(rec)
+    }
+
+    /// Applies what a changed remote entry means for the record it replaces.
+    fn replace_previous(&mut self, other: &Rec, rec: &mut Rec) -> Result<()> {
+        if rec.deleted {
+            if self.edited_locally(other) {
+                self.kept_after_delete.insert(other.path.clone());
+                if let Some(state) = self.docs.get_mut(&other.file) {
+                    state.dirty = false;
                 }
-                rec.last_hash = None;
-                rec.synced_blob = None;
-            } else if o.path != rec.path {
-                self.rename_local(o, &rec.path)?;
-                self.prune_after(&o.path);
+                if let Some(mut dir) = self.store.doc(&other.file)?
+                    && dir.dirty
+                {
+                    dir.dirty = false;
+                    self.store.put_doc(&other.file, &dir)?;
+                }
+            } else {
+                self.remove_local(other)?;
             }
-            if self.by_key.get(&o.path_key) == Some(&o.file) {
-                self.by_key.remove(&o.path_key);
-            }
+            rec.last_hash = None;
+            rec.synced_blob = None;
+        } else if other.path != rec.path {
+            self.rename_local(other, &rec.path)?;
+            self.prune_after(&other.path);
+        }
+        if self.by_key.get(&other.path_key) == Some(&other.file) {
+            self.by_key.remove(&other.path_key);
+        }
+        Ok(())
+    }
+
+    /// Returns the id of a doc that is new on this device and needs a pull.
+    async fn apply_entry(&mut self, entry: &Entry) -> Result<Option<String>> {
+        if self.pending_idx.contains(&entry.file) {
+            return Ok(None);
+        }
+        let rev = entry.rev.unwrap_or(0);
+        let old = self.files.get(&entry.file).cloned();
+        if old.as_ref().is_some_and(|other| rev <= other.rev) {
+            return Ok(None);
+        }
+        let Some(mut rec) = self.parse_remote(entry, old.as_ref()) else {
+            return Ok(None);
+        };
+        if let Some(other) = &old
+            && !other.deleted
+        {
+            self.replace_previous(other, &mut rec)?;
         }
         if rec.deleted {
             self.store.del_conflicts_of(&rec.file)?;
@@ -1224,7 +1424,7 @@ impl Engine {
         } else {
             self.by_key
                 .get(&rec.path_key)
-                .filter(|h| **h != rec.file)
+                .filter(|hash| **hash != rec.file)
                 .cloned()
         };
         self.files.insert(rec.file.clone(), rec.clone());
@@ -1232,17 +1432,17 @@ impl Engine {
             self.by_key.insert(rec.path_key.clone(), rec.file.clone());
         }
         self.persist_rec(&rec.file)?;
-        if let Some(h) = holder_id
-            && self.files.get(&h).is_some_and(|r| !r.deleted)
-            && self.pending_idx.contains(&h)
+        if let Some(hash) = holder_id
+            && self.files.get(&hash).is_some_and(|res| !res.deleted)
+            && self.pending_idx.contains(&hash)
         {
-            self.lose_collision(&h, &rec.file).await?;
+            self.lose_collision(&hash, &rec.file).await?;
         }
         if rec.deleted {
             return Ok(None);
         }
         if rec.ftype.is_doc() {
-            if old.as_ref().is_none_or(|o| o.deleted) {
+            if old.as_ref().is_none_or(|other| other.deleted) {
                 return Ok(Some(rec.file));
             }
         } else {
@@ -1256,7 +1456,7 @@ impl Engine {
             return false;
         }
         if rec.ftype.is_doc() {
-            self.docs.get(&rec.file).is_some_and(|d| d.dirty)
+            self.docs.get(&rec.file).is_some_and(|dir| dir.dirty)
                 || self
                     .store
                     .dirty_docs()
@@ -1264,7 +1464,7 @@ impl Engine {
                 || self
                     .root
                     .read(&rec.path)
-                    .is_ok_and(|b| Some(sha256_hex(&b)) != rec.last_hash)
+                    .is_ok_and(|bytes| Some(sha256_hex(&bytes)) != rec.last_hash)
         } else {
             rec.blob_pending
                 || self
@@ -1272,14 +1472,14 @@ impl Engine {
                     .resolve(&rec.path)
                     .ok()
                     .and_then(|abs| sha256_file(&abs).ok())
-                    .is_some_and(|h| Some(h) != rec.last_hash)
+                    .is_some_and(|hash| Some(hash) != rec.last_hash)
         }
     }
 
     fn remove_local(&mut self, rec: &Rec) -> Result<()> {
-        if let Err(e) = self.root.remove_file(&rec.path) {
-            tracing::warn!("cannot remove file: {e}");
-            tracing::debug!(path = %rec.path, "remove failed");
+        if let Err(err) = self.root.remove_file(&rec.path) {
+            warn_msg(format_args!("cannot remove file: {err}"));
+            debug_msg(format_args!("remove failed for {}", rec.path));
         }
         self.prune_after(&rec.path);
         self.tags.remove(&rec.path);
@@ -1288,8 +1488,8 @@ impl Engine {
 
     fn prune_after(&mut self, path: &str) {
         let removed = self.root.prune_dirs(path, &|_| true);
-        for d in removed {
-            let _ = self.store.del_dir(&d);
+        for dir in removed {
+            let _ = self.store.del_dir(&dir);
         }
     }
 
@@ -1297,11 +1497,11 @@ impl Engine {
         if self.root.stat(&rec.path).is_some() {
             match self.root.rename(&rec.path, to) {
                 Ok(created) => {
-                    for d in created {
-                        let _ = self.store.add_dir(&d);
+                    for dir in created {
+                        let _ = self.store.add_dir(&dir);
                     }
                 }
-                Err(e) => tracing::warn!("cannot rename file: {e}"),
+                Err(err) => tracing::warn!("cannot rename file: {err}"),
             }
         }
         Ok(())
@@ -1347,8 +1547,8 @@ impl Engine {
             ServerMsg::Reject { file, .. } => self.lose_collision(id, &file).await,
             ServerMsg::Ack { rev, .. } => {
                 let rev = rev.unwrap_or(0);
-                if let Some(r) = self.files.get_mut(id) {
-                    r.rev = r.rev.max(rev);
+                if let Some(res) = self.files.get_mut(id) {
+                    res.rev = res.rev.max(rev);
                 }
                 self.persist_rec(id)?;
                 self.set_index_rev(rev)?;
@@ -1357,7 +1557,7 @@ impl Engine {
                 if self
                     .files
                     .get(id)
-                    .is_some_and(|r| !r.deleted && r.ftype.is_doc())
+                    .is_some_and(|res| !res.deleted && res.ftype.is_doc())
                 {
                     self.push_diff(id).await?;
                 }
@@ -1370,11 +1570,11 @@ impl Engine {
 
     async fn send_pending_index(&mut self) -> Result<()> {
         for id in self.store.pending("index_put")? {
-            if let Err(e) = self.send_index_put(&id).await {
-                if e.downcast_ref::<Fatal>().is_some() {
-                    return Err(e);
+            if let Err(err) = self.send_index_put(&id).await {
+                if err.downcast_ref::<Fatal>().is_some() {
+                    return Err(err);
                 }
-                tracing::warn!("{e:#}");
+                warn_err(&err);
             }
         }
         Ok(())
@@ -1383,14 +1583,19 @@ impl Engine {
     // ---------- audit ----------
 
     /// Queues an encrypted event for the shared audit log. A failure never blocks sync.
-    fn audit(&mut self, kind: &str, mut f: Fields) {
-        f.app = Some(env!("CARGO_PKG_VERSION").to_string());
+    fn audit(&mut self, kind: &str, mut file: Fields) {
+        file.app = Some(env!("CARGO_PKG_VERSION").to_string());
         self.audit_q
-            .push((kind.to_string(), audit::seal(&self.cfg.codec, f)));
+            .push((kind.to_string(), audit::seal(&self.cfg.codec, file)));
         if self.audit_q.len() > audit::QUEUE_LIMIT {
             let extra = self.audit_q.len() - audit::QUEUE_LIMIT;
             self.audit_q.drain(..extra);
         }
+    }
+
+    fn warn_and_audit(&mut self, what: &str, err: &anyhow::Error) {
+        tracing::warn!("{what}: {err:#}");
+        self.audit_error(format!("{what}: {err:#}"));
     }
 
     fn audit_error(&mut self, message: String) {
@@ -1408,10 +1613,10 @@ impl Engine {
             return;
         };
         while let Some((kind, payload)) = self.audit_q.first().cloned() {
-            let r = conn
+            let res = conn
                 .request(|id| ClientMsg::AuditPut { id, kind, payload })
                 .await;
-            if r.is_err() {
+            if res.is_err() {
                 return;
             }
             self.audit_q.remove(0);
@@ -1457,37 +1662,34 @@ impl Engine {
         }
     }
 
-    async fn lose_collision(&mut self, id: &str, other: &str) -> Result<()> {
-        let Some(cur) = self.files.get(id).cloned() else {
-            return Ok(());
-        };
+    /// Decides whether a colliding file adopts the other id. None means the decision waits.
+    async fn collision_adopts(&mut self, cur: &Rec, other: &str) -> Result<Option<bool>> {
         let adopt = match cur.ftype {
             FileType::Data | FileType::Config => true,
             FileType::Blob => cur.rev == 0,
-            FileType::Note | FileType::Canvas => match self.same_content(&cur, other).await? {
+            FileType::Note | FileType::Canvas => match self.same_content(cur, other).await? {
                 Same::Equal => true,
                 Same::Different => false,
                 Same::Undecided => {
                     let since = *self
                         .collision_since
-                        .entry(id.to_string())
+                        .entry(cur.file.clone())
                         .or_insert_with(Instant::now);
                     if since.elapsed() < COLLISION_WAIT {
                         self.collision_hold.insert(other.to_string());
-                        return Ok(());
+                        return Ok(None);
                     }
                     false
                 }
             },
         };
-        self.collision_since.remove(id);
-        self.collision_hold.remove(other);
-        if adopt {
-            return self.adopt(id, other).await;
-        }
+        Ok(Some(adopt))
+    }
+
+    async fn keep_both(&mut self, cur: &Rec, other: &str) -> Result<()> {
         let new_path = self.unique_path(&cur.path);
-        tracing::info!("path conflict: keeping both files");
-        tracing::debug!(from = %cur.path, to = %new_path, "conflict rename");
+        info_msg(format_args!("path conflict: keeping both files"));
+        debug_msg(format_args!("conflict rename {} to {new_path}", cur.path));
         self.audit(
             "conflict",
             Fields {
@@ -1501,11 +1703,11 @@ impl Engine {
                 ..Fields::default()
             },
         );
-        self.move_rec(id, &new_path).await?;
+        self.move_rec(&cur.file, &new_path).await?;
         if cur.ftype != FileType::Blob {
-            self.store.add_conflict(id, other, &cur.path)?;
+            self.store.add_conflict(&cur.file, other, &cur.path)?;
         }
-        if self.files.get(other).is_some_and(|r| !r.deleted) {
+        if self.files.get(other).is_some_and(|res| !res.deleted) {
             if self.files[other].ftype.is_doc() {
                 self.pull_one(other).await?;
                 self.sched_reconcile(other, Duration::ZERO);
@@ -1514,6 +1716,21 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    async fn lose_collision(&mut self, id: &str, other: &str) -> Result<()> {
+        let Some(cur) = self.files.get(id).cloned() else {
+            return Ok(());
+        };
+        let Some(adopt) = self.collision_adopts(&cur, other).await? else {
+            return Ok(());
+        };
+        self.collision_since.remove(id);
+        self.collision_hold.remove(other);
+        if adopt {
+            return self.adopt(id, other).await;
+        }
+        self.keep_both(&cur, other).await
     }
 
     /// Moves a file on disk and in the index to `new_path`.
@@ -1527,10 +1744,10 @@ impl Engine {
         }
         let key = self.path_key(new_path);
         {
-            let r = self.files.get_mut(id).unwrap();
-            r.path = new_path.to_string();
-            r.path_key = key.clone();
-            r.format = format_for(new_path, r.ftype);
+            let res = self.files.get_mut(id).unwrap();
+            res.path = new_path.to_string();
+            res.path_key = key.clone();
+            res.format = format_for(new_path, res.ftype);
         }
         self.by_key.insert(key, id.to_string());
         self.put_index(id).await
@@ -1539,21 +1756,21 @@ impl Engine {
     /// Compares the local file `cur` with the live file `other`.
     async fn same_content(&mut self, cur: &Rec, other: &str) -> Result<Same> {
         self.learn_file(other).await?;
-        let Some(o) = self.files.get(other).cloned() else {
+        let Some(out) = self.files.get(other).cloned() else {
             return Ok(Same::Different);
         };
-        if o.deleted || o.ftype != cur.ftype {
+        if out.deleted || out.ftype != cur.ftype {
             return Ok(Same::Different);
         }
         let Some(disk) = self
             .root
             .read(&cur.path)
             .ok()
-            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
         else {
             return Ok(Same::Different);
         };
-        let format = o.format.unwrap_or(Format::Text);
+        let format = out.format.unwrap_or(Format::Text);
         self.pull_one(other).await?;
         let rendered = render_file(&self.docs[other].doc, format, None);
         if self.docs[other].seq == 0 && rendered.trim().is_empty() && !disk.trim().is_empty() {
@@ -1573,8 +1790,8 @@ impl Engine {
         }
         if let Some(conn) = self.conn.clone() {
             let (rev, entries) = conn.index_pull(self.index_rev.saturating_sub(1)).await?;
-            for e in &entries {
-                let _ = Box::pin(self.apply_entry(e)).await;
+            for err in &entries {
+                let _ = Box::pin(self.apply_entry(err)).await;
             }
             self.set_index_rev(rev)?;
         }
@@ -1582,56 +1799,56 @@ impl Engine {
     }
 
     /// Writes the keys of the shared document that the file on disk lacks into the file on disk.
-    fn merge_into_disk(&mut self, o: &Rec) -> Result<()> {
-        let Some(format) = o.format else {
+    fn merge_into_disk(&mut self, other: &Rec) -> Result<()> {
+        let Some(format) = other.format else {
             return Ok(());
         };
         let Some(disk) = self
             .root
-            .read(&o.path)
+            .read(&other.path)
             .ok()
-            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
         else {
             return Ok(());
         };
-        let remote = render_file(&self.docs[&o.file].doc, format, Some(&disk));
+        let remote = render_file(&self.docs[&other.file].doc, format, Some(&disk));
         let Some(merged) = merge_data(format, &remote, &disk) else {
             return Ok(());
         };
         if merged != disk && !content_equal(format, &merged, &disk) {
-            self.tag(&o.path, &sha256_hex(merged.as_bytes()));
-            self.root.write_atomic(&o.path, merged.as_bytes())?;
+            self.tag(&other.path, &sha256_hex(merged.as_bytes()));
+            self.root.write_atomic(&other.path, merged.as_bytes())?;
         }
         Ok(())
     }
 
     async fn adopt(&mut self, mine: &str, other: &str) -> Result<()> {
-        let Some(m) = self.files.get(mine).cloned() else {
+        let Some(msg) = self.files.get(mine).cloned() else {
             return Ok(());
         };
-        if m.rev > 0 {
+        if msg.rev > 0 {
             self.tombstone(mine).await?;
         } else {
             self.files.remove(mine);
             self.pending_idx.remove(mine);
-            if self.by_key.get(&m.path_key) == Some(&m.file) {
-                self.by_key.remove(&m.path_key);
+            if self.by_key.get(&msg.path_key) == Some(&msg.file) {
+                self.by_key.remove(&msg.path_key);
             }
             self.store.delete_file(mine)?;
         }
         self.docs.remove(mine);
         self.blob_inflight.remove(mine);
         self.learn_file(other).await?;
-        let Some(o) = self.files.get(other).cloned() else {
+        let Some(out) = self.files.get(other).cloned() else {
             return Ok(());
         };
-        if o.deleted {
+        if out.deleted {
             return Ok(());
         }
-        if o.ftype.is_doc() {
+        if out.ftype.is_doc() {
             self.pull_one(other).await?;
-            if matches!(m.ftype, FileType::Data | FileType::Config) {
-                self.merge_into_disk(&o)?;
+            if matches!(msg.ftype, FileType::Data | FileType::Config) {
+                self.merge_into_disk(&out)?;
             }
             self.reconcile(other).await?;
         } else {
@@ -1642,14 +1859,14 @@ impl Engine {
 
     // ---------- local file events ----------
 
-    async fn on_fs(&mut self, ev: FsEvent) -> Result<()> {
-        match ev {
-            FsEvent::Changed(p) => self.local_changed(&p).await,
-            FsEvent::Removed(p) => {
-                if let Some(id) = self.id_by_path(&p) {
+    async fn on_fs(&mut self, event: FsEvent) -> Result<()> {
+        match event {
+            FsEvent::Changed(pth) => self.local_changed(&pth).await,
+            FsEvent::Removed(pth) => {
+                if let Some(id) = self.id_by_path(&pth) {
                     self.park_delete(&id);
                 } else {
-                    for id in self.ids_under(&p) {
+                    for id in self.ids_under(&pth) {
                         if self.root.stat(&self.files[&id].path).is_none() {
                             self.park_delete(&id);
                         }
@@ -1667,16 +1884,16 @@ impl Engine {
         let prefix = format!("{dir}/");
         self.files
             .values()
-            .filter(|r| !r.deleted && r.path.starts_with(&prefix))
-            .map(|r| r.file.clone())
+            .filter(|res| !res.deleted && res.path.starts_with(&prefix))
+            .map(|res| res.file.clone())
             .collect()
     }
 
     fn park_delete(&mut self, id: &str) {
-        if self.parked.iter().any(|p| p.file == id) {
+        if self.parked.iter().any(|path| path.file == id) {
             return;
         }
-        let hash = self.files.get(id).and_then(|r| r.last_hash.clone());
+        let hash = self.files.get(id).and_then(|res| res.last_hash.clone());
         self.parked.push(Parked {
             file: id.to_string(),
             hash,
@@ -1704,11 +1921,11 @@ impl Engine {
         let Some(rec) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        let Some(c) = classify(to) else {
+        let Some(client) = classify(to) else {
             self.local_deleted(id).await?;
             return Ok(());
         };
-        if c.ftype != rec.ftype {
+        if client.ftype != rec.ftype {
             self.local_deleted(id).await?;
             return Box::pin(self.local_changed(to)).await;
         }
@@ -1717,7 +1934,7 @@ impl Engine {
         }
         if self
             .rec_by_path(to)
-            .is_some_and(|r| !r.deleted && r.file != id)
+            .is_some_and(|res| !res.deleted && res.file != id)
         {
             return Box::pin(self.local_changed(to)).await;
         }
@@ -1726,10 +1943,10 @@ impl Engine {
         }
         let key = self.path_key(to);
         {
-            let r = self.files.get_mut(id).unwrap();
-            r.path = to.to_string();
-            r.path_key = key.clone();
-            r.format = c.format;
+            let res = self.files.get_mut(id).unwrap();
+            res.path = to.to_string();
+            res.path_key = key.clone();
+            res.format = client.format;
         }
         self.by_key.insert(key, id.to_string());
         self.audit(
@@ -1750,89 +1967,89 @@ impl Engine {
         let Some(stat) = self.root.stat(path) else {
             return Ok(());
         };
-        let Some(c) = classify_sized(path, stat.size) else {
+        let Some(client) = classify_sized(path, stat.size) else {
             return Ok(());
         };
         if !self.ready || self.root.is_ignored(path, false) {
             return Ok(());
         }
-        if let Some(t) = self.tags.get(path)
-            && t.until > Instant::now()
-            && let Ok(b) = self.root.read(path)
-            && sha256_hex(&b) == t.hash
+        if let Some(time) = self.tags.get(path)
+            && time.until > Instant::now()
+            && let Ok(bytes) = self.root.read(path)
+            && sha256_hex(&bytes) == time.hash
         {
             return Ok(());
         }
         if let Some(id) = self.id_by_path(path) {
             return self.reconcile(&id).await;
         }
-        if self.try_rename_from_parked(path, &c).await? {
+        if self.try_rename_from_parked(path, &client).await? {
             return Ok(());
         }
-        if let Some(id) = self.vanished_match(path, &c, &stat) {
+        if let Some(id) = self.vanished_match(path, &client, &stat) {
             return self.rename_rec(&id, path).await;
         }
-        self.create_local(path, c, stat).await
+        self.create_local(path, client, stat).await
     }
 
-    async fn try_rename_from_parked(&mut self, path: &str, c: &Classified) -> Result<bool> {
+    async fn try_rename_from_parked(&mut self, path: &str, client: &Classified) -> Result<bool> {
         if self.parked.is_empty() {
             return Ok(false);
         }
         let Ok(abs) = self.root.resolve(path) else {
             return Ok(false);
         };
-        let Ok(h) = sha256_file(&abs) else {
+        let Ok(handle) = sha256_file(&abs) else {
             return Ok(false);
         };
-        let idx = self.parked.iter().position(|p| {
-            p.hash.as_deref() == Some(h.as_str())
-                && self.files.get(&p.file).is_some_and(|r| r.ftype == c.ftype)
+        let idx = self.parked.iter().position(|pth| {
+            pth.hash.as_deref() == Some(handle.as_str())
+                && self.files.get(&pth.file).is_some_and(|res| res.ftype == client.ftype)
         });
         if let Some(i) = idx {
-            let p = self.parked.remove(i);
-            self.rename_rec(&p.file, path).await?;
+            let pth = self.parked.remove(i);
+            self.rename_rec(&pth.file, path).await?;
             return Ok(true);
         }
         Ok(false)
     }
 
     /// A tracked file of the same type and size that is gone from disk, with the same content as `path`.
-    fn vanished_match(&self, path: &str, c: &Classified, stat: &Stat) -> Option<String> {
+    fn vanished_match(&self, path: &str, client: &Classified, stat: &Stat) -> Option<String> {
         let mut hash: Option<Option<String>> = None;
-        for r in self.files.values() {
-            if r.deleted
-                || r.ftype != c.ftype
-                || r.size != stat.size
-                || r.path == path
-                || r.last_hash.is_none()
+        for res in self.files.values() {
+            if res.deleted
+                || res.ftype != client.ftype
+                || res.size != stat.size
+                || res.path == path
+                || res.last_hash.is_none()
             {
                 continue;
             }
-            if self.root.stat(&r.path).is_some() {
+            if self.root.stat(&res.path).is_some() {
                 continue;
             }
-            let h = hash.get_or_insert_with(|| {
+            let handle = hash.get_or_insert_with(|| {
                 self.root
                     .resolve(path)
                     .ok()
-                    .and_then(|a| sha256_file(&a).ok())
+                    .and_then(|first| sha256_file(&first).ok())
             });
-            if h.as_ref().is_some_and(|h| Some(h) == r.last_hash.as_ref()) {
-                return Some(r.file.clone());
+            if handle.as_ref().is_some_and(|handle| Some(handle) == res.last_hash.as_ref()) {
+                return Some(res.file.clone());
             }
         }
         None
     }
 
     async fn local_deleted(&mut self, id: &str) -> Result<()> {
-        let Some(r) = self.files.get(id) else {
+        let Some(res) = self.files.get(id) else {
             return Ok(());
         };
-        if r.deleted {
+        if res.deleted {
             return Ok(());
         }
-        let path = r.path.clone();
+        let path = res.path.clone();
         self.audit(
             "delete",
             Fields {
@@ -1847,19 +2064,19 @@ impl Engine {
 
     /// Marks the file deleted and sends the delete to the server.
     async fn tombstone(&mut self, id: &str) -> Result<()> {
-        let Some(r) = self.files.get_mut(id) else {
+        let Some(res) = self.files.get_mut(id) else {
             return Ok(());
         };
-        r.deleted = true;
-        r.last_hash = None;
-        r.synced_blob = None;
-        let key = r.path_key.clone();
+        res.deleted = true;
+        res.last_hash = None;
+        res.synced_blob = None;
+        let key = res.path_key.clone();
         self.store.del_conflicts_of(id)?;
-        if let Some(mut d) = self.store.doc(id)?
-            && d.dirty
+        if let Some(mut dir) = self.store.doc(id)?
+            && dir.dirty
         {
-            d.dirty = false;
-            self.store.put_doc(id, &d)?;
+            dir.dirty = false;
+            self.store.put_doc(id, &dir)?;
         }
         if self.by_key.get(&key) == Some(&id.to_string()) {
             self.by_key.remove(&key);
@@ -1867,73 +2084,90 @@ impl Engine {
         self.put_index(id).await
     }
 
+    fn old_copy_candidates(&self, path: &str, client: &Classified, stat: &Stat) -> Vec<Rec> {
+        let key = self.path_key(path);
+        let name = base_of(path);
+        let enrolled_ms = self.enrolled_ms;
+        let cands: Vec<Rec> = self
+            .files
+            .values()
+            .filter(|res| res.ftype == client.ftype)
+            .filter(|res| {
+                if res.deleted {
+                    let since = if res.mtime_ms > 0 {
+                        Some(res.mtime_ms)
+                    } else {
+                        enrolled_ms
+                    };
+                    since.is_none_or(|time| stat.mtime_ms <= time) && res.path_key == key
+                } else {
+                    res.path != path
+                        && (res.ftype.is_doc() || base_of(&res.path) == name)
+                        && self.root.stat(&res.path).is_none()
+                }
+            })
+            .cloned()
+            .collect();
+        cands
+    }
+
+    async fn candidate_matches(
+        &mut self,
+        res: &Rec,
+        client: &Classified,
+        format: Format,
+        disk: &str,
+        plain: &str,
+    ) -> Result<bool> {
+        if !client.ftype.is_doc() {
+            return Ok(self.remote_blob_plain_matches(res, plain).await == Some(true));
+        }
+        self.load_doc(&res.file)?;
+        if !self.docs[&res.file].has_cursor {
+            self.pull_one(&res.file).await?;
+        }
+        let state = &self.docs[&res.file];
+        Ok(state.has_cursor
+            && content_equal(
+                format,
+                &render_file_at(&state.doc, &res.path, format, Some(disk)),
+                disk,
+            ))
+    }
+
     /// A local file with no live record that is an old copy of a file deleted or moved on the server.
-    async fn old_copy(&mut self, path: &str, c: &Classified) -> Result<Option<OldCopy>> {
+    async fn old_copy(&mut self, path: &str, client: &Classified) -> Result<Option<OldCopy>> {
         let Some(stat) = self.root.stat(path) else {
             return Ok(None);
         };
         if stat.size == 0 {
             return Ok(None);
         }
-        let key = self.path_key(path);
-        let name = base_of(path);
-        let enrolled_ms = self.enrolled_ms;
-        let mut cands: Vec<Rec> = self
-            .files
-            .values()
-            .filter(|r| r.ftype == c.ftype)
-            .filter(|r| {
-                if r.deleted {
-                    let since = if r.mtime_ms > 0 {
-                        Some(r.mtime_ms)
-                    } else {
-                        enrolled_ms
-                    };
-                    since.is_none_or(|t| stat.mtime_ms <= t) && r.path_key == key
-                } else {
-                    r.path != path
-                        && (r.ftype.is_doc() || base_of(&r.path) == name)
-                        && self.root.stat(&r.path).is_none()
-                }
-            })
-            .cloned()
-            .collect();
+        let mut cands = self.old_copy_candidates(path, client, &stat);
         if cands.is_empty() {
             return Ok(None);
         }
-        cands.sort_by_key(|r| r.deleted);
-        let format = c.format.unwrap_or(Format::Text);
-        let (disk, plain) = if c.ftype.is_doc() {
+        cands.sort_by_key(|res| res.deleted);
+        let format = client.format.unwrap_or(Format::Text);
+        let (disk, plain) = if client.ftype.is_doc() {
             match String::from_utf8(self.root.read(path)?) {
-                Ok(s) => (s, String::new()),
+                Ok(text) => (text, String::new()),
                 Err(_) => return Ok(None),
             }
         } else {
             (String::new(), sha256_file(&self.root.resolve(path)?)?)
         };
-        for r in cands {
-            let same = if c.ftype.is_doc() {
-                self.load_doc(&r.file)?;
-                if !self.docs[&r.file].has_cursor {
-                    self.pull_one(&r.file).await?;
-                }
-                let st = &self.docs[&r.file];
-                st.has_cursor
-                    && content_equal(
-                        format,
-                        &render_file_at(&st.doc, &r.path, format, Some(&disk)),
-                        &disk,
-                    )
-            } else {
-                self.remote_blob_plain_matches(&r, &plain).await == Some(true)
-            };
+        for res in cands {
+            let same = self
+                .candidate_matches(&res, client, format, &disk, &plain)
+                .await?;
             if same {
-                return Ok(Some(if r.deleted {
-                    OldCopy::Ask { file: r.file }
+                return Ok(Some(if res.deleted {
+                    OldCopy::Ask { file: res.file }
                 } else {
                     OldCopy::Moved {
-                        file: r.file,
-                        to: r.path,
+                        file: res.file,
+                        to: res.path,
                     }
                 }));
             }
@@ -1945,10 +2179,10 @@ impl Engine {
     fn ask_remove_old_copy(&mut self, path: &str) -> Option<bool> {
         if !self.cfg.interactive {
             if !self.store.has_old_copy(path).unwrap_or(false) {
-                tracing::warn!(
+                warn_msg(format_args!(
                     "file may be an old copy of a file deleted on the server, left alone and not uploaded"
-                );
-                tracing::debug!(%path, "old copy pending");
+                ));
+                debug_msg(format_args!("old copy pending: {path}"));
             }
             let _ = self.store.add_old_copy(path);
             return None;
@@ -1961,12 +2195,12 @@ impl Engine {
         ))
     }
 
-    async fn create_local(&mut self, path: &str, c: Classified, stat: Stat) -> Result<()> {
+    async fn create_local(&mut self, path: &str, client: Classified, stat: Stat) -> Result<()> {
         let kept = self.kept_after_delete.remove(path);
         let old = if kept {
             None
         } else {
-            self.old_copy(path, &c).await?
+            self.old_copy(path, &client).await?
         };
         let remove = match old {
             Some(OldCopy::Ask { file }) => match self.ask_remove_old_copy(path) {
@@ -1978,81 +2212,85 @@ impl Engine {
             None => None,
         };
         if let Some((file, message)) = remove {
-            tracing::info!("old copy of a file deleted or moved on the server, removed here");
-            tracing::debug!(%path, "{message}");
-            self.root.remove_file(path)?;
-            self.tags.remove(path);
-            self.store.del_old_copy(path)?;
-            self.audit(
-                "delete",
-                Fields {
-                    path: Some(path.to_string()),
-                    doc: Some(file),
-                    message: Some(message),
-                    ..Fields::default()
-                },
-            );
-            return Ok(());
+            return self.remove_old_copy(path, file, message);
         }
+        self.register_local(path, client, stat).await
+    }
+
+    fn remove_old_copy(&mut self, path: &str, file: String, message: String) -> Result<()> {
+        tracing::info!("old copy of a file deleted or moved on the server, removed here");
+        tracing::debug!(%path, "{message}");
+        self.root.remove_file(path)?;
+        self.tags.remove(path);
+        self.store.del_old_copy(path)?;
+        self.audit(
+            "delete",
+            Fields {
+                path: Some(path.to_string()),
+                doc: Some(file),
+                message: Some(message),
+                ..Fields::default()
+            },
+        );
+        Ok(())
+    }
+
+    /// Creates the record of a new local file and sends it to the server.
+    async fn register_local(&mut self, path: &str, client: Classified, stat: Stat) -> Result<()> {
         self.store.del_old_copy(path)?;
         let id = new_file_id();
         let key = self.path_key(path);
-        let mut rec = Rec {
-            file: id.clone(),
-            ftype: c.ftype,
-            format: c.format,
-            path: path.to_string(),
-            path_key: key.clone(),
-            blob: None,
-            deleted: false,
-            rev: 0,
-            last_hash: None,
-            mtime_ms: stat.mtime_ms,
-            size: stat.size,
-            synced_blob: None,
-            blob_pending: false,
-        };
-        if c.ftype.is_doc() {
-            let bytes = self.root.read(path)?;
-            let Ok(raw) = String::from_utf8(bytes.clone()) else {
-                tracing::warn!("file is not valid UTF-8, not synced");
-                tracing::debug!(%path, "not utf-8");
-                return Ok(());
-            };
-            let doc = new_doc_for_client(self.client_id);
-            if !apply_file_at(&doc, path, c.format.unwrap_or(Format::Text), &raw, LOCAL) {
-                tracing::warn!("file does not parse, not synced yet");
-                tracing::debug!(%path, "parse failed");
-                return Ok(());
-            }
-            rec.last_hash = Some(sha256_hex(&bytes));
-            self.files.insert(id.clone(), rec);
-            self.by_key.insert(key, id.clone());
-            self.docs.insert(
-                id.clone(),
-                DocState {
-                    doc,
-                    acked: empty_sv(),
-                    ver: 1,
-                    dirty: true,
-                    seq: 0,
-                    broken: false,
-                    has_cursor: true,
-                    snap_upto: 0,
-                    snap_at: None,
-                    last_used: Instant::now(),
-                },
-            );
-            self.persist_doc(&id)?;
-            self.persist_rec(&id)?;
-            self.put_index(&id).await?;
-        } else {
-            self.files.insert(id.clone(), rec);
-            self.by_key.insert(key, id.clone());
-            self.persist_rec(&id)?;
-            self.upload_blob_now(&id).await?;
+        let rec = new_local_rec(&id, path, &client, &stat, key.clone());
+        if client.ftype.is_doc() {
+            return self.register_doc(path, &client, rec, key).await;
         }
-        Ok(())
+        self.files.insert(id.clone(), rec);
+        self.by_key.insert(key, id.clone());
+        self.persist_rec(&id)?;
+        self.upload_blob_now(&id).await
+    }
+
+    async fn register_doc(
+        &mut self,
+        path: &str,
+        client: &Classified,
+        mut rec: Rec,
+        key: String,
+    ) -> Result<()> {
+        let id = rec.file.clone();
+        let bytes = self.root.read(path)?;
+        let Ok(raw) = String::from_utf8(bytes.clone()) else {
+            warn_msg(format_args!("file is not valid UTF-8, not synced"));
+            debug_msg(format_args!("not utf-8: {path}"));
+            return Ok(());
+        };
+        let doc = new_doc_for_client(self.client_id);
+        if !apply_file_at(&doc, path, client.format.unwrap_or(Format::Text), &raw, LOCAL) {
+            warn_msg(format_args!("file does not parse, not synced yet"));
+            debug_msg(format_args!("parse failed: {path}"));
+            return Ok(());
+        }
+        rec.last_hash = Some(sha256_hex(&bytes));
+        self.files.insert(id.clone(), rec);
+        self.by_key.insert(key, id.clone());
+        self.docs.insert(
+            id.clone(),
+            DocState {
+                doc,
+                acked: empty_sv(),
+                ver: 1,
+                dirty: true,
+                seq: 0,
+                broken: false,
+                has_cursor: true,
+                snap_upto: 0,
+                snap_at: None,
+                last_used: Instant::now(),
+            },
+        );
+        self.persist_doc(&id)?;
+        self.persist_rec(&id)?;
+        self.put_index(&id).await
     }
 
     // ---------- scan ----------
@@ -2061,122 +2299,237 @@ impl Engine {
         self.scan_inner(false).await
     }
 
+    fn startup_empty_guard(&self, paths: &[String]) -> Result<()> {
+        if !paths.is_empty() || self.cfg.allow_mass_delete {
+            return Ok(());
+        }
+        let known = self
+            .files
+            .values()
+            .filter(|res| !res.deleted && res.last_hash.is_some())
+            .count();
+        if known > 0 {
+            return fatal(
+                1,
+                format!(
+                    "folder is empty but {known} files are known. Refusing to continue. Use --allow-mass-delete if this is intended."
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// Reconciles the known files. Returns the paths seen and the files that have no record yet.
+    async fn scan_paths(&mut self, paths: &[String]) -> (HashSet<String>, Vec<FreshFile>) {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut fresh: Vec<FreshFile> = Vec::new();
+        for path in paths {
+            let Some(stat) = self.root.stat(path) else {
+                continue;
+            };
+            let Some(client) = classify_sized(path, stat.size) else {
+                continue;
+            };
+            seen.insert(path.clone());
+            let Some(id) = self.id_by_path(path) else {
+                fresh.push((path.clone(), client, stat));
+                continue;
+            };
+            let res = &self.files[&id];
+            let known = if res.ftype.is_doc() {
+                res.last_hash.is_some()
+            } else {
+                res.last_hash.is_some() && res.synced_blob.is_some()
+            };
+            if known && res.mtime_ms == stat.mtime_ms && res.size == stat.size {
+                continue;
+            }
+            if let Err(err) = self.reconcile(&id).await {
+                warn_err(&err);
+            }
+        }
+        (seen, fresh)
+    }
+
+    /// Pairs missing files with fresh files of the same content. Those are renames.
+    async fn match_renames(
+        &mut self,
+        missing: Vec<String>,
+        fresh: Vec<FreshFile>,
+    ) -> Result<(Vec<String>, Vec<FreshFile>)> {
+        if missing.is_empty() || fresh.is_empty() {
+            return Ok((missing, fresh));
+        }
+        let mut remaining_fresh = Vec::new();
+        let mut by_hash: HashMap<String, Vec<String>> = HashMap::new();
+        for id in &missing {
+            if let Some(hash) = &self.files[id].last_hash {
+                by_hash.entry(hash.clone()).or_default().push(id.clone());
+            }
+        }
+        let mut renamed: HashSet<String> = HashSet::new();
+        for (path, client, stat) in fresh {
+            let hash = self
+                .root
+                .resolve(&path)
+                .ok()
+                .and_then(|first| sha256_file(&first).ok());
+            let hit = hash.and_then(|hash| {
+                by_hash.get_mut(&hash).and_then(|val| {
+                    val.iter()
+                        .position(|id| self.files[id].ftype == client.ftype)
+                        .map(|pos| val.remove(pos))
+                })
+            });
+            match hit {
+                Some(id) => {
+                    renamed.insert(id.clone());
+                    self.rename_rec(&id, &path).await?;
+                }
+                None => remaining_fresh.push((path, client, stat)),
+            }
+        }
+        let missing_left = missing
+            .into_iter()
+            .filter(|id| !renamed.contains(id))
+            .collect();
+        Ok((missing_left, remaining_fresh))
+    }
+
     async fn scan_inner(&mut self, startup: bool) -> Result<()> {
         if !self.root.path.is_dir() {
             return fatal(1, "folder is missing. Is the drive mounted?");
         }
         self.root.reload_ignore();
         let paths = self.root.list();
-        if startup && paths.is_empty() && !self.cfg.allow_mass_delete {
-            let known = self
-                .files
-                .values()
-                .filter(|r| !r.deleted && r.last_hash.is_some())
-                .count();
-            if known > 0 {
-                return fatal(
-                    1,
-                    format!(
-                        "folder is empty but {known} files are known. Refusing to continue. Use --allow-mass-delete if this is intended."
-                    ),
-                );
-            }
+        if startup {
+            self.startup_empty_guard(&paths)?;
         }
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut fresh: Vec<(String, Classified, Stat)> = Vec::new();
-        for path in &paths {
-            let Some(stat) = self.root.stat(path) else {
-                continue;
-            };
-            let Some(c) = classify_sized(path, stat.size) else {
-                continue;
-            };
-            seen.insert(path.clone());
-            match self.id_by_path(path) {
-                Some(id) => {
-                    let r = &self.files[&id];
-                    let known = if r.ftype.is_doc() {
-                        r.last_hash.is_some()
-                    } else {
-                        r.last_hash.is_some() && r.synced_blob.is_some()
-                    };
-                    if known && r.mtime_ms == stat.mtime_ms && r.size == stat.size {
-                        continue;
-                    }
-                    if let Err(e) = self.reconcile(&id).await {
-                        tracing::warn!("{e:#}");
-                    }
-                }
-                None => fresh.push((path.clone(), c, stat)),
-            }
-        }
+        let (seen, fresh) = self.scan_paths(&paths).await;
         let missing: Vec<String> = self
             .files
             .values()
-            .filter(|r| {
-                !r.deleted
-                    && r.last_hash.is_some()
-                    && !seen.contains(&r.path)
-                    && self.root.stat(&r.path).is_none()
+            .filter(|res| {
+                !res.deleted
+                    && res.last_hash.is_some()
+                    && !seen.contains(&res.path)
+                    && self.root.stat(&res.path).is_none()
             })
-            .map(|r| r.file.clone())
+            .map(|res| res.file.clone())
             .collect();
-        let mut missing_left: Vec<String> = Vec::new();
-        if !missing.is_empty() && !fresh.is_empty() {
-            let mut remaining_fresh = Vec::new();
-            let mut by_hash: HashMap<String, Vec<String>> = HashMap::new();
-            for id in &missing {
-                if let Some(h) = &self.files[id].last_hash {
-                    by_hash.entry(h.clone()).or_default().push(id.clone());
-                }
-            }
-            let mut renamed: HashSet<String> = HashSet::new();
-            for (path, c, stat) in fresh {
-                let h = self
-                    .root
-                    .resolve(&path)
-                    .ok()
-                    .and_then(|a| sha256_file(&a).ok());
-                let hit = h.and_then(|h| {
-                    by_hash.get_mut(&h).and_then(|v| {
-                        v.iter()
-                            .position(|id| self.files[id].ftype == c.ftype)
-                            .map(|i| v.remove(i))
-                    })
-                });
-                match hit {
-                    Some(id) => {
-                        renamed.insert(id.clone());
-                        self.rename_rec(&id, &path).await?;
-                    }
-                    None => remaining_fresh.push((path, c, stat)),
-                }
-            }
-            fresh = remaining_fresh;
-            missing_left.extend(missing.into_iter().filter(|id| !renamed.contains(id)));
-        } else {
-            missing_left = missing;
-        }
+        let (missing_left, fresh) = self.match_renames(missing, fresh).await?;
         if !missing_left.is_empty() {
             self.mass_guard(missing_left.len(), "local deletes")?;
         }
         for id in missing_left {
             self.local_deleted(&id).await?;
         }
-        for (path, c, stat) in fresh {
-            if let Err(e) = self.create_local(&path, c, stat).await {
-                if e.downcast_ref::<Fatal>().is_some() {
-                    return Err(e);
-                }
-                tracing::warn!("cannot add file: {e:#}");
-                tracing::debug!(%path, "create failed");
-            }
-        }
+        self.create_fresh(fresh).await?;
         self.last_scan_ver += 1;
         Ok(())
     }
 
+    async fn create_fresh(&mut self, fresh: Vec<FreshFile>) -> Result<()> {
+        for (path, client, stat) in fresh {
+            if let Err(err) = self.create_local(&path, client, stat).await {
+                if is_fatal(&err) {
+                    return Err(err);
+                }
+                warn_msg(format_args!("cannot add file: {err:#}"));
+                debug_msg(format_args!("create failed: {path}"));
+            }
+        }
+        Ok(())
+    }
+
     // ---------- reconcile disk <-> CRDT ----------
+
+    /// Merges a changed file into the doc. Returns None when the file is not valid.
+    fn apply_disk_edit(&mut self, id: &str, rec: &Rec, format: Format, disk: &str) -> Option<bool> {
+        let state = self.docs.get_mut(id).unwrap();
+        let mut valid = true;
+        let local_edit = detect_change(&state.doc, || {
+            valid = apply_file_at(&state.doc, &rec.path, format, disk, LOCAL)
+        });
+        if valid {
+            self.invalid.remove(id);
+            return Some(local_edit);
+        }
+        if self.invalid.insert(id.to_string()) {
+            tracing::warn!(path = %rec.path, "file is not valid, not synced until it is");
+        }
+        None
+    }
+
+    fn write_rendered(&mut self, path: &str, rendered: &str) -> Result<String> {
+        let hash = sha256_hex(rendered.as_bytes());
+        self.tag(path, &hash);
+        let created = self.root.write_atomic(path, rendered.as_bytes())?;
+        for dir in created {
+            self.store.add_dir(&dir)?;
+        }
+        Ok(hash)
+    }
+
+    fn reconcile_pass(
+        &mut self,
+        id: &str,
+        rec: &Rec,
+        format: Format,
+        disk_bytes: &mut Option<Vec<u8>>,
+        attempts: u32,
+    ) -> Result<Pass> {
+        let disk: Option<String> = match &*disk_bytes {
+            Some(bytes) => match String::from_utf8(bytes.clone()) {
+                Ok(text) => Some(text),
+                Err(_) => {
+                    tracing::warn!("file is not valid UTF-8, left alone");
+                    return Ok(Pass::Skip);
+                }
+            },
+            None => None,
+        };
+        let disk_hash = disk_bytes.as_ref().map(|bytes| sha256_hex(bytes));
+        let mut local_edit = false;
+        if let (Some(text), Some(hash)) = (&disk, &disk_hash)
+            && (Some(hash) != rec.last_hash.as_ref()
+                || self.files[id].last_hash.as_ref() != Some(hash))
+        {
+            match self.apply_disk_edit(id, rec, format, text) {
+                Some(edited) => local_edit = edited,
+                None => return Ok(Pass::Skip),
+            }
+        }
+        let rendered = render_file_at(&self.docs[id].doc, &rec.path, format, disk.as_deref());
+        let mut new_hash = disk_hash.clone();
+        let unchanged = disk
+            .as_ref()
+            .is_some_and(|text| *text == rendered || content_equal(format, &rendered, text));
+        if !unchanged {
+            if let Some(hash) = &disk_hash {
+                let now = self.root.read(&rec.path).ok().map(|bytes| sha256_hex(&bytes));
+                if now.as_ref() != Some(hash) && attempts < 4 {
+                    *disk_bytes = self.root.read(&rec.path).ok();
+                    return Ok(Pass::Retry);
+                }
+            }
+            new_hash = Some(self.write_rendered(&rec.path, &rendered)?);
+        }
+        let stat = self.root.stat(&rec.path);
+        if let Some(res) = self.files.get_mut(id) {
+            res.last_hash = new_hash;
+            if let Some(found) = stat {
+                res.mtime_ms = found.mtime_ms;
+                res.size = found.size;
+            }
+        }
+        if local_edit {
+            self.mark_dirty(id);
+        }
+        self.persist_rec(id)?;
+        self.persist_doc(id)?;
+        Ok(Pass::Done)
+    }
 
     pub async fn reconcile(&mut self, id: &str) -> Result<()> {
         let Some(rec) = self.files.get(id).cloned() else {
@@ -2205,71 +2558,11 @@ impl Engine {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let disk: Option<String> = match &disk_bytes {
-                Some(b) => match String::from_utf8(b.clone()) {
-                    Ok(s) => Some(s),
-                    Err(_) => {
-                        tracing::warn!("file is not valid UTF-8, left alone");
-                        return Ok(());
-                    }
-                },
-                None => None,
-            };
-            let disk_hash = disk_bytes.as_ref().map(|b| sha256_hex(b));
-            let mut local_edit = false;
-            if let (Some(d), Some(h)) = (&disk, &disk_hash)
-                && (Some(h) != rec.last_hash.as_ref()
-                    || self.files[id].last_hash.as_ref() != Some(h))
-            {
-                let st = self.docs.get_mut(id).unwrap();
-                let mut ok = true;
-                local_edit = detect_change(&st.doc, || {
-                    ok = apply_file_at(&st.doc, &rec.path, format, d, LOCAL)
-                });
-                if !ok {
-                    if self.invalid.insert(id.to_string()) {
-                        tracing::warn!(path = %rec.path, "file is not valid, not synced until it is");
-                    }
-                    return Ok(());
-                }
-                self.invalid.remove(id);
+            match self.reconcile_pass(id, &rec, format, &mut disk_bytes, attempts)? {
+                Pass::Retry => {}
+                Pass::Skip => return Ok(()),
+                Pass::Done => break,
             }
-            let rendered = render_file_at(&self.docs[id].doc, &rec.path, format, disk.as_deref());
-            let mut new_hash = disk_hash.clone();
-            match &disk {
-                Some(d) if *d == rendered => {}
-                Some(d) if content_equal(format, &rendered, d) => {}
-                _ => {
-                    if let Some(h) = &disk_hash {
-                        let now = self.root.read(&rec.path).ok().map(|b| sha256_hex(&b));
-                        if now.as_ref() != Some(h) && attempts < 4 {
-                            disk_bytes = self.root.read(&rec.path).ok();
-                            continue;
-                        }
-                    }
-                    let h = sha256_hex(rendered.as_bytes());
-                    self.tag(&rec.path, &h);
-                    let created = self.root.write_atomic(&rec.path, rendered.as_bytes())?;
-                    for d in created {
-                        self.store.add_dir(&d)?;
-                    }
-                    new_hash = Some(h);
-                }
-            }
-            let stat = self.root.stat(&rec.path);
-            if let Some(r) = self.files.get_mut(id) {
-                r.last_hash = new_hash;
-                if let Some(s) = stat {
-                    r.mtime_ms = s.mtime_ms;
-                    r.size = s.size;
-                }
-            }
-            if local_edit {
-                self.mark_dirty(id);
-            }
-            self.persist_rec(id)?;
-            self.persist_doc(id)?;
-            break;
         }
         self.push_diff(id).await
     }
@@ -2279,8 +2572,8 @@ impl Engine {
     async fn upload_blob_now(&mut self, id: &str) -> Result<()> {
         if self.conn.is_none() {
             self.store.add_pending("blob_up", id)?;
-            if let Some(r) = self.files.get_mut(id) {
-                r.blob_pending = true;
+            if let Some(res) = self.files.get_mut(id) {
+                res.blob_pending = true;
             }
             self.persist_rec(id)?;
             return Ok(());
@@ -2302,14 +2595,14 @@ impl Engine {
         };
         let codec = self.cfg.codec.clone();
         let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
-        let tx = self.blob_tx.clone();
+        let sender = self.blob_tx.clone();
         let (slots, budget) = (self.blob_slots.clone(), self.blob_budget.clone());
         let file = id.to_string();
         let root_stat = self.root.stat(&rec.path);
         tokio::spawn(async move {
             let _slot = slots.acquire_owned().await;
             let size_kb = std::fs::metadata(&abs)
-                .map_or(1, |m| (m.len() as usize / 1024 + 1).min(BLOB_BUDGET_KB));
+                .map_or(1, |meta| (meta.len() as usize / 1024 + 1).min(BLOB_BUDGET_KB));
             let _mem = budget.acquire_many_owned(size_kb as u32).await;
             let res = tokio::task::spawn_blocking({
                 let file = file.clone();
@@ -2327,29 +2620,29 @@ impl Engine {
                             plain,
                             stat: root_stat,
                         },
-                        Err(e) => BlobDone::UploadFailed {
+                        Err(err2) => BlobDone::UploadFailed {
                             file,
-                            err: format!("{e:#}"),
+                            err: format!("{err2:#}"),
                         },
                     }
                 }
-                Ok(Err(e)) => BlobDone::UploadFailed {
+                Ok(Err(err2)) => BlobDone::UploadFailed {
                     file,
-                    err: e.to_string(),
+                    err: err2.to_string(),
                 },
-                Err(e) => BlobDone::UploadFailed {
+                Err(err2) => BlobDone::UploadFailed {
                     file,
-                    err: e.to_string(),
+                    err: err2.to_string(),
                 },
             };
-            let _ = tx.send(msg);
+            let _ = sender.send(msg);
         });
     }
 
     async fn flush_blob_uploads(&mut self) -> Result<()> {
         for id in self.store.pending("blob_up")? {
             match self.files.get(&id) {
-                Some(r) if !r.deleted && self.root.stat(&r.path).is_some() => {
+                Some(res) if !res.deleted && self.root.stat(&res.path).is_some() => {
                     self.spawn_upload(&id)
                 }
                 _ => self.store.del_pending("blob_up", &id)?,
@@ -2362,48 +2655,33 @@ impl Engine {
         let ids: Vec<String> = self
             .files
             .values()
-            .filter(|r| {
-                !r.deleted && !r.ftype.is_doc() && r.blob.is_some() && r.synced_blob != r.blob
+            .filter(|res| {
+                !res.deleted && !res.ftype.is_doc() && res.blob.is_some() && res.synced_blob != res.blob
             })
-            .map(|r| r.file.clone())
+            .map(|res| res.file.clone())
             .collect();
         for id in ids {
-            if let Err(e) = self.on_remote_blob(&id).await {
-                tracing::warn!("{e:#}");
+            if let Err(err) = self.on_remote_blob(&id).await {
+                warn_err(&err);
             }
         }
     }
 
-    async fn on_blob_done(&mut self, d: BlobDone) -> Result<()> {
-        match d {
+    async fn on_blob_done(&mut self, done: BlobDone) -> Result<()> {
+        match done {
             BlobDone::Uploaded {
                 file,
                 blob,
                 plain,
                 stat,
-            } => {
-                self.blob_inflight.remove(&format!("up:{file}"));
-                self.blob_inflight.remove(&file);
-                self.store.del_pending("blob_up", &file)?;
-                let Some(r) = self.files.get_mut(&file) else {
-                    return Ok(());
-                };
-                r.blob = Some(blob.clone());
-                r.blob_pending = false;
-                r.last_hash = Some(plain);
-                r.synced_blob = Some(blob);
-                if let Some(s) = stat {
-                    r.mtime_ms = s.mtime_ms;
-                    r.size = s.size;
-                }
-                self.put_index(&file).await?;
-            }
+            } => self.on_uploaded(file, blob, plain, stat).await,
             BlobDone::UploadFailed { file, err } => {
                 self.blob_inflight.remove(&format!("up:{file}"));
                 self.blob_inflight.remove(&file);
                 tracing::warn!("blob upload deferred: {err}");
                 self.store.add_pending("blob_up", &file)?;
                 self.retry_at = Instant::now() + Duration::from_secs(5);
+                Ok(())
             }
             BlobDone::Downloaded {
                 file,
@@ -2411,73 +2689,109 @@ impl Engine {
                 plain,
                 tmp,
                 expect_local,
-            } => {
-                self.blob_inflight.remove(&format!("down:{file}"));
-                self.blob_inflight.remove(&file);
-                self.dl_fails.remove(&file);
-                let Some(rec) = self.files.get(&file).cloned() else {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Ok(());
-                };
-                if rec.deleted || rec.blob.as_deref() != Some(blob.as_str()) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Ok(());
-                }
-                let now_local = self
-                    .root
-                    .resolve(&rec.path)
-                    .ok()
-                    .and_then(|a| sha256_file(&a).ok());
-                if now_local != expect_local {
-                    let _ = std::fs::remove_file(&tmp);
-                    tracing::info!("file changed while downloading, keeping the local file");
-                    self.sched_reconcile(&file, Duration::from_millis(100));
-                    return Ok(());
-                }
-                self.tag(&rec.path, &plain);
-                let created = self.root.install_file(&rec.path, &tmp)?;
-                for d in created {
-                    self.store.add_dir(&d)?;
-                }
-                let stat = self.root.stat(&rec.path);
-                let r = self.files.get_mut(&file).unwrap();
-                r.last_hash = Some(plain);
-                r.synced_blob = Some(blob);
-                if let Some(s) = stat {
-                    r.mtime_ms = s.mtime_ms;
-                    r.size = s.size;
-                }
-                self.persist_rec(&file)?;
-            }
+            } => self.on_downloaded(file, blob, plain, tmp, expect_local),
             BlobDone::DownloadFailed { file, err } => {
-                self.blob_inflight.remove(&format!("down:{file}"));
-                self.blob_inflight.remove(&file);
-                let blob = self.files.get(&file).and_then(|r| r.blob.clone());
-                if let Some(blob) = blob {
-                    let n = match self.dl_fails.get(&file) {
-                        Some(f) if f.blob == blob => f.n,
-                        _ => 0,
-                    };
-                    if n == 0 {
-                        tracing::warn!("blob download failed, retrying: {err}");
-                    } else {
-                        tracing::debug!("blob download failed again: {err}");
-                    }
-                    let delay = BLOB_RETRY[n.min(BLOB_RETRY.len() - 1)];
-                    self.dl_fails.insert(
-                        file,
-                        DlFail {
-                            blob,
-                            n: n + 1,
-                            next: Instant::now() + Duration::from_secs(delay),
-                        },
-                    );
-                } else {
-                    self.dl_fails.remove(&file);
-                }
+                self.on_download_failed(file, &err);
+                Ok(())
             }
         }
-        Ok(())
+    }
+
+    async fn on_uploaded(
+        &mut self,
+        file: String,
+        blob: String,
+        plain: String,
+        stat: Option<Stat>,
+    ) -> Result<()> {
+        self.blob_inflight.remove(&format!("up:{file}"));
+        self.blob_inflight.remove(&file);
+        self.store.del_pending("blob_up", &file)?;
+        let Some(res) = self.files.get_mut(&file) else {
+            return Ok(());
+        };
+        res.blob = Some(blob.clone());
+        res.blob_pending = false;
+        res.last_hash = Some(plain);
+        res.synced_blob = Some(blob);
+        if let Some(found) = stat {
+            res.mtime_ms = found.mtime_ms;
+            res.size = found.size;
+        }
+        self.put_index(&file).await
+    }
+
+    fn on_downloaded(
+        &mut self,
+        file: String,
+        blob: String,
+        plain: String,
+        tmp: PathBuf,
+        expect_local: Option<String>,
+    ) -> Result<()> {
+        self.blob_inflight.remove(&format!("down:{file}"));
+        self.blob_inflight.remove(&file);
+        self.dl_fails.remove(&file);
+        let Some(rec) = self.files.get(&file).cloned() else {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        };
+        if rec.deleted || rec.blob.as_deref() != Some(blob.as_str()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        }
+        let now_local = self
+            .root
+            .resolve(&rec.path)
+            .ok()
+            .and_then(|first| sha256_file(&first).ok());
+        if now_local != expect_local {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::info!("file changed while downloading, keeping the local file");
+            self.sched_reconcile(&file, Duration::from_millis(100));
+            return Ok(());
+        }
+        self.tag(&rec.path, &plain);
+        let created = self.root.install_file(&rec.path, &tmp)?;
+        for dir in created {
+            self.store.add_dir(&dir)?;
+        }
+        let stat = self.root.stat(&rec.path);
+        let res = self.files.get_mut(&file).unwrap();
+        res.last_hash = Some(plain);
+        res.synced_blob = Some(blob);
+        if let Some(found) = stat {
+            res.mtime_ms = found.mtime_ms;
+            res.size = found.size;
+        }
+        self.persist_rec(&file)
+    }
+
+    fn on_download_failed(&mut self, file: String, err: &str) {
+        self.blob_inflight.remove(&format!("down:{file}"));
+        self.blob_inflight.remove(&file);
+        let Some(blob) = self.files.get(&file).and_then(|res| res.blob.clone()) else {
+            self.dl_fails.remove(&file);
+            return;
+        };
+        let fails = match self.dl_fails.get(&file) {
+            Some(prev) if prev.blob == blob => prev.n,
+            _ => 0,
+        };
+        if fails == 0 {
+            warn_msg(format_args!("blob download failed, retrying: {err}"));
+        } else {
+            debug_msg(format_args!("blob download failed again: {err}"));
+        }
+        let delay = BLOB_RETRY[fails.min(BLOB_RETRY.len() - 1)];
+        self.dl_fails.insert(
+            file,
+            DlFail {
+                blob,
+                n: fails + 1,
+                next: Instant::now() + Duration::from_secs(delay),
+            },
+        );
     }
 
     fn spawn_download(&mut self, id: &str, expect_local: Option<String>) -> Result<()> {
@@ -2495,25 +2809,12 @@ impl Engine {
         self.blob_inflight.insert(id.to_string());
         let codec = self.cfg.codec.clone();
         let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
-        let tx = self.blob_tx.clone();
+        let sender = self.blob_tx.clone();
         let (slots, budget) = (self.blob_slots.clone(), self.blob_budget.clone());
         let file = id.to_string();
         tokio::spawn(async move {
             let _slot = slots.acquire_owned().await;
-            let res: Result<(String, Vec<u8>)> = async {
-                let data = api
-                    .get_blob_budgeted(&blob, &budget, BLOB_BUDGET_KB)
-                    .await?;
-                if sha256_hex(&data.0) != blob {
-                    bail!("blob hash mismatch");
-                }
-                let plain = codec
-                    .open_vec(Kind::Blob, &file, data.0)
-                    .map_err(|e| anyhow!("{e}"))?;
-                drop(data.1);
-                Ok((sha256_hex(&plain), plain))
-            }
-            .await;
+            let res = fetch_blob(&api, &codec, &blob, &file, &budget).await;
             let msg = match res {
                 Ok((plain_hash, plain)) => match crate::fs::write_synced(&tmp, &plain) {
                     Ok(()) => BlobDone::Downloaded {
@@ -2523,23 +2824,23 @@ impl Engine {
                         tmp,
                         expect_local,
                     },
-                    Err(e) => {
+                    Err(err2) => {
                         let _ = std::fs::remove_file(&tmp);
                         BlobDone::DownloadFailed {
                             file,
-                            err: e.to_string(),
+                            err: err2.to_string(),
                         }
                     }
                 },
-                Err(e) => {
+                Err(err2) => {
                     let _ = std::fs::remove_file(&tmp);
                     BlobDone::DownloadFailed {
                         file,
-                        err: format!("{e:#}"),
+                        err: format!("{err2:#}"),
                     }
                 }
             };
-            let _ = tx.send(msg);
+            let _ = sender.send(msg);
         });
         Ok(())
     }
@@ -2584,18 +2885,18 @@ impl Engine {
     /// Moves the local blob of `rec` to `alt`, syncs it as a new file and registers the conflict.
     async fn keep_blob_copy(&mut self, rec: &Rec, alt: &str) -> Result<()> {
         self.root.rename(&rec.path, alt)?;
-        if let Some(r) = self.files.get_mut(&rec.file) {
-            r.last_hash = None;
-            r.synced_blob = None;
+        if let Some(res) = self.files.get_mut(&rec.file) {
+            res.last_hash = None;
+            res.synced_blob = None;
         }
         self.persist_rec(&rec.file)?;
         let Some(stat) = self.root.stat(alt) else {
             return Ok(());
         };
-        let Some(c) = classify_sized(alt, stat.size) else {
+        let Some(client) = classify_sized(alt, stat.size) else {
             return Ok(());
         };
-        self.create_local(alt, c, stat).await?;
+        self.create_local(alt, client, stat).await?;
         if let Some(copy) = self.id_by_path(alt) {
             self.store.add_conflict(&copy, &rec.file, &rec.path)?;
         }
@@ -2607,7 +2908,7 @@ impl Engine {
             return Ok(());
         };
         let stat = self.root.stat(&rec.path);
-        let Some(s) = stat else {
+        let Some(text) = stat else {
             if rec.synced_blob.is_some() && rec.last_hash.is_some() {
                 self.local_deleted(id).await?;
             } else if rec.blob.is_some() {
@@ -2615,26 +2916,26 @@ impl Engine {
             }
             return Ok(());
         };
-        if rec.synced_blob.is_some() && rec.mtime_ms == s.mtime_ms && rec.size == s.size {
+        if rec.synced_blob.is_some() && rec.mtime_ms == text.mtime_ms && rec.size == text.size {
             return Ok(());
         }
         let abs = self.root.resolve(&rec.path)?;
         let plain = sha256_file(&abs)?;
         if rec.synced_blob.is_some() && rec.last_hash.as_deref() == Some(plain.as_str()) {
-            let r = self.files.get_mut(id).unwrap();
-            r.mtime_ms = s.mtime_ms;
-            r.size = s.size;
+            let res = self.files.get_mut(id).unwrap();
+            res.mtime_ms = text.mtime_ms;
+            res.size = text.size;
             return self.persist_rec(id);
         }
         if rec.synced_blob.is_none() && rec.blob.is_some() {
             let remote_matches = self.remote_blob_plain_matches(&rec, &plain).await;
             match remote_matches {
                 Some(true) => {
-                    let r = self.files.get_mut(id).unwrap();
-                    r.last_hash = Some(plain);
-                    r.synced_blob = rec.blob.clone();
-                    r.mtime_ms = s.mtime_ms;
-                    r.size = s.size;
+                    let res = self.files.get_mut(id).unwrap();
+                    res.last_hash = Some(plain);
+                    res.synced_blob = rec.blob.clone();
+                    res.mtime_ms = text.mtime_ms;
+                    res.size = text.size;
                     return self.persist_rec(id);
                 }
                 Some(false) => {
@@ -2679,126 +2980,151 @@ impl Engine {
 
     // ---------- tick ----------
 
-    async fn on_tick(&mut self) -> Result<()> {
-        let now = Instant::now();
+    async fn reconcile_due(&mut self, now: Instant) -> Result<()> {
         let due: Vec<String> = self
             .sched
             .iter()
-            .filter(|(_, t)| **t <= now)
-            .map(|(k, _)| k.clone())
+            .filter(|(_, time)| **time <= now)
+            .map(|(key, _)| key.clone())
             .collect();
         for id in due {
             self.sched.remove(&id);
-            if let Err(e) = self.reconcile(&id).await {
-                if e.downcast_ref::<Fatal>().is_some() {
-                    return Err(e);
+            if let Err(err) = self.reconcile(&id).await {
+                if is_fatal(&err) {
+                    return Err(err);
                 }
-                tracing::warn!("{e:#}");
+                warn_err(&err);
             }
         }
+        Ok(())
+    }
+
+    /// Treats parked files whose rename window ended as deleted.
+    async fn expire_parked(&mut self, now: Instant) -> Result<()> {
         let expired: Vec<usize> = self
             .parked
             .iter()
             .enumerate()
-            .filter(|(_, p)| now.duration_since(p.at) >= RENAME_WINDOW)
-            .map(|(i, _)| i)
+            .filter(|(_, parked)| now.duration_since(parked.at) >= RENAME_WINDOW)
+            .map(|(pos, _)| pos)
             .collect();
-        if !expired.is_empty() {
-            let mut ids = Vec::new();
-            for i in expired.into_iter().rev() {
-                ids.push(self.parked.remove(i).file);
-            }
-            let real: Vec<String> = ids
-                .into_iter()
-                .filter(|id| {
-                    self.files
-                        .get(id)
-                        .is_some_and(|r| !r.deleted && self.root.stat(&r.path).is_none())
-                })
-                .collect();
-            if !real.is_empty() {
-                self.mass_guard(real.len(), "local deletes")?;
-                for id in real {
-                    self.local_deleted(&id).await?;
-                }
-            }
+        if expired.is_empty() {
+            return Ok(());
         }
-        self.tags.retain(|_, t| t.until > now);
-        if !self.cfg.once && self.ready && now >= self.next_scan {
-            self.next_scan = now + SAFETY_SCAN;
-            self.scan().await?;
+        let mut ids = Vec::new();
+        for pos in expired.into_iter().rev() {
+            ids.push(self.parked.remove(pos).file);
         }
+        let real: Vec<String> = ids
+            .into_iter()
+            .filter(|id| {
+                self.files
+                    .get(id)
+                    .is_some_and(|res| !res.deleted && self.root.stat(&res.path).is_none())
+            })
+            .collect();
+        if real.is_empty() {
+            return Ok(());
+        }
+        self.mass_guard(real.len(), "local deletes")?;
+        for id in real {
+            self.local_deleted(&id).await?;
+        }
+        Ok(())
+    }
+
+    fn drop_idle_docs(&mut self) {
         let idle: Vec<String> = self
             .docs
             .iter()
-            .filter(|(id, st)| {
-                !st.dirty
-                    && st.last_used.elapsed() > Duration::from_secs(60)
+            .filter(|(id, state)| {
+                !state.dirty
+                    && state.last_used.elapsed() > Duration::from_secs(60)
                     && !self.sched.contains_key(*id)
             })
-            .map(|(k, _)| k.clone())
+            .map(|(key, _)| key.clone())
             .collect();
         for id in idle {
             self.docs.remove(&id);
         }
+    }
+
+    async fn retry_failed_downloads(&mut self, now: Instant) {
         let due: Vec<String> = self
             .dl_fails
             .iter()
-            .filter(|(_, f)| now >= f.next)
+            .filter(|(_, fail)| now >= fail.next)
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
             let live = self
                 .files
                 .get(&id)
-                .is_some_and(|r| !r.deleted && r.blob.is_some() && r.synced_blob != r.blob)
-                && self.files.get(&id).and_then(|r| r.blob.as_ref())
-                    == self.dl_fails.get(&id).map(|f| &f.blob);
+                .is_some_and(|res| !res.deleted && res.blob.is_some() && res.synced_blob != res.blob)
+                && self.files.get(&id).and_then(|res| res.blob.as_ref())
+                    == self.dl_fails.get(&id).map(|fail| &fail.blob);
             if !live {
                 self.dl_fails.remove(&id);
                 continue;
             }
-            if let Some(f) = self.dl_fails.get_mut(&id) {
-                f.next = now + Duration::from_secs(3600);
+            if let Some(fail) = self.dl_fails.get_mut(&id) {
+                fail.next = now + Duration::from_secs(3600);
             }
-            if let Err(e) = self.on_remote_blob(&id).await {
-                tracing::warn!("{e:#}");
+            if let Err(err) = self.on_remote_blob(&id).await {
+                warn_err(&err);
             }
         }
-        if self.conn.is_some() && now >= self.retry_at && self.synced_once {
-            self.retry_at = now + Duration::from_secs(5);
-            self.send_pending_index().await?;
-            self.flush_blob_uploads().await?;
-            for id in self.store.dirty_docs()? {
-                if self.files.get(&id).is_some_and(|r| !r.deleted)
-                    && let Err(e) = self.push_diff(&id).await
-                {
-                    tracing::debug!("{e:#}");
-                }
+    }
+
+    async fn retry_pending(&mut self) -> Result<()> {
+        self.send_pending_index().await?;
+        self.flush_blob_uploads().await?;
+        for id in self.store.dirty_docs()? {
+            if self.files.get(&id).is_some_and(|res| !res.deleted)
+                && let Err(err) = self.push_diff(&id).await
+            {
+                debug_err(&err);
             }
         }
         Ok(())
     }
 
+    async fn on_tick(&mut self) -> Result<()> {
+        let now = Instant::now();
+        self.reconcile_due(now).await?;
+        self.expire_parked(now).await?;
+        self.tags.retain(|_, time| time.until > now);
+        if !self.cfg.once && self.ready && now >= self.next_scan {
+            self.next_scan = now + SAFETY_SCAN;
+            self.scan().await?;
+        }
+        self.drop_idle_docs();
+        self.retry_failed_downloads(now).await;
+        if self.conn.is_some() && now >= self.retry_at && self.synced_once {
+            self.retry_at = now + Duration::from_secs(5);
+            self.retry_pending().await?;
+        }
+        Ok(())
+    }
+
+    async fn flush_everything(&mut self) {
+        let _ = self.scan().await;
+        let ids: Vec<String> = self.sched.keys().cloned().collect();
+        for id in ids {
+            self.sched.remove(&id);
+            let _ = self.reconcile(&id).await;
+        }
+        let _ = self.send_pending_index().await;
+        for id in self.store.dirty_docs().unwrap_or_default() {
+            let _ = self.push_diff(&id).await;
+        }
+    }
+
     async fn shutdown_flush(&mut self) {
-        tracing::info!("shutting down");
-        let work = async {
-            let _ = self.scan().await;
-            let ids: Vec<String> = self.sched.keys().cloned().collect();
-            for id in ids {
-                self.sched.remove(&id);
-                let _ = self.reconcile(&id).await;
-            }
-            let _ = self.send_pending_index().await;
-            for id in self.store.dirty_docs().unwrap_or_default() {
-                let _ = self.push_diff(&id).await;
-            }
-        };
-        if tokio::time::timeout(Duration::from_secs(5), work)
-            .await
-            .is_err()
-        {
-            tracing::warn!("flush did not finish in 5 seconds");
+        info_msg(format_args!("shutting down"));
+        let flushed = tokio::time::timeout(Duration::from_secs(5), self.flush_everything()).await;
+        if flushed.is_err() {
+            warn_msg(format_args!("flush did not finish in 5 seconds"));
         }
         self.set_state("stopped");
     }
@@ -2809,30 +3135,30 @@ impl Engine {
         let n = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
         let rec = self
             .rec_by_path(&n)
-            .filter(|r| !r.deleted && r.ftype.is_doc())
+            .filter(|res| !res.deleted && res.ftype.is_doc())
             .ok_or_else(|| anyhow!("file is not synced"))?;
         Ok((rec.file.clone(), rec.format.unwrap_or(Format::Text)))
     }
 
-    async fn run_action(&mut self, a: Action) -> Result<()> {
-        match a {
+    async fn run_action(&mut self, first: Action) -> Result<()> {
+        match first {
             Action::RestoreDeleted { path } => self.restore_deleted(&path).await?,
             Action::Restore { path, upto } => {
                 let n = normalize_path(&path).map_err(|_| anyhow!("invalid path"))?;
                 if self
                     .rec_by_path(&n)
-                    .is_some_and(|r| !r.deleted && !r.ftype.is_doc())
+                    .is_some_and(|res| !res.deleted && !res.ftype.is_doc())
                 {
                     return self.restore_blob_version(&n, upto).await;
                 }
                 let (id, format) = self.doc_for_path(&path)?;
                 let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
                 let upto = match upto {
-                    Some(u) => u,
+                    Some(url) => url,
                     None => {
                         let list = list_versions(&conn, &id).await?;
                         list.iter()
-                            .map(|v| v.upto)
+                            .map(|val| val.upto)
                             .max()
                             .ok_or_else(|| anyhow!("no versions"))?
                     }
@@ -2840,8 +3166,8 @@ impl Engine {
                 let text = self.version_text(&conn, &id, format, upto).await?;
                 self.load_doc(&id)?;
                 {
-                    let st = self.docs.get_mut(&id).unwrap();
-                    apply_file(&st.doc, format, &text, crate::codec::RESTORE);
+                    let state = self.docs.get_mut(&id).unwrap();
+                    apply_file(&state.doc, format, &text, crate::codec::RESTORE);
                 }
                 self.mark_dirty(&id);
                 self.persist_doc(&id)?;
@@ -2872,7 +3198,7 @@ impl Engine {
         self.cfg
             .codec
             .open_vec(Kind::Blob, file, data)
-            .map_err(|e| anyhow!("{e}"))
+            .map_err(|err| anyhow!("{err}"))
     }
 
     fn write_blob_local(&mut self, id: &str, blob: &str, plain: &[u8]) -> Result<()> {
@@ -2882,17 +3208,17 @@ impl Engine {
         let hash = sha256_hex(plain);
         self.tag(&path, &hash);
         let created = self.root.install_file(&path, &tmp)?;
-        for d in created {
-            self.store.add_dir(&d)?;
+        for dir in created {
+            self.store.add_dir(&dir)?;
         }
         let stat = self.root.stat(&path);
-        let r = self.files.get_mut(id).unwrap();
-        r.blob = Some(blob.to_string());
-        r.synced_blob = Some(blob.to_string());
-        r.last_hash = Some(hash);
-        if let Some(s) = stat {
-            r.mtime_ms = s.mtime_ms;
-            r.size = s.size;
+        let res = self.files.get_mut(id).unwrap();
+        res.blob = Some(blob.to_string());
+        res.synced_blob = Some(blob.to_string());
+        res.last_hash = Some(hash);
+        if let Some(text) = stat {
+            res.mtime_ms = text.mtime_ms;
+            res.size = text.size;
         }
         Ok(())
     }
@@ -2901,17 +3227,17 @@ impl Engine {
         let rev = rev.ok_or_else(|| anyhow!("give the version with --version"))?;
         let rec = self
             .rec_by_path(path)
-            .filter(|r| !r.deleted && !r.ftype.is_doc())
+            .filter(|res| !res.deleted && !res.ftype.is_doc())
             .cloned()
             .ok_or_else(|| anyhow!("file is not synced"))?;
         let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
-        let v = blob_versions(&conn, &self.cfg.codec, &rec.file)
+        let val = blob_versions(&conn, &self.cfg.codec, &rec.file)
             .await?
             .into_iter()
-            .find(|v| v.rev == rev)
+            .find(|val| val.rev == rev)
             .ok_or_else(|| anyhow!("version is gone"))?;
-        let plain = self.fetch_blob(&rec.file, &v.blob).await?;
-        self.write_blob_local(&rec.file, &v.blob, &plain)?;
+        let plain = self.fetch_blob(&rec.file, &val.blob).await?;
+        self.write_blob_local(&rec.file, &val.blob, &plain)?;
         self.put_index(&rec.file).await?;
         self.audit(
             "restore",
@@ -2927,25 +3253,29 @@ impl Engine {
         Ok(())
     }
 
-    async fn restore_deleted(&mut self, path: &str) -> Result<()> {
-        let n = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
-        let key = fold_path(&n);
+    fn find_deleted_id(&self, path: &str) -> Result<String> {
+        let normal = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
+        let key = fold_path(&normal);
         let mut found: Vec<&Rec> = self
             .files
             .values()
-            .filter(|r| r.deleted && fold_path(&r.path) == key)
+            .filter(|res| res.deleted && fold_path(&res.path) == key)
             .collect();
-        found.sort_by(|a, b| a.file.cmp(&b.file));
-        let id = match found.as_slice() {
+        found.sort_by(|first, second| first.file.cmp(&second.file));
+        match found.as_slice() {
             [] => bail!("no deleted file with this path"),
-            [one] => one.file.clone(),
+            [one] => Ok(one.file.clone()),
             many => {
-                for r in many {
-                    eprintln!("{}  {}  {}", r.file, r.ftype.as_str(), r.path);
+                for res in many {
+                    eprintln!("{}  {}  {}", res.file, res.ftype.as_str(), res.path);
                 }
                 bail!("several deleted files had this path");
             }
-        };
+        }
+    }
+
+    async fn restore_deleted(&mut self, path: &str) -> Result<()> {
+        let id = self.find_deleted_id(path)?;
         let rec = self.files[&id].clone();
         let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
         let mut blob: Option<(String, Vec<u8>)> = None;
@@ -2968,15 +3298,15 @@ impl Engine {
         }
         let new_key = self.path_key(&new_path);
         {
-            let r = self.files.get_mut(&id).unwrap();
-            r.deleted = false;
-            r.format = format_for(&new_path, r.ftype);
-            r.path = new_path.clone();
-            r.path_key = new_key.clone();
-            r.last_hash = None;
-            r.synced_blob = None;
-            r.mtime_ms = 0;
-            r.size = 0;
+            let res = self.files.get_mut(&id).unwrap();
+            res.deleted = false;
+            res.format = format_for(&new_path, res.ftype);
+            res.path = new_path.clone();
+            res.path_key = new_key.clone();
+            res.last_hash = None;
+            res.synced_blob = None;
+            res.mtime_ms = 0;
+            res.size = 0;
         }
         self.by_key.insert(new_key, id.clone());
         if let Some((hash, plain)) = blob {
@@ -3007,18 +3337,18 @@ impl Engine {
             .store
             .conflicts()?
             .into_iter()
-            .find(|c| {
-                fold_path(&c.orig_path) == key
+            .find(|client| {
+                fold_path(&client.orig_path) == key
                     || self
                         .files
-                        .get(&c.file)
-                        .is_some_and(|r| !r.deleted && fold_path(&r.path) == key)
+                        .get(&client.file)
+                        .is_some_and(|res| !res.deleted && fold_path(&res.path) == key)
             })
             .ok_or_else(|| anyhow!("no pending conflict for this path"))?;
         let mine = self
             .files
             .get(&row.file)
-            .filter(|r| !r.deleted)
+            .filter(|res| !res.deleted)
             .cloned()
             .ok_or_else(|| anyhow!("the conflict copy no longer exists"))?;
         match resolve {
@@ -3028,7 +3358,7 @@ impl Engine {
                 self.local_deleted(&row.file).await?;
             }
             Resolve::KeepMine => {
-                if let Some(theirs) = self.files.get(&row.other).filter(|r| !r.deleted).cloned() {
+                if let Some(theirs) = self.files.get(&row.other).filter(|res| !res.deleted).cloned() {
                     self.remove_local(&theirs)?;
                     self.local_deleted(&row.other).await?;
                 }
@@ -3060,9 +3390,9 @@ impl Engine {
                     .cfg
                     .codec
                     .open(Kind::Snapshot, id, &b64d(&data)?)
-                    .map_err(|e| anyhow!("{e}"))?;
+                    .map_err(|err| anyhow!("{err}"))?;
                 let tmp = crate::codec::new_doc();
-                apply_update(&tmp, &bytes, REMOTE).map_err(|e| anyhow!("{e}"))?;
+                apply_update(&tmp, &bytes, REMOTE).map_err(|err| anyhow!("{err}"))?;
                 Ok(render_file(&tmp, format, None))
             }
             ServerMsg::Error { message, .. } => bail!("{message}"),
@@ -3091,18 +3421,18 @@ pub async fn blob_versions(conn: &Conn, codec: &Codec, file: &str) -> Result<Vec
     {
         ServerMsg::BlobVersions { list, .. } => Ok(list
             .into_iter()
-            .map(|v| {
-                let device = b64d(&v.meta)
+            .map(|val| {
+                let device = b64d(&val.meta)
                     .ok()
                     .and_then(|raw| codec.open(Kind::Meta, file, &raw).ok())
-                    .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p).ok())
-                    .and_then(|m| m.get("dev").and_then(|d| d.as_str()).map(str::to_string));
+                    .and_then(|path| serde_json::from_slice::<serde_json::Value>(&path).ok())
+                    .and_then(|msg| msg.get("dev").and_then(|dir| dir.as_str()).map(str::to_string));
                 BlobVer {
-                    rev: v.rev,
-                    blob: v.blob,
-                    created: v.created,
+                    rev: val.rev,
+                    blob: val.blob,
+                    created: val.created,
                     device,
-                    size: v.size,
+                    size: val.size,
                 }
             })
             .collect()),

@@ -36,19 +36,19 @@ pub fn is_editor_temp(name: &str) -> bool {
 }
 
 pub fn classify(raw: &str) -> Option<Classified> {
-    let p = normalize_path(raw).ok()?;
-    let segs: Vec<&str> = p.split('/').collect();
+    let path = normalize_path(raw).ok()?;
+    let segs: Vec<&str> = path.split('/').collect();
     let name = *segs.last()?;
     if is_editor_temp(name) {
         return None;
     }
     if segs[0] == ".obsidian" {
-        return classify_config(&p, &segs);
+        return classify_config(&path, &segs);
     }
-    if segs.iter().any(|s| s.starts_with('.')) {
+    if segs.iter().any(|text| text.starts_with('.')) {
         return None;
     }
-    Some(match ext_of(&p).as_str() {
+    Some(match ext_of(&path).as_str() {
         "md" => Classified {
             ftype: FileType::Note,
             format: Some(Format::Md),
@@ -72,11 +72,11 @@ pub fn classify(raw: &str) -> Option<Classified> {
     })
 }
 
-fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
-    if PER_DEVICE.contains(&p) || p.starts_with(".obsidian/cache/") {
+fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
+    if PER_DEVICE.contains(&path) || path.starts_with(".obsidian/cache/") {
         return None;
     }
-    let ext = ext_of(p);
+    let ext = ext_of(path);
     let cfg = |format| {
         Some(Classified {
             ftype: FileType::Config,
@@ -90,7 +90,7 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
         }
         if segs[3..segs.len() - 1]
             .iter()
-            .any(|s| PLUGIN_SKIP_DIRS.contains(s))
+            .any(|text| PLUGIN_SKIP_DIRS.contains(text))
         {
             return None;
         }
@@ -117,18 +117,18 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
 
 /// Type for a local file of the given size. Big text-like files become blobs.
 pub fn classify_sized(raw: &str, size: u64) -> Option<Classified> {
-    let c = classify(raw)?;
+    let client = classify(raw)?;
     if size > PLUGIN_FILE_MAX && raw.starts_with(".obsidian/plugins/") {
         return None;
     }
-    if size > MAX_DOC_BYTES && matches!(c.ftype, FileType::Note | FileType::Canvas | FileType::Data)
+    if size > MAX_DOC_BYTES && matches!(client.ftype, FileType::Note | FileType::Canvas | FileType::Data)
     {
         return Some(Classified {
             ftype: FileType::Blob,
             format: None,
         });
     }
-    Some(c)
+    Some(client)
 }
 
 pub fn format_for(path: &str, ftype: FileType) -> Option<Format> {
