@@ -159,8 +159,8 @@ pub fn load_vector(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(vector_path(name)).unwrap()).unwrap()
 }
 
-pub fn jstr<'a>(val: &'a Value, key: &str) -> &'a str {
-    val[key].as_str().unwrap()
+pub fn jstr<'a>(json_value: &'a Value, field_name: &str) -> &'a str {
+    json_value[field_name].as_str().unwrap()
 }
 
 /// The server env that turns OIDC on for `issuer` and allows the comma separated `subs`.
@@ -170,7 +170,7 @@ pub fn oidc_env(issuer: &Issuer, subs: &str) -> Vec<(String, String)> {
 
 /// Borrows an owned env list for `ServerProc::start`.
 pub fn env_refs(env: &[(String, String)]) -> Vec<(&str, &str)> {
-    env.iter().map(|(key, val)| (key.as_str(), val.as_str())).collect()
+    env.iter().map(|(env_name, env_value)| (env_name.as_str(), env_value.as_str())).collect()
 }
 
 pub struct Issuer {
