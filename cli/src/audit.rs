@@ -31,8 +31,8 @@ pub struct Fields {
     pub app: Option<String>,
 }
 
-fn clip(text: Option<String>) -> Option<String> {
-    text.map(|text| text.chars().take(FIELD_MAX).collect())
+fn clip(field_text: Option<String>) -> Option<String> {
+    field_text.map(|field_text| field_text.chars().take(FIELD_MAX).collect())
 }
 
 pub fn seal(codec: &Codec, mut file: Fields) -> String {
@@ -101,15 +101,15 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
                     .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
                 match opened {
                     Some(value) => {
-                        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
-                        let n = |key: &str| value.get(key).and_then(Value::as_i64);
-                        entry.path = text("path");
-                        entry.message = text("message");
-                        entry.doc = text("doc").or(entry.doc);
+                        let string_field = |field_name: &str| value.get(field_name).and_then(Value::as_str).map(str::to_string);
+                        let n = |field_name: &str| value.get(field_name).and_then(Value::as_i64);
+                        entry.path = string_field("path");
+                        entry.message = string_field("message");
+                        entry.doc = string_field("doc").or(entry.doc);
                         entry.seq = n("seq").or(entry.seq);
                         entry.upto = n("upto");
-                        entry.other = text("other");
-                        entry.app = text("app");
+                        entry.other = string_field("other");
+                        entry.app = string_field("app");
                         entry.other_device = entry
                             .other
                             .as_ref()
@@ -126,25 +126,25 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
 
 pub fn line(entry: &Entry) -> String {
     let mut parts = vec![fmt_utc(entry.time), entry.device_name.clone(), entry.kind.clone()];
-    if let Some(path2) = &entry.path {
-        parts.push(path2.clone());
-    } else if let Some(dir) = &entry.doc {
-        parts.push(dir.clone());
+    if let Some(entry_path) = &entry.path {
+        parts.push(entry_path.clone());
+    } else if let Some(doc_id) = &entry.doc {
+        parts.push(doc_id.clone());
     }
-    if let Some(text) = entry.seq {
-        parts.push(format!("seq {text}"));
+    if let Some(seq) = entry.seq {
+        parts.push(format!("seq {seq}"));
     }
-    if let Some(url) = entry.upto {
-        parts.push(format!("upto {url}"));
+    if let Some(upto) = entry.upto {
+        parts.push(format!("upto {upto}"));
     }
-    if let Some(text) = entry.size {
-        parts.push(format!("{text} bytes"));
+    if let Some(size) = entry.size {
+        parts.push(format!("{size} bytes"));
     }
     if let Some(message) = &entry.message {
         parts.push(message.clone());
     }
-    if let Some(other) = &entry.other_device {
-        parts.push(format!("other device {other}"));
+    if let Some(other_device) = &entry.other_device {
+        parts.push(format!("other device {other_device}"));
     }
     if entry.unreadable {
         parts.push("(cannot decrypt)".into());

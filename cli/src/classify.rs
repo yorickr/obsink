@@ -45,7 +45,7 @@ pub fn classify(raw: &str) -> Option<Classified> {
     if segs[0] == ".obsidian" {
         return classify_config(&path, &segs);
     }
-    if segs.iter().any(|text| text.starts_with('.')) {
+    if segs.iter().any(|segment| segment.starts_with('.')) {
         return None;
     }
     Some(match ext_of(&path).as_str() {
@@ -90,7 +90,7 @@ fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
         }
         if segs[3..segs.len() - 1]
             .iter()
-            .any(|text| PLUGIN_SKIP_DIRS.contains(text))
+            .any(|segment| PLUGIN_SKIP_DIRS.contains(segment))
         {
             return None;
         }
