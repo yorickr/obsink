@@ -50,7 +50,8 @@ Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
 - Compaction: a client uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
 - The plugin writes the `seq` cursor of a doc to its store only after the y-indexeddb write of the doc state is complete (`setCursor`, `awaitStored` in `plugin/src/engine.ts`). The in-memory cursor moves at once; the stored value always covers state that is already on disk.
-- The plugin marks a doc as broken when an update fails to decrypt or apply. A broken doc keeps its cursor (`synced` does not move it) and is not compacted. A snapshot that applies without error clears the mark. The CLI does the same, but keeps the mark in memory only, so a restart retries the update.
+- A doc is broken when an update fails to decrypt or apply (`broken` in `plugin/src/engine.ts`, `DocState.broken` in `cli/src/engine.rs`). The engine shows the error (an `error` event in the plugin). A broken doc keeps its cursor, so the next pull gets the failed update again. It is never compacted into a snapshot. A snapshot that applies without error clears the state. The mark is in memory only, so a restart retries the update.
+- The CLI writes a downloaded file with `write_synced` (`cli/src/fs.rs`): `write_all`, then `sync_all`.
 
 ### Diagram: reconnect, broadcast, and compaction
 
