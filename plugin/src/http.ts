@@ -43,15 +43,15 @@ async function readLimited(response: Response, max: number): Promise<Uint8Array>
     chunks.push(value);
   }
 
-  const bytes = new Uint8Array(size);
+  const bodyBytes = new Uint8Array(size);
   let at = 0;
 
   for (const chunk of chunks) {
-    bytes.set(chunk, at);
+    bodyBytes.set(chunk, at);
     at += chunk.length;
   }
 
-  return bytes;
+  return bodyBytes;
 }
 
 function requestBody(headers: Record<string, string>, body: Uint8Array | string | undefined): BodyInit | undefined {
@@ -70,12 +70,12 @@ export const fetchHttp: Http = {
     const body = requestBody(headers, opts?.body);
     const response = await fetch(url, { method, headers, body });
     const max = opts?.maxBytes;
-    const bytes = max === undefined || !response.body ? new Uint8Array(await response.arrayBuffer()) : await readLimited(response, max);
+    const bodyBytes = max === undefined || !response.body ? new Uint8Array(await response.arrayBuffer()) : await readLimited(response, max);
 
     return {
       status: response.status,
-      bytes,
-      json: () => JSON.parse(new TextDecoder().decode(bytes)),
+      bytes: bodyBytes,
+      json: () => JSON.parse(new TextDecoder().decode(bodyBytes)),
     };
   },
 };
@@ -108,8 +108,8 @@ export class Api {
     return response.json();
   }
 
-  async putVault(val: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
-    const response = await this.call("PUT", "/vault", JSON.stringify(val));
+  async putVault(vault: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
+    const response = await this.call("PUT", "/vault", JSON.stringify(vault));
 
     if (response.status === 409) return false;
 
@@ -118,18 +118,18 @@ export class Api {
     return true;
   }
 
-  async putBlob(hash: string, bytes: Uint8Array): Promise<void> {
-    const head = await this.call("HEAD", `/blob/${hash}`);
+  async putBlob(blobHash: string, blobBytes: Uint8Array): Promise<void> {
+    const head = await this.call("HEAD", `/blob/${blobHash}`);
 
     if (head.status === 200) return;
 
-    const response = await this.call("PUT", `/blob/${hash}`, bytes);
+    const response = await this.call("PUT", `/blob/${blobHash}`, blobBytes);
 
     if (response.status !== 204) throw new Error(`blob upload failed (${response.status})`);
   }
 
-  async getBlob(hash: string, maxBytes = MAX_BLOB_BYTES): Promise<Uint8Array> {
-    const response = await this.call("GET", `/blob/${hash}`, undefined, maxBytes + SEAL_OVERHEAD);
+  async getBlob(blobHash: string, maxBytes = MAX_BLOB_BYTES): Promise<Uint8Array> {
+    const response = await this.call("GET", `/blob/${blobHash}`, undefined, maxBytes + SEAL_OVERHEAD);
 
     if (response.status !== 200) throw new Error(`blob download failed (${response.status})`);
 

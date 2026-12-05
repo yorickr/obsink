@@ -49,7 +49,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 export function sealAudit(codec: Codec, auditFields: AuditFields, app: string | undefined): string {
-  const clip = (text: string | undefined) => (text === undefined ? undefined : text.slice(0, FIELD_MAX));
+  const clip = (fieldText: string | undefined) => (fieldText === undefined ? undefined : fieldText.slice(0, FIELD_MAX));
   const body = { ...auditFields, path: clip(auditFields.path), message: clip(auditFields.message), app: clip(app) };
 
   return b64enc(codec.seal("audit", "audit", enc.encode(JSON.stringify(body))));
@@ -62,7 +62,7 @@ function applyPayload(entry: AuditEntry, payload: string, codec: Codec, writer: 
   try {
     const part = JSON.parse(dec.decode(codec.open("audit", "audit", b64dec(payload))));
 
-    for (const key of PAYLOAD_KEYS) if (part[key] !== undefined) (entry as any)[key] = part[key];
+    for (const payloadKey of PAYLOAD_KEYS) if (part[payloadKey] !== undefined) (entry as any)[payloadKey] = part[payloadKey];
 
     const writerId = entry.other ? writer.get(entry.other) : undefined;
 

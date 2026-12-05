@@ -12,8 +12,8 @@ export const EDITOR = "editor";
 export const RESTORE = "restore";
 export const LOCAL_ORIGINS = new Set<unknown>([LOCAL, EDITOR, RESTORE]);
 
-function isObj(val: unknown): val is Obj {
-  return typeof val === "object" && val !== null && !Array.isArray(val);
+function isObj(candidate: unknown): candidate is Obj {
+  return typeof candidate === "object" && candidate !== null && !Array.isArray(candidate);
 }
 
 export function jsonEqual(left: unknown, right: unknown): boolean {
@@ -21,21 +21,21 @@ export function jsonEqual(left: unknown, right: unknown): boolean {
 }
 
 export function syncObjectIntoMap(map: YDoc.Map<any>, obj: Obj): void {
-  for (const key of [...map.keys()]) if (!(key in obj)) map.delete(key);
+  for (const fieldKey of [...map.keys()]) if (!(fieldKey in obj)) map.delete(fieldKey);
 
-  for (const [key, val] of Object.entries(obj)) {
-    const cur = map.get(key);
+  for (const [fieldKey, fieldValue] of Object.entries(obj)) {
+    const cur = map.get(fieldKey);
 
-    if (isObj(val)) {
-      if (cur instanceof YDoc.Map) syncObjectIntoMap(cur, val);
+    if (isObj(fieldValue)) {
+      if (cur instanceof YDoc.Map) syncObjectIntoMap(cur, fieldValue);
       else {
         const yMap = new YDoc.Map<any>();
 
-        map.set(key, yMap);
-        syncObjectIntoMap(yMap, val);
+        map.set(fieldKey, yMap);
+        syncObjectIntoMap(yMap, fieldValue);
       }
-    } else if (cur instanceof YDoc.Map || !jsonEqual(cur, val)) {
-      map.set(key, val);
+    } else if (cur instanceof YDoc.Map || !jsonEqual(cur, fieldValue)) {
+      map.set(fieldKey, fieldValue);
     }
   }
 }
@@ -43,13 +43,13 @@ export function syncObjectIntoMap(map: YDoc.Map<any>, obj: Obj): void {
 export function mapToObject(map: YDoc.Map<any>): Obj {
   const out: Obj = {};
 
-  for (const [key, val] of map.entries()) out[key] = val instanceof YDoc.Map ? mapToObject(val) : val;
+  for (const [fieldKey, fieldValue] of map.entries()) out[fieldKey] = fieldValue instanceof YDoc.Map ? mapToObject(fieldValue) : fieldValue;
 
   return out;
 }
 
 function addKeys(out: Obj, value: Obj, keys: string[], hint: Obj): void {
-  for (const key of keys) if (key in value && !(key in out)) out[key] = orderLike(value[key], hint[key]);
+  for (const fieldKey of keys) if (fieldKey in value && !(fieldKey in out)) out[fieldKey] = orderLike(value[fieldKey], hint[fieldKey]);
 }
 
 export function orderLike(value: any, hint: any, topOrder: string[] = []): any {
@@ -69,19 +69,19 @@ function syncOrder(yArray: YDoc.Array<string>, keys: string[]): void {
   const have = new Set<string>();
 
   for (let i = yArray.length - 1; i >= 0; i--) {
-    const key = yArray.get(i);
+    const entryKey = yArray.get(i);
 
-    if (!keys.includes(key) || have.has(key)) yArray.delete(i, 1);
-    else have.add(key);
+    if (!keys.includes(entryKey) || have.has(entryKey)) yArray.delete(i, 1);
+    else have.add(entryKey);
   }
 
-  const fresh = keys.filter((key) => !have.has(key));
+  const fresh = keys.filter((fieldKey) => !have.has(fieldKey));
 
   if (fresh.length) yArray.push(fresh);
 }
 
-function setStringSet(map: YDoc.Map<any>, val: string[]): void {
-  for (const key of [...map.keys()]) if (key !== "$set") map.delete(key);
+function setStringSet(map: YDoc.Map<any>, ids: string[]): void {
+  for (const fieldKey of [...map.keys()]) if (fieldKey !== "$set") map.delete(fieldKey);
 
   let set = map.get("$set");
 
@@ -90,26 +90,26 @@ function setStringSet(map: YDoc.Map<any>, val: string[]): void {
     map.set("$set", set);
   }
 
-  const want = new Set<string>(val);
+  const want = new Set<string>(ids);
 
-  for (const key of [...set.keys()]) if (!want.has(key)) set.delete(key);
+  for (const fieldKey of [...set.keys()]) if (!want.has(fieldKey)) set.delete(fieldKey);
 
-  for (const key of want) if (!set.has(key)) set.set(key, true);
+  for (const fieldKey of want) if (!set.has(fieldKey)) set.set(fieldKey, true);
 }
 
-function setScalar(map: YDoc.Map<any>, val: any): void {
-  for (const key of [...map.keys()]) if (key !== "$root") map.delete(key);
+function setScalar(map: YDoc.Map<any>, fieldValue: any): void {
+  for (const fieldKey of [...map.keys()]) if (fieldKey !== "$root") map.delete(fieldKey);
 
-  if (!deepEqual(map.get("$root"), val)) map.set("$root", val);
+  if (!deepEqual(map.get("$root"), fieldValue)) map.set("$root", fieldValue);
 }
 
-function setRoot(map: YDoc.Map<any>, val: any): void {
-  if (isObj(val)) {
+function setRoot(map: YDoc.Map<any>, fieldValue: any): void {
+  if (isObj(fieldValue)) {
     map.delete("$set");
     map.delete("$root");
-    syncObjectIntoMap(map, val);
-  } else if (Array.isArray(val) && val.every((item) => typeof item === "string")) setStringSet(map, val);
-  else setScalar(map, val);
+    syncObjectIntoMap(map, fieldValue);
+  } else if (Array.isArray(fieldValue) && fieldValue.every((item) => typeof item === "string")) setStringSet(map, fieldValue);
+  else setScalar(map, fieldValue);
 }
 
 function getRoot(map: YDoc.Map<any>, hint: any, topOrder?: string[]): any {
@@ -117,7 +117,7 @@ function getRoot(map: YDoc.Map<any>, hint: any, topOrder?: string[]): any {
     const keys = [...(map.get("$set") as YDoc.Map<any>).keys()];
     const handle: string[] = Array.isArray(hint) ? hint : [];
 
-    return [...handle.filter((key) => keys.includes(key)), ...keys.filter((key) => !handle.includes(key)).sort()];
+    return [...handle.filter((fieldKey) => keys.includes(fieldKey)), ...keys.filter((fieldKey) => !handle.includes(fieldKey)).sort()];
   }
 
   if (map.has("$root")) return map.get("$root");
@@ -136,9 +136,9 @@ export function indentOf(hint: string | null): string | number {
 function updateDocument(dir: YAML.Document, obj: Obj): void {
   const cur = (dir.toJS() ?? {}) as Obj;
 
-  for (const key of Object.keys(cur)) if (!(key in obj)) dir.delete(key);
+  for (const fieldKey of Object.keys(cur)) if (!(fieldKey in obj)) dir.delete(fieldKey);
 
-  for (const [key, val] of Object.entries(obj)) if (!(key in cur) || !deepEqual(cur[key], val)) dir.set(key, val);
+  for (const [fieldKey, fieldValue] of Object.entries(obj)) if (!(fieldKey in cur) || !deepEqual(cur[fieldKey], fieldValue)) dir.set(fieldKey, fieldValue);
 }
 
 function patchYaml(innerHint: string | null, obj: Obj): string {
@@ -166,23 +166,23 @@ export interface NoteSplit {
 
 const FM_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
 
-export function splitNote(text: string): NoteSplit {
-  const match = FM_RE.exec(text);
+export function splitNote(noteText: string): NoteSplit {
+  const match = FM_RE.exec(noteText);
 
-  if (!match) return { "fm": null, fmLen: 0, inner: "", body: text };
+  if (!match) return { "fm": null, fmLen: 0, inner: "", body: noteText };
 
   const inner = match[1] ?? "";
 
   try {
     const parsed = inner.trim() === "" ? {} : YAML.parse(inner);
 
-    if (parsed === null || parsed === undefined) return { "fm": {}, fmLen: match[0].length, inner, body: text.slice(match[0].length) };
+    if (parsed === null || parsed === undefined) return { "fm": {}, fmLen: match[0].length, inner, body: noteText.slice(match[0].length) };
 
-    if (!isObj(parsed)) return { "fm": null, fmLen: 0, inner: "", body: text };
+    if (!isObj(parsed)) return { "fm": null, fmLen: 0, inner: "", body: noteText };
 
-    return { "fm": parsed, fmLen: match[0].length, inner, body: text.slice(match[0].length) };
+    return { "fm": parsed, fmLen: match[0].length, inner, body: noteText.slice(match[0].length) };
   } catch {
-    return { "fm": null, fmLen: 0, inner: "", body: text };
+    return { "fm": null, fmLen: 0, inner: "", body: noteText };
   }
 }
 
@@ -199,8 +199,8 @@ export function noteFmBlock(doc: YDoc.Doc, currentBlock: string): string {
   return `---\n${patchYaml(hint?.fm ? hint.inner : null, ordered)}---\n`;
 }
 
-function applyNote(doc: YDoc.Doc, text: string, origin: string): boolean {
-  const noteSplit = splitNote(text);
+function applyNote(doc: YDoc.Doc, noteText: string, origin: string): boolean {
+  const noteSplit = splitNote(noteText);
 
   doc.transact(() => {
     const frontMatter = doc.getMap<any>("fm");
@@ -253,7 +253,7 @@ function applyCanvas(doc: YDoc.Doc, raw: string, origin: string): boolean {
         syncObjectIntoMap(yMap, item);
       }
 
-      for (const key of [...map.keys()]) if (!ids.has(key)) map.delete(key);
+      for (const fieldKey of [...map.keys()]) if (!ids.has(fieldKey)) map.delete(fieldKey);
     }
 
     syncObjectIntoMap(doc.getMap<any>("meta"), rest);
@@ -286,7 +286,7 @@ function renderCanvas(doc: YDoc.Doc, hint: string | null): string {
   const line = (items: Obj[]) => (items.length ? "\n" + items.map((num) => "\t\t" + JSON.stringify(num)).join(",\n") + "\n\t" : "");
   const parts = [`\t"nodes":[${line(list("nodes"))}]`, `\t"edges":[${line(list("edges"))}]`];
 
-  for (const [key, val] of Object.entries(meta)) parts.push(`\t${JSON.stringify(key)}:${JSON.stringify(val)}`);
+  for (const [fieldKey, fieldValue] of Object.entries(meta)) parts.push(`\t${JSON.stringify(fieldKey)}:${JSON.stringify(fieldValue)}`);
 
   return `{\n${parts.join(",\n")}\n}`;
 }
@@ -294,17 +294,17 @@ function renderCanvas(doc: YDoc.Doc, hint: string | null): string {
 // ---------- json / yaml ----------
 
 function applyData(doc: YDoc.Doc, format: "json" | "yaml", raw: string, origin: string): boolean {
-  let val: any;
+  let parsedValue: any;
 
   try {
-    val = format === "json" ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
+    parsedValue = format === "json" ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
   } catch {
     return false;
   }
 
   doc.transact(() => {
-    setRoot(doc.getMap<any>("root"), val);
-    syncOrder(doc.getArray<string>("rootOrder"), isObj(val) ? Object.keys(val) : []);
+    setRoot(doc.getMap<any>("root"), parsedValue);
+    syncOrder(doc.getArray<string>("rootOrder"), isObj(parsedValue) ? Object.keys(parsedValue) : []);
   }, origin);
 
   return true;
@@ -372,7 +372,7 @@ function mergeValues(remote: unknown, local: unknown): unknown {
 
   const out: Obj = { ...remote };
 
-  for (const [key, value] of Object.entries(local)) out[key] = key in out ? mergeValues(out[key], value) : value;
+  for (const [fieldKey, value] of Object.entries(local)) out[fieldKey] = fieldKey in out ? mergeValues(out[fieldKey], value) : value;
 
   return out;
 }
@@ -385,17 +385,17 @@ export function mergeData(format: Format, remote: string, local: string): string
   if (format !== "json" && format !== "yaml") return null;
 
   try {
-    const parse = (text: string): unknown => (format === "json" ? (text.trim() ? JSON.parse(text) : {}) : (YAML.parse(text) ?? {}));
-    const res = parse(remote);
+    const parse = (rawText: string): unknown => (format === "json" ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {}));
+    const remoteValue = parse(remote);
     const line = parse(local);
 
-    if (!isObj(res) || !isObj(line)) return null;
+    if (!isObj(remoteValue) || !isObj(line)) return null;
 
-    const val = mergeValues(res, line);
+    const mergedValue = mergeValues(remoteValue, line);
 
-    if (format === "yaml") return YAML.stringify(val);
+    if (format === "yaml") return YAML.stringify(mergedValue);
 
-    const out = JSON.stringify(val, null, indentOf(local));
+    const out = JSON.stringify(mergedValue, null, indentOf(local));
 
     return local.endsWith("\n") ? out + "\n" : out;
   } catch {
@@ -412,9 +412,9 @@ function jsonObject(raw: string | null): Obj | null {
   if (raw === null) return null;
 
   try {
-    const val = JSON.parse(raw);
+    const parsedValue = JSON.parse(raw);
 
-    return isObj(val) ? val : null;
+    return isObj(parsedValue) ? parsedValue : null;
   } catch {
     return null;
   }
@@ -431,8 +431,8 @@ export function applyFileAt(doc: YDoc.Doc, path: string, format: Format, raw: st
   const keys = deviceLocalKeys(path);
   const obj = keys.length ? jsonObject(raw) : null;
 
-  if (obj && keys.some((key) => key in obj)) {
-    for (const key of keys) delete obj[key];
+  if (obj && keys.some((fieldKey) => fieldKey in obj)) {
+    for (const fieldKey of keys) delete obj[fieldKey];
 
     return applyFile(doc, format, stringifyLike(obj, raw), origin);
   }
@@ -451,14 +451,14 @@ export function renderFileAt(doc: YDoc.Doc, path: string, format: Format, hint: 
   const mine = jsonObject(hint) ?? {};
   let changed = false;
 
-  for (const key of keys) {
-    if (key in mine) {
-      if (!deepEqual(mine[key], obj[key])) {
-        obj[key] = mine[key];
+  for (const fieldKey of keys) {
+    if (fieldKey in mine) {
+      if (!deepEqual(mine[fieldKey], obj[fieldKey])) {
+        obj[fieldKey] = mine[fieldKey];
         changed = true;
       }
-    } else if (key in obj) {
-      delete obj[key];
+    } else if (fieldKey in obj) {
+      delete obj[fieldKey];
       changed = true;
     }
   }
@@ -466,25 +466,25 @@ export function renderFileAt(doc: YDoc.Doc, path: string, format: Format, hint: 
   return changed ? stringifyLike(obj, hint ?? rendered) : rendered;
 }
 
-function notesEqual(first: string, second: string): boolean {
-  const noteSplit = splitNote(first);
-  const right = splitNote(second);
+function notesEqual(leftText: string, rightText: string): boolean {
+  const noteSplit = splitNote(leftText);
+  const right = splitNote(rightText);
 
   return noteSplit.body === right.body && deepEqual(noteSplit.fm ?? {}, right.fm ?? {});
 }
 
-export function contentEqual(format: Format, first: string, second: string): boolean {
-  if (first === second) return true;
+export function contentEqual(format: Format, leftText: string, rightText: string): boolean {
+  if (leftText === rightText) return true;
 
   try {
     switch (format) {
       case "md":
-        return notesEqual(first, second);
+        return notesEqual(leftText, rightText);
       case "canvas":
       case "json":
-        return deepEqual(JSON.parse(first), JSON.parse(second));
+        return deepEqual(JSON.parse(leftText), JSON.parse(rightText));
       case "yaml":
-        return deepEqual(YAML.parse(first) ?? {}, YAML.parse(second) ?? {});
+        return deepEqual(YAML.parse(leftText) ?? {}, YAML.parse(rightText) ?? {});
       default:
         return false;
     }
