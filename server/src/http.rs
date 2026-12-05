@@ -15,9 +15,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-type S = State<Arc<AppState>>;
+type Shared = State<Arc<AppState>>;
 
-pub async fn pair(State(state): S, Json(req): Json<PairReq>) -> Response {
+pub async fn pair(State(state): Shared, Json(req): Json<PairReq>) -> Response {
     if !state.auth.device_key {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -43,16 +43,16 @@ pub async fn pair(State(state): S, Json(req): Json<PairReq>) -> Response {
     Json(PairResp { device_id: id }).into_response()
 }
 
-pub async fn vault_get(State(state): S, headers: HeaderMap) -> Response {
-    if let Err(c) = authed(&state, &headers) {
-        return c.into_response();
+pub async fn vault_get(State(state): Shared, headers: HeaderMap) -> Response {
+    if let Err(client) = authed(&state, &headers) {
+        return client.into_response();
     }
     let info = match state.db.vault_get() {
-        Some(v) => VaultInfo {
+        Some(val) => VaultInfo {
             initialized: true,
-            kdf: serde_json::from_str(&v.kdf).ok(),
-            key_check: Some(v.key_check),
-            salt: Some(v.salt),
+            kdf: serde_json::from_str(&val.kdf).ok(),
+            key_check: Some(val.key_check),
+            salt: Some(val.salt),
         },
         None => VaultInfo {
             initialized: false,
@@ -65,19 +65,19 @@ pub async fn vault_get(State(state): S, headers: HeaderMap) -> Response {
 }
 
 pub async fn vault_put(
-    State(state): S,
+    State(state): Shared,
     headers: HeaderMap,
     Json(req): Json<VaultInit>,
 ) -> StatusCode {
-    if let Err(c) = authed(&state, &headers) {
-        return c;
+    if let Err(client) = authed(&state, &headers) {
+        return client;
     }
-    let v = crate::db::Vault {
+    let val = crate::db::Vault {
         salt: req.salt,
         kdf: serde_json::to_string(&req.kdf).expect("serializable"),
         key_check: req.key_check,
     };
-    if state.db.vault_init(&v) {
+    if state.db.vault_init(&val) {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::CONFLICT
@@ -90,11 +90,11 @@ pub struct IndexQ {
     after: i64,
 }
 
-pub async fn index_get(State(state): S, headers: HeaderMap, Query(q): Query<IndexQ>) -> Response {
-    if let Err(c) = authed(&state, &headers) {
-        return c.into_response();
+pub async fn index_get(State(state): Shared, headers: HeaderMap, Query(query): Query<IndexQ>) -> Response {
+    if let Err(client) = authed(&state, &headers) {
+        return client.into_response();
     }
-    let (rev, entries) = state.db.index_since(q.after);
+    let (rev, entries) = state.db.index_since(query.after);
     Json(json!({"rev": rev, "entries": entries})).into_response()
 }
 
@@ -108,10 +108,10 @@ pub async fn write_blob_durable(path: &std::path::Path, body: &[u8]) -> std::io:
     use tokio::io::AsyncWriteExt;
     let tmp = path.with_extension(format!("tmp{}", hex::encode(random::<[u8; 4]>())));
     let res = async {
-        let mut f = tokio::fs::File::create(&tmp).await?;
-        f.write_all(body).await?;
-        f.sync_all().await?;
-        drop(f);
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        file.write_all(body).await?;
+        file.sync_all().await?;
+        drop(file);
         tokio::fs::rename(&tmp, path).await?;
         if let Some(dir) = path.parent() {
             tokio::fs::File::open(dir).await?.sync_all().await?;
@@ -135,7 +135,7 @@ pub async fn store_blob(
     let _guard = state.blob_lock.lock().await;
     let intact = tokio::fs::metadata(path)
         .await
-        .map(|m| m.len() == body.len() as u64)
+        .map(|msg| msg.len() == body.len() as u64)
         .unwrap_or(false);
     if !intact {
         write_blob_durable(path, body).await?;
@@ -145,14 +145,14 @@ pub async fn store_blob(
 }
 
 pub async fn blob_put(
-    State(state): S,
+    State(state): Shared,
     headers: HeaderMap,
     Path(hash): Path<String>,
     body: Bytes,
 ) -> StatusCode {
     let sess = match authed(&state, &headers) {
-        Ok(s) => s,
-        Err(c) => return c,
+        Ok(text) => text,
+        Err(client) => return client,
     };
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST;
@@ -173,38 +173,38 @@ pub async fn blob_put(
     StatusCode::NO_CONTENT
 }
 
-pub async fn blob_get(State(state): S, headers: HeaderMap, Path(hash): Path<String>) -> Response {
-    if let Err(c) = authed(&state, &headers) {
-        return c.into_response();
+pub async fn blob_get(State(state): Shared, headers: HeaderMap, Path(hash): Path<String>) -> Response {
+    if let Err(client) = authed(&state, &headers) {
+        return client.into_response();
     }
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Ok(f) = tokio::fs::File::open(&path).await else {
+    let Ok(file) = tokio::fs::File::open(&path).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(meta) = f.metadata().await else {
+    let Ok(meta) = file.metadata().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     (
         [(axum::http::header::CONTENT_LENGTH, meta.len())],
-        Body::from_stream(tokio_util::io::ReaderStream::new(f)),
+        Body::from_stream(tokio_util::io::ReaderStream::new(file)),
     )
         .into_response()
 }
 
 pub async fn blob_head(
-    State(state): S,
+    State(state): Shared,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> StatusCode {
-    if let Err(c) = authed(&state, &headers) {
-        return c;
+    if let Err(client) = authed(&state, &headers) {
+        return client;
     }
-    let Some(p) = blob_path(&state, &hash) else {
+    let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST;
     };
-    let on_disk = tokio::fs::metadata(&p).await.ok().map(|m| m.len() as i64);
+    let on_disk = tokio::fs::metadata(&path).await.ok().map(|msg| msg.len() as i64);
     if on_disk.is_some() && on_disk == state.db.blob_size(&hash) {
         StatusCode::OK
     } else {

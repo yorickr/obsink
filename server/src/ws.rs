@@ -5,9 +5,11 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use crate::auth::Session;
 use obsink_protocol::frames::{
-    AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, BlobVersionInfo, ClientMsg, ServerMsg,
+    AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, BlobVersionInfo, ClientMsg, Entry, ServerMsg,
 };
 use obsink_protocol::ids::{FILE_ID_HEX, is_hex, valid_entry};
 use obsink_protocol::time::now_secs;
@@ -15,25 +17,26 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
 
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
 const MAX_QUEUED_EVENTS: usize = 1000;
 
 #[derive(Clone)]
-struct Tx {
+struct Outbox {
     inner: mpsc::UnboundedSender<(Message, bool)>,
     queued: Arc<AtomicUsize>,
 }
 
-impl Tx {
-    fn send(&self, m: Message) {
-        let _ = self.inner.send((m, false));
+impl Outbox {
+    fn send(&self, msg: Message) {
+        let _ = self.inner.send((msg, false));
     }
 
-    fn send_event(&self, m: Message) {
+    fn send_event(&self, msg: Message) {
         self.queued.fetch_add(1, Ordering::Relaxed);
-        let _ = self.inner.send((m, true));
+        let _ = self.inner.send((msg, true));
     }
 }
 
@@ -43,13 +46,13 @@ pub async fn handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -
         .on_upgrade(move |sock| run(sock, state))
 }
 
-fn send(tx: &Tx, m: &ServerMsg) {
-    tx.send(Message::text(serde_json::to_string(m).unwrap()));
+fn send(sender: &Outbox, msg: &ServerMsg) {
+    sender.send(Message::text(serde_json::to_string(msg).unwrap()));
 }
 
-fn err(tx: &Tx, id: &str, msg: &str) {
+fn err(sender: &Outbox, id: &str, msg: &str) {
     send(
-        tx,
+        sender,
         &ServerMsg::Error {
             id: id.into(),
             message: msg.into(),
@@ -57,36 +60,31 @@ fn err(tx: &Tx, id: &str, msg: &str) {
     );
 }
 
-async fn run(sock: WebSocket, state: Arc<AppState>) {
-    let (mut sink, mut stream) = sock.split();
+async fn first_session(
+    stream: &mut SplitStream<WebSocket>,
+    state: &AppState,
+) -> Option<(String, Session)> {
     let first = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
-    let auth = match first {
-        Ok(Some(Ok(Message::Text(t)))) => match serde_json::from_str::<ClientMsg>(&t) {
-            Ok(ClientMsg::Auth { session }) => state
-                .auth
-                .session(&state.db, &session)
-                .map(|s| (session, s)),
-            _ => None,
-        },
-        _ => None,
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        return None;
     };
-    let Some((mut token, mut sess)) = auth else {
-        let _ = sink.close().await;
-        return;
+    let Ok(ClientMsg::Auth { session }) = serde_json::from_str::<ClientMsg>(&text) else {
+        return None;
     };
-    let device = sess.device.clone();
-    let conn = CONN_IDS.fetch_add(1, Ordering::Relaxed);
-    let mut events = state.tx.subscribe();
-    let (itx, mut rx) = mpsc::unbounded_channel::<(Message, bool)>();
-    let queued = Arc::new(AtomicUsize::new(0));
-    let tx = Tx {
-        inner: itx,
-        queued: queued.clone(),
-    };
+    state
+        .auth
+        .session(&state.db, &session)
+        .map(|found| (session, found))
+}
 
-    let writer = tokio::spawn(async move {
-        while let Some((m, counted)) = rx.recv().await {
-            let sent = sink.send(m).await;
+fn spawn_writer(
+    mut sink: SplitSink<WebSocket, Message>,
+    mut receiver: mpsc::UnboundedReceiver<(Message, bool)>,
+    queued: Arc<AtomicUsize>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some((message, counted)) = receiver.recv().await {
+            let sent = sink.send(message).await;
             if counted {
                 queued.fetch_sub(1, Ordering::Relaxed);
             }
@@ -95,72 +93,141 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
             }
         }
         let _ = sink.close().await;
-    });
+    })
+}
 
-    let fwd_tx = tx.clone();
-    let forwarder = tokio::spawn(async move {
+fn event_frame(event: &Event, conn: u64) -> Option<ServerMsg> {
+    match event {
+        Event::Update {
+            origin,
+            doc,
+            seq,
+            data,
+        } if *origin != conn => Some(ServerMsg::Update {
+            doc: doc.clone(),
+            seq: *seq,
+            data: data.clone(),
+        }),
+        Event::Index { origin, entry } if *origin != conn => Some(ServerMsg::IndexEntry {
+            entry: entry.clone(),
+        }),
+        Event::Awareness { origin, from, data } if *origin != conn => {
+            Some(ServerMsg::Awareness {
+                from: from.clone(),
+                data: data.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn spawn_forwarder(
+    mut events: broadcast::Receiver<Arc<Event>>,
+    outbox: Outbox,
+    conn: u64,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
         loop {
             match events.recv().await {
-                Ok(ev) => {
-                    let msg = match &*ev {
-                        Event::Update {
-                            origin,
-                            doc,
-                            seq,
-                            data,
-                        } if *origin != conn => ServerMsg::Update {
-                            doc: doc.clone(),
-                            seq: *seq,
-                            data: data.clone(),
-                        },
-                        Event::Index { origin, entry } if *origin != conn => {
-                            ServerMsg::IndexEntry {
-                                entry: entry.clone(),
-                            }
-                        }
-                        Event::Awareness { origin, from, data } if *origin != conn => {
-                            ServerMsg::Awareness {
-                                from: from.clone(),
-                                data: data.clone(),
-                            }
-                        }
-                        _ => continue,
+                Ok(event) => {
+                    let Some(msg) = event_frame(&event, conn) else {
+                        continue;
                     };
-                    if fwd_tx.queued.load(Ordering::Relaxed) >= MAX_QUEUED_EVENTS {
-                        fwd_tx.send(Message::Close(None));
+                    if outbox.queued.load(Ordering::Relaxed) >= MAX_QUEUED_EVENTS {
+                        outbox.send(Message::Close(None));
                         break;
                     }
-                    fwd_tx.send_event(Message::text(serde_json::to_string(&msg).unwrap()));
+                    outbox.send_event(Message::text(serde_json::to_string(&msg).unwrap()));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    fwd_tx.send(Message::Close(None));
+                    outbox.send(Message::Close(None));
                     break;
                 }
                 Err(_) => break,
             }
         }
-    });
+    })
+}
+
+fn is_oversize_error(error: &axum::Error) -> bool {
+    let text = format!("{error} {error:?}").to_lowercase();
+    text.contains("too long") || text.contains("toolong") || text.contains("limit")
+}
+
+/// Handles one text frame. Returns false when the connection must close.
+fn handle_text(
+    state: &AppState,
+    ctx: &Ctx,
+    login: &mut (String, Session),
+    text: &str,
+) -> bool {
+    match serde_json::from_str::<ClientMsg>(text) {
+        Ok(ClientMsg::Reauth { session }) => match state.auth.session(&state.db, &session) {
+            Some(found) if found.device == ctx.device && found.method == login.1.method => {
+                send(ctx.sender, &ServerMsg::Reauthed { expires: found.expires });
+                *login = (session, found);
+                true
+            }
+            _ => {
+                state.audit(ctx.device, "reauth_fail", None, None, None);
+                false
+            }
+        },
+        Ok(msg) => {
+            if state.auth.session(&state.db, &login.0).is_none() {
+                return false;
+            }
+            handle(state, ctx.conn, ctx.device, ctx.sender, msg);
+            true
+        }
+        Err(_) => {
+            err(ctx.sender, "", "bad message");
+            true
+        }
+    }
+}
+
+async fn run(sock: WebSocket, state: Arc<AppState>) {
+    let (mut sink, mut stream) = sock.split();
+    let Some(mut login) = first_session(&mut stream, &state).await else {
+        let _ = sink.close().await;
+        return;
+    };
+    let device = login.1.device.clone();
+    let conn = CONN_IDS.fetch_add(1, Ordering::Relaxed);
+    let (inner, receiver) = mpsc::unbounded_channel::<(Message, bool)>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let sender = Outbox {
+        inner,
+        queued: queued.clone(),
+    };
+    let writer = spawn_writer(sink, receiver, queued);
+    let forwarder = spawn_forwarder(state.tx.subscribe(), sender.clone(), conn);
 
     state.audit(&device, "connect", None, None, None);
     send(
-        &tx,
+        &sender,
         &ServerMsg::Ready {
             rev: state.db.index_rev(),
             epoch: state.db.epoch(),
         },
     );
-
+    let ctx = Ctx {
+        state: &state,
+        conn,
+        device: &device,
+        sender: &sender,
+    };
     loop {
-        let expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(sess.deadline));
-        let m = tokio::select! {
-            m = stream.next() => m,
+        let expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(login.1.deadline));
+        let frame = tokio::select! {
+            frame = stream.next() => frame,
             _ = expiry => break,
         };
-        let text = match m {
-            Some(Ok(Message::Text(t))) => t,
-            Some(Err(e)) => {
-                let msg = format!("{e} {e:?}").to_lowercase();
-                if msg.contains("too long") || msg.contains("toolong") || msg.contains("limit") {
+        let text = match frame {
+            Some(Ok(Message::Text(text))) => text,
+            Some(Err(error)) => {
+                if is_oversize_error(&error) {
                     state.audit(&device, "oversize", None, None, None);
                 }
                 break;
@@ -168,243 +235,78 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
             Some(Ok(Message::Close(_))) | None => break,
             Some(Ok(_)) => continue,
         };
-        match serde_json::from_str::<ClientMsg>(&text) {
-            Ok(ClientMsg::Reauth { session }) => match state.auth.session(&state.db, &session) {
-                Some(s) if s.device == device && s.method == sess.method => {
-                    send(&tx, &ServerMsg::Reauthed { expires: s.expires });
-                    (token, sess) = (session, s);
-                }
-                _ => {
-                    state.audit(&device, "reauth_fail", None, None, None);
-                    break;
-                }
-            },
-            Ok(msg) => {
-                if state.auth.session(&state.db, &token).is_none() {
-                    break;
-                }
-                handle(&state, conn, &device, &tx, msg)
-            }
-            Err(_) => err(&tx, "", "bad message"),
+        if !handle_text(&state, &ctx, &mut login, &text) {
+            break;
         }
     }
     state.audit(&device, "disconnect", None, None, None);
     forwarder.abort();
-    drop(tx);
+    drop(sender);
     let _ = writer.await;
 }
 
-fn decode(tx: &Tx, id: &str, data: &str) -> Option<Vec<u8>> {
+fn decode(sender: &Outbox, id: &str, data: &str) -> Option<Vec<u8>> {
     match B64.decode(data) {
-        Ok(d) => Some(d),
+        Ok(bytes) => Some(bytes),
         Err(_) => {
-            err(tx, id, "bad base64");
+            err(sender, id, "bad base64");
             None
         }
     }
 }
 
-fn handle(state: &AppState, conn: u64, device: &str, tx: &Tx, msg: ClientMsg) {
+struct Ctx<'a> {
+    state: &'a AppState,
+    conn: u64,
+    device: &'a str,
+    sender: &'a Outbox,
+}
+
+fn handle(state: &AppState, conn: u64, device: &str, sender: &Outbox, msg: ClientMsg) {
+    let ctx = Ctx {
+        state,
+        conn,
+        device,
+        sender,
+    };
     match msg {
         ClientMsg::Auth { .. } | ClientMsg::Reauth { .. } => {}
-        ClientMsg::Ping => send(tx, &ServerMsg::Pong),
-        ClientMsg::Pull { doc, after } => {
-            if !is_hex(&doc, FILE_ID_HEX) {
-                return err(tx, "", "bad doc id");
-            }
-            let r = state.db.pull(&doc, after);
-            if let Some((upto, data)) = r.snapshot {
-                send(
-                    tx,
-                    &ServerMsg::Snapshot {
-                        doc: doc.clone(),
-                        upto,
-                        data: B64.encode(data),
-                    },
-                );
-            }
-            for (seq, data) in r.updates {
-                send(
-                    tx,
-                    &ServerMsg::Update {
-                        doc: doc.clone(),
-                        seq,
-                        data: B64.encode(data),
-                    },
-                );
-            }
-            send(tx, &ServerMsg::Synced { doc, seq: r.seq });
-        }
-        ClientMsg::Push { id, doc, data } => {
-            if !is_hex(&doc, FILE_ID_HEX) {
-                return err(tx, &id, "bad doc id");
-            }
-            let Some(bytes) = decode(tx, &id, &data) else {
-                return;
-            };
-            let seq = state.db.push_update(&doc, &bytes, now_secs());
-            state.audit(
-                device,
-                "push",
-                Some(&doc),
-                Some(seq),
-                Some(bytes.len() as i64),
-            );
-            let _ = state.tx.send(Arc::new(Event::Update {
-                origin: conn,
-                doc: doc.clone(),
-                seq,
-                data,
-            }));
-            send(
-                tx,
-                &ServerMsg::Ack {
-                    id,
-                    doc: Some(doc),
-                    seq: Some(seq),
-                    rev: None,
-                },
-            );
-        }
+        ClientMsg::Ping => send(sender, &ServerMsg::Pong),
+        ClientMsg::Pull { doc, after } => handle_pull(&ctx, doc, after),
+        ClientMsg::Push { id, doc, data } => handle_push(&ctx, id, doc, data),
         ClientMsg::Snapshot {
             id,
             doc,
             upto,
             data,
-        } => {
-            if !is_hex(&doc, FILE_ID_HEX) {
-                return err(tx, &id, "bad doc id");
-            }
-            let Some(bytes) = decode(tx, &id, &data) else {
-                return;
-            };
-            match state.db.put_snapshot(
-                &doc,
-                upto,
-                &bytes,
-                now_secs(),
-                state.cfg.snapshot_retention,
-            ) {
-                Ok(()) => {
-                    state.audit(
-                        device,
-                        "snapshot",
-                        Some(&doc),
-                        Some(upto),
-                        Some(bytes.len() as i64),
-                    );
-                    send(
-                        tx,
-                        &ServerMsg::Ack {
-                            id,
-                            doc: Some(doc),
-                            seq: Some(upto),
-                            rev: None,
-                        },
-                    )
-                }
-                Err(m) => err(tx, &id, m),
-            }
-        }
+        } => handle_snapshot(&ctx, id, doc, upto, data),
         ClientMsg::Versions { id, doc } => {
             let list = state.db.list_versions(&doc);
-            send(tx, &ServerMsg::Versions { id, doc, list });
+            send(sender, &ServerMsg::Versions { id, doc, list });
         }
         ClientMsg::GetSnapshot { id, doc, upto } => match state.db.get_snapshot(&doc, upto) {
-            Some(d) => send(
-                tx,
+            Some(data) => send(
+                sender,
                 &ServerMsg::SnapshotData {
                     id,
                     doc,
                     upto,
-                    data: B64.encode(d),
+                    data: B64.encode(data),
                 },
             ),
-            None => err(tx, &id, "no such snapshot"),
+            None => err(sender, &id, "no such snapshot"),
         },
-        ClientMsg::BlobVersions { id, file } => {
-            let list = state
-                .db
-                .blob_versions(&file)
-                .into_iter()
-                .map(|v| BlobVersionInfo {
-                    rev: v.rev,
-                    blob: v.blob,
-                    meta: v.meta,
-                    created: v.created,
-                    size: v.size,
-                })
-                .collect();
-            send(tx, &ServerMsg::BlobVersions { id, file, list });
-        }
+        ClientMsg::BlobVersions { id, file } => handle_blob_versions(&ctx, id, file),
         ClientMsg::IndexPull { after } => {
             let (rev, entries) = state.db.index_since(after);
-            send(tx, &ServerMsg::Index { rev, entries });
+            send(sender, &ServerMsg::Index { rev, entries });
         }
-        ClientMsg::IndexPut { id, entry } => {
-            if let Err(m) = valid_entry(&entry) {
-                return err(tx, &id, m);
-            }
-            if B64.decode(&entry.meta).is_err() {
-                return err(tx, &id, "bad base64");
-            }
-            match state.db.index_put(&entry, now_secs()) {
-                Ok(e) => {
-                    let rev = e.rev;
-                    state.audit(device, "index_put", Some(&e.file), rev, None);
-                    let _ = state.tx.send(Arc::new(Event::Index {
-                        origin: conn,
-                        entry: e,
-                    }));
-                    send(
-                        tx,
-                        &ServerMsg::Ack {
-                            id,
-                            doc: None,
-                            seq: None,
-                            rev,
-                        },
-                    );
-                }
-                Err(PutError::Conflict(file)) => {
-                    state.audit(device, "path_conflict", Some(&entry.file), None, None);
-                    send(
-                        tx,
-                        &ServerMsg::Reject {
-                            id,
-                            reason: "path_conflict".into(),
-                            file,
-                        },
-                    )
-                }
-                Err(PutError::Invalid(m)) => err(tx, &id, m),
-            }
-        }
-        ClientMsg::AuditPut { id, kind, payload } => {
-            if !AUDIT_CLIENT_KINDS.contains(&kind.as_str()) {
-                return err(tx, &id, "bad audit kind");
-            }
-            let Some(bytes) = decode(tx, &id, &payload) else {
-                return;
-            };
-            if bytes.len() > AUDIT_PAYLOAD_MAX {
-                return err(tx, &id, "audit payload too large");
-            }
-            state.audit_row(device, &kind, None, None, None, Some(&bytes));
-            send(
-                tx,
-                &ServerMsg::Ack {
-                    id,
-                    doc: None,
-                    seq: None,
-                    rev: None,
-                },
-            );
-        }
+        ClientMsg::IndexPut { id, entry } => handle_index_put(&ctx, id, entry),
+        ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(&ctx, id, kind, payload),
         ClientMsg::AuditPull { id, after, limit } => {
             let rows = state.db.audit_since(after, 0, limit.clamp(1, 5000));
             let devices = state.db.audit_devices();
-            send(tx, &ServerMsg::Audit { id, rows, devices });
+            send(sender, &ServerMsg::Audit { id, rows, devices });
         }
         ClientMsg::Awareness { data } => {
             let _ = state.tx.send(Arc::new(Event::Awareness {
@@ -414,4 +316,183 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &Tx, msg: ClientMsg) {
             }));
         }
     }
+}
+
+fn handle_blob_versions(ctx: &Ctx, id: String, file: String) {
+    let list = ctx
+        .state
+        .db
+        .blob_versions(&file)
+        .into_iter()
+        .map(|val| BlobVersionInfo {
+            rev: val.rev,
+            blob: val.blob,
+            meta: val.meta,
+            created: val.created,
+            size: val.size,
+        })
+        .collect();
+    send(ctx.sender, &ServerMsg::BlobVersions { id, file, list });
+}
+
+fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
+    if !is_hex(&doc, FILE_ID_HEX) {
+        return err(ctx.sender, "", "bad doc id");
+    }
+    let res = ctx.state.db.pull(&doc, after);
+    if let Some((upto, data)) = res.snapshot {
+        send(
+            ctx.sender,
+            &ServerMsg::Snapshot {
+                doc: doc.clone(),
+                upto,
+                data: B64.encode(data),
+            },
+        );
+    }
+    for (seq, data) in res.updates {
+        send(
+            ctx.sender,
+            &ServerMsg::Update {
+                doc: doc.clone(),
+                seq,
+                data: B64.encode(data),
+            },
+        );
+    }
+    send(ctx.sender, &ServerMsg::Synced { doc, seq: res.seq });
+}
+
+fn handle_push(ctx: &Ctx, id: String, doc: String, data: String) {
+    if !is_hex(&doc, FILE_ID_HEX) {
+        return err(ctx.sender, &id, "bad doc id");
+    }
+    let Some(bytes) = decode(ctx.sender, &id, &data) else {
+        return;
+    };
+    let seq = ctx.state.db.push_update(&doc, &bytes, now_secs());
+    ctx.state.audit(
+        ctx.device,
+        "push",
+        Some(&doc),
+        Some(seq),
+        Some(bytes.len() as i64),
+    );
+    let _ = ctx.state.tx.send(Arc::new(Event::Update {
+        origin: ctx.conn,
+        doc: doc.clone(),
+        seq,
+        data,
+    }));
+    send(
+        ctx.sender,
+        &ServerMsg::Ack {
+            id,
+            doc: Some(doc),
+            seq: Some(seq),
+            rev: None,
+        },
+    );
+}
+
+fn handle_snapshot(ctx: &Ctx, id: String, doc: String, upto: i64, data: String) {
+    if !is_hex(&doc, FILE_ID_HEX) {
+        return err(ctx.sender, &id, "bad doc id");
+    }
+    let Some(bytes) = decode(ctx.sender, &id, &data) else {
+        return;
+    };
+    let stored = ctx.state.db.put_snapshot(
+        &doc,
+        upto,
+        &bytes,
+        now_secs(),
+        ctx.state.cfg.snapshot_retention,
+    );
+    match stored {
+        Ok(()) => {
+            ctx.state.audit(
+                ctx.device,
+                "snapshot",
+                Some(&doc),
+                Some(upto),
+                Some(bytes.len() as i64),
+            );
+            send(
+                ctx.sender,
+                &ServerMsg::Ack {
+                    id,
+                    doc: Some(doc),
+                    seq: Some(upto),
+                    rev: None,
+                },
+            )
+        }
+        Err(reason) => err(ctx.sender, &id, reason),
+    }
+}
+
+fn handle_index_put(ctx: &Ctx, id: String, entry: Entry) {
+    if let Err(reason) = valid_entry(&entry) {
+        return err(ctx.sender, &id, reason);
+    }
+    if B64.decode(&entry.meta).is_err() {
+        return err(ctx.sender, &id, "bad base64");
+    }
+    match ctx.state.db.index_put(&entry, now_secs()) {
+        Ok(stored) => {
+            let rev = stored.rev;
+            ctx.state
+                .audit(ctx.device, "index_put", Some(&stored.file), rev, None);
+            let _ = ctx.state.tx.send(Arc::new(Event::Index {
+                origin: ctx.conn,
+                entry: stored,
+            }));
+            send(
+                ctx.sender,
+                &ServerMsg::Ack {
+                    id,
+                    doc: None,
+                    seq: None,
+                    rev,
+                },
+            );
+        }
+        Err(PutError::Conflict(file)) => {
+            ctx.state
+                .audit(ctx.device, "path_conflict", Some(&entry.file), None, None);
+            send(
+                ctx.sender,
+                &ServerMsg::Reject {
+                    id,
+                    reason: "path_conflict".into(),
+                    file,
+                },
+            )
+        }
+        Err(PutError::Invalid(reason)) => err(ctx.sender, &id, reason),
+    }
+}
+
+fn handle_audit_put(ctx: &Ctx, id: String, kind: String, payload: String) {
+    if !AUDIT_CLIENT_KINDS.contains(&kind.as_str()) {
+        return err(ctx.sender, &id, "bad audit kind");
+    }
+    let Some(bytes) = decode(ctx.sender, &id, &payload) else {
+        return;
+    };
+    if bytes.len() > AUDIT_PAYLOAD_MAX {
+        return err(ctx.sender, &id, "audit payload too large");
+    }
+    ctx.state
+        .audit_row(ctx.device, &kind, None, None, None, Some(&bytes));
+    send(
+        ctx.sender,
+        &ServerMsg::Ack {
+            id,
+            doc: None,
+            seq: None,
+            rev: None,
+        },
+    );
 }
