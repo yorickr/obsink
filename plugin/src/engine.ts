@@ -37,6 +37,7 @@ export interface PendingConflict {
   file: string;
   other: string;
   origPath: string;
+  kind: "text" | "blob";
 }
 
 export type ConflictChoice = "mine" | "theirs" | "both";
@@ -959,7 +960,7 @@ export class SyncEngine {
       this.emit("conflict", { path: newPath, message, pending: cur.type !== "blob" });
       this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message });
       await this.moveRec(cur, newPath);
-      if (cur.type !== "blob") await this.addConflict({ file: cur.file, other: otherId, origPath });
+      if (cur.type !== "blob") await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
     } finally {
       if (!held) {
         this.collisionHold.delete(otherId);
@@ -1055,7 +1056,22 @@ export class SyncEngine {
     const mine = this.files.get(file);
     const theirs = c && this.files.get(c.other);
     if (!c || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    if (c.kind === "blob") throw new Error("not a text conflict");
     return { mine: await this.currentText(mine.path), theirs: await this.currentText(theirs.path) };
+  }
+
+  /** Device, time and size of the two sides of a conflict. The device of the remote side is not known. */
+  async conflictInfo(file: string): Promise<{ mine: { device: string; mtime: number; size: number }; theirs: { device: string | null; size: number } }> {
+    const c = this.conflicts.get(file);
+    const mine = this.files.get(file);
+    const theirs = c && this.files.get(c.other);
+    if (!c || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    const ms = await this.o.fs.stat(mine.path);
+    const ts = await this.o.fs.stat(theirs.path);
+    return {
+      mine: { device: this.o.deviceName, mtime: ms?.mtime ?? 0, size: ms?.size ?? 0 },
+      theirs: { device: null, size: ts?.size ?? 0 },
+    };
   }
 
   async resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
@@ -1069,7 +1085,19 @@ export class SyncEngine {
         await this.localDeleted(mine);
       });
     }
-    if (choice === "mine") {
+    if (choice === "mine" && c.kind === "blob") {
+      if (theirs && !theirs.deleted && mine && !mine.deleted && (await this.o.fs.stat(mine.path))) {
+        const bytes = await this.o.fs.readBinary(mine.path);
+        await this.lock(mine.file, async () => {
+          await this.removeLocal(mine);
+          await this.localDeleted(mine);
+        });
+        await this.lock(theirs.file, async () => {
+          await this.o.fs.writeBinary(theirs.path, bytes);
+          if (await this.uploadBlob(theirs)) await this.putIndex(theirs);
+        });
+      }
+    } else if (choice === "mine") {
       if (theirs && !theirs.deleted) {
         await this.lock(theirs.file, async () => {
           await this.removeLocal(theirs);
@@ -1777,6 +1805,16 @@ export class SyncEngine {
       const bytes = await this.downloadBlob(rec);
       if (bytes) {
         this.dlFails.delete(rec.file);
+        if (exists && (await this.blobEditedLocally(rec))) {
+          if ((await sha256Hex(await this.o.fs.readBinary(rec.path))) === (await sha256Hex(bytes))) {
+            this.markBlobPending(rec.file, false);
+            this.setBlobState(rec.file, { blob: rec.blob!, plain: await sha256Hex(bytes) });
+            const s = await this.o.fs.stat(rec.path);
+            if (s) this.setStat(rec.file, s);
+            return;
+          }
+          await this.keepBlobCopy(rec);
+        }
         await this.writeBlobLocal(rec, bytes);
       } else this.scheduleDownloadRetry(rec);
     });
@@ -1805,6 +1843,21 @@ export class SyncEngine {
         void this.onRemoteBlob(cur).catch((e) => this.log("blob download failed", cur.path, e));
       }, delay),
     );
+  }
+
+  /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `rec`. */
+  private async keepBlobCopy(rec: FileRec): Promise<void> {
+    const alt = this.uniquePath(rec.path);
+    const c = classify(alt, this.o.settings());
+    this.emit("conflict", { path: alt, message: `renamed from ${rec.path}`, pending: true });
+    this.audit("conflict", { path: alt, doc: rec.file, message: `attachment changed on both sides, renamed from ${rec.path}` });
+    await this.renameLocal(rec.path, alt);
+    this.markBlobPending(rec.file, false);
+    this.keptAfterDelete.add(alt);
+    await this.createLocal(alt, c?.type ?? "blob", c?.format ?? null);
+    this.keptAfterDelete.delete(alt);
+    const copy = this.recByPath(alt);
+    if (copy && !copy.deleted) await this.addConflict({ file: copy.file, other: rec.file, origPath: rec.path, kind: "blob" });
   }
 
   private async downloadMissingBlobs(alive: () => boolean): Promise<void> {
