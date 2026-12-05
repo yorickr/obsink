@@ -76,7 +76,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
 
       - name: Rust lint protocol
-        continue-on-error: true
         run: cargo clippy -p obsink-protocol --no-deps --features obsink-protocol/testkit
 
       - name: Rust lint server
