@@ -85,10 +85,10 @@ impl Config {
         self.dir.join("pairing.json")
     }
 
-    pub fn save_pairing(&self, path: &Pairing) -> Result<()> {
+    pub fn save_pairing(&self, pairing: &Pairing) -> Result<()> {
         write_private(
             &self.pairing_path(),
-            serde_json::to_string_pretty(path)?.as_bytes(),
+            serde_json::to_string_pretty(pairing)?.as_bytes(),
         )
     }
 
@@ -139,7 +139,7 @@ impl Config {
 
     pub fn secret(&self, name: &str) -> Option<String> {
         self.keyring_entry(name)
-            .and_then(|err| err.get_password().ok())
+            .and_then(|entry| entry.get_password().ok())
             .or_else(|| std::fs::read_to_string(self.dir.join(name)).ok())
             .map(|text| text.trim().to_string())
     }
@@ -157,10 +157,10 @@ impl Config {
     }
 
     pub fn master_key(&self) -> Result<[u8; 32]> {
-        let Some(hash) = self.secret(MASTER_KEY) else {
+        let Some(secret_hex) = self.secret(MASTER_KEY) else {
             return not_ready("not unlocked. Run `obsink unlock` first.");
         };
-        let bytes = hex::decode(hash).context("stored key is damaged")?;
+        let bytes = hex::decode(secret_hex).context("stored key is damaged")?;
         bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("stored key is damaged"))
@@ -176,9 +176,9 @@ impl Config {
     pub fn profiles(&self) -> Vec<(PathBuf, PathBuf)> {
         let mut out = Vec::new();
         if let Ok(reader) = std::fs::read_dir(self.dir.join("state")) {
-            for err in reader.flatten() {
-                if let Ok(text) = std::fs::read_to_string(err.path().join("folder.txt")) {
-                    out.push((PathBuf::from(text.trim()), err.path()));
+            for entry in reader.flatten() {
+                if let Ok(text) = std::fs::read_to_string(entry.path().join("folder.txt")) {
+                    out.push((PathBuf::from(text.trim()), entry.path()));
                 }
             }
         }
@@ -188,8 +188,8 @@ impl Config {
     pub fn profile_for_path(&self, abs: &Path) -> Option<(PathBuf, PathBuf)> {
         self.profiles()
             .into_iter()
-            .filter(|(file, _)| abs.starts_with(file))
-            .max_by_key(|(file, _)| file.as_os_str().len())
+            .filter(|(folder, _)| abs.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.as_os_str().len())
     }
 }
 

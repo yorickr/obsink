@@ -61,8 +61,8 @@ impl Store {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
-        let text = Store { db };
-        match text.meta_get("schema_version")? {
+        let store = Store { db };
+        match store.meta_get("schema_version")? {
             Some(val) => {
                 let val: i64 = val.parse().unwrap_or(0);
                 if val > SCHEMA_VERSION {
@@ -71,9 +71,9 @@ impl Store {
                     );
                 }
             }
-            None => text.meta_set("schema_version", &SCHEMA_VERSION.to_string())?,
+            None => store.meta_set("schema_version", &SCHEMA_VERSION.to_string())?,
         }
-        text.db.execute_batch(
+        store.db.execute_batch(
             "CREATE TABLE IF NOT EXISTS files (
                 file TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL, ftype TEXT NOT NULL,
                 blob TEXT, deleted INTEGER NOT NULL DEFAULT 0, rev INTEGER NOT NULL DEFAULT 0,
@@ -94,15 +94,15 @@ impl Store {
                 file TEXT PRIMARY KEY, other TEXT NOT NULL, orig_path TEXT NOT NULL
             );",
         )?;
-        Ok(text)
+        Ok(store)
     }
 
-    pub fn atomic<T>(&self, file: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn atomic<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
-        match file() {
-            Ok(val) => {
+        match work() {
+            Ok(out) => {
                 self.db.execute_batch("COMMIT")?;
-                Ok(val)
+                Ok(out)
             }
             Err(err) => {
                 let _ = self.db.execute_batch("ROLLBACK");
@@ -114,7 +114,7 @@ impl Store {
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db
-            .query_row("SELECT value FROM meta WHERE key=?1", [key], |res| res.get(0))
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |row| row.get(0))
             .optional()?)
     }
 
@@ -132,28 +132,28 @@ impl Store {
 
     // ---------- files ----------
 
-    fn row(res: &rusqlite::Row) -> rusqlite::Result<FileRow> {
+    fn row(record: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         Ok(FileRow {
-            file: res.get(0)?,
-            path: res.get(1)?,
-            path_key: res.get(2)?,
-            ftype: res.get(3)?,
-            blob: res.get(4)?,
-            deleted: res.get::<_, i64>(5)? != 0,
-            rev: res.get(6)?,
-            last_hash: res.get(7)?,
-            mtime_ms: res.get(8)?,
-            size: res.get(9)?,
-            synced_blob: res.get(10)?,
-            blob_pending: res.get::<_, i64>(11)? != 0,
+            file: record.get(0)?,
+            path: record.get(1)?,
+            path_key: record.get(2)?,
+            ftype: record.get(3)?,
+            blob: record.get(4)?,
+            deleted: record.get::<_, i64>(5)? != 0,
+            rev: record.get(6)?,
+            last_hash: record.get(7)?,
+            mtime_ms: record.get(8)?,
+            size: record.get(9)?,
+            synced_blob: record.get(10)?,
+            blob_pending: record.get::<_, i64>(11)? != 0,
         })
     }
 
     pub fn files(&self) -> Result<Vec<FileRow>> {
-        let mut state = self.db.prepare(
+        let mut stmt = self.db.prepare(
             "SELECT file,path,path_key,ftype,blob,deleted,rev,last_hash,mtime_ms,size,synced_blob,blob_pending FROM files",
         )?;
-        let rows = state
+        let rows = stmt
             .query_map([], Self::row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -164,13 +164,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn put_file(&self, func: &FileRow) -> Result<()> {
+    pub fn put_file(&self, row: &FileRow) -> Result<()> {
         self.db.execute(
             "INSERT INTO files(file,path,path_key,ftype,blob,deleted,rev,last_hash,mtime_ms,size,synced_blob,blob_pending)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(file) DO UPDATE SET path=?2,path_key=?3,ftype=?4,blob=?5,deleted=?6,rev=?7,last_hash=?8,
                mtime_ms=?9,size=?10,synced_blob=?11,blob_pending=?12",
-            params![func.file, func.path, func.path_key, func.ftype, func.blob, func.deleted as i64, func.rev, func.last_hash, func.mtime_ms, func.size, func.synced_blob, func.blob_pending as i64],
+            params![row.file, row.path, row.path_key, row.ftype, row.blob, row.deleted as i64, row.rev, row.last_hash, row.mtime_ms, row.size, row.synced_blob, row.blob_pending as i64],
         )?;
         Ok(())
     }
@@ -191,27 +191,27 @@ impl Store {
             .query_row(
                 "SELECT state,seq,acked,snap_upto,dirty FROM docs WHERE doc=?1",
                 [doc],
-                |res| {
-                    let seq: Option<i64> = res.get(1)?;
+                |row| {
+                    let seq: Option<i64> = row.get(1)?;
                     Ok(DocRow {
-                        state: res.get(0)?,
+                        state: row.get(0)?,
                         seq: seq.unwrap_or(0),
                         has_cursor: seq.is_some(),
-                        acked: res.get(2)?,
-                        snap_upto: res.get(3)?,
-                        dirty: res.get::<_, i64>(4)? != 0,
+                        acked: row.get(2)?,
+                        snap_upto: row.get(3)?,
+                        dirty: row.get::<_, i64>(4)? != 0,
                     })
                 },
             )
             .optional()?)
     }
 
-    pub fn put_doc(&self, doc: &str, dir: &DocRow) -> Result<()> {
-        let seq: Option<i64> = dir.has_cursor.then_some(dir.seq);
+    pub fn put_doc(&self, doc: &str, row: &DocRow) -> Result<()> {
+        let seq: Option<i64> = row.has_cursor.then_some(row.seq);
         self.db.execute(
             "INSERT INTO docs(doc,state,seq,acked,snap_upto,dirty) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(doc) DO UPDATE SET state=?2,seq=?3,acked=?4,snap_upto=?5,dirty=?6",
-            params![doc, dir.state, seq, dir.acked, dir.snap_upto, dir.dirty as i64],
+            params![doc, row.state, seq, row.acked, row.snap_upto, row.dirty as i64],
         )?;
         Ok(())
     }
@@ -219,13 +219,13 @@ impl Store {
     pub fn count_dirty_docs(&self) -> Result<i64> {
         Ok(self
             .db
-            .query_row("SELECT COUNT(*) FROM docs WHERE dirty=1", [], |res| res.get(0))?)
+            .query_row("SELECT COUNT(*) FROM docs WHERE dirty=1", [], |row| row.get(0))?)
     }
 
     pub fn dirty_docs(&self) -> Result<Vec<String>> {
-        let mut state = self.db.prepare("SELECT doc FROM docs WHERE dirty=1")?;
-        Ok(state
-            .query_map([], |res| res.get(0))?
+        let mut stmt = self.db.prepare("SELECT doc FROM docs WHERE dirty=1")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
@@ -248,18 +248,18 @@ impl Store {
     }
 
     pub fn pending(&self, kind: &str) -> Result<Vec<String>> {
-        let mut state = self
+        let mut stmt = self
             .db
             .prepare("SELECT file FROM pending WHERE kind=?1 ORDER BY rowid")?;
-        Ok(state
-            .query_map([kind], |res| res.get(0))?
+        Ok(stmt
+            .query_map([kind], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     pub fn count_pending(&self) -> Result<i64> {
         Ok(self
             .db
-            .query_row("SELECT COUNT(*) FROM pending", [], |res| res.get(0))?)
+            .query_row("SELECT COUNT(*) FROM pending", [], |row| row.get(0))?)
     }
 
     // ---------- conflicts ----------
@@ -274,15 +274,15 @@ impl Store {
     }
 
     pub fn conflicts(&self) -> Result<Vec<ConflictRow>> {
-        let mut state = self
+        let mut stmt = self
             .db
             .prepare("SELECT file,other,orig_path FROM conflicts ORDER BY rowid")?;
-        Ok(state
-            .query_map([], |res| {
+        Ok(stmt
+            .query_map([], |row| {
                 Ok(ConflictRow {
-                    file: res.get(0)?,
-                    other: res.get(1)?,
-                    orig_path: res.get(2)?,
+                    file: row.get(0)?,
+                    other: row.get(1)?,
+                    orig_path: row.get(2)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -318,11 +318,11 @@ impl Store {
     }
 
     pub fn old_copies(&self) -> Result<Vec<String>> {
-        let mut state = self
+        let mut stmt = self
             .db
             .prepare("SELECT path FROM old_copies ORDER BY path")?;
-        Ok(state
-            .query_map([], |res| res.get(0))?
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 

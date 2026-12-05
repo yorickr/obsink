@@ -7,8 +7,8 @@ pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
     let mut text: String = path.replace('\\', "/").nfc().collect();
     let mut collapsed = String::with_capacity(text.len());
     let mut prev_slash = false;
-    for client in text.chars() {
-        if client == '/' {
+    for chr in text.chars() {
+        if chr == '/' {
             if prev_slash {
                 continue;
             }
@@ -16,7 +16,7 @@ pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
         } else {
             prev_slash = false;
         }
-        collapsed.push(client);
+        collapsed.push(chr);
     }
     text = collapsed;
     while let Some(rest) = text.strip_prefix("./") {
@@ -31,7 +31,7 @@ pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
 
 pub fn fold_path(path: &str) -> String {
     match normalize_path(path) {
-        Ok(n) => n.to_lowercase().nfc().collect(),
+        Ok(normal) => normal.to_lowercase().nfc().collect(),
         Err(_) => path.to_lowercase().nfc().collect(),
     }
 }

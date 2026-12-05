@@ -74,27 +74,27 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
             .map_or_else(|| id.to_string(), |n| n.to_string())
     };
     let mut writer: HashMap<String, String> = HashMap::new();
-    for res in &rows {
-        if res.kind == "index_put"
-            && let Some(doc) = &res.doc
+    for row in &rows {
+        if row.kind == "index_put"
+            && let Some(doc) = &row.doc
         {
-            writer.insert(doc.clone(), res.device.clone());
+            writer.insert(doc.clone(), row.device.clone());
         }
     }
     rows.into_iter()
-        .map(|res| {
+        .map(|row| {
             let mut entry = Entry {
-                id: res.id,
-                time: res.time,
-                device_name: name_of(&res.device),
-                device: res.device,
-                kind: res.kind,
-                doc: res.doc,
-                seq: res.seq,
-                size: res.size,
+                id: row.id,
+                time: row.time,
+                device_name: name_of(&row.device),
+                device: row.device,
+                kind: row.kind,
+                doc: row.doc,
+                seq: row.seq,
+                size: row.size,
                 ..Entry::default()
             };
-            if let Some(pth) = res.payload {
+            if let Some(pth) = row.payload {
                 let opened = b64d(&pth)
                     .ok()
                     .and_then(|raw| codec.open(Kind::Audit, AUDIT_ID, &raw).ok())

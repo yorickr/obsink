@@ -117,18 +117,18 @@ fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
 
 /// Type for a local file of the given size. Big text-like files become blobs.
 pub fn classify_sized(raw: &str, size: u64) -> Option<Classified> {
-    let client = classify(raw)?;
+    let classified = classify(raw)?;
     if size > PLUGIN_FILE_MAX && raw.starts_with(".obsidian/plugins/") {
         return None;
     }
-    if size > MAX_DOC_BYTES && matches!(client.ftype, FileType::Note | FileType::Canvas | FileType::Data)
+    if size > MAX_DOC_BYTES && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data)
     {
         return Some(Classified {
             ftype: FileType::Blob,
             format: None,
         });
     }
-    Some(client)
+    Some(classified)
 }
 
 pub fn format_for(path: &str, ftype: FileType) -> Option<Format> {
