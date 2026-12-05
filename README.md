@@ -36,6 +36,8 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 
 The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
+The plugin asks before it deletes many files in one step: more than 20 files, or more than 5 files and more than a quarter of the vault. This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. Restart Obsidian or unlock again to continue.
+
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 
 ### Command-line client
