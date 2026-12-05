@@ -33,7 +33,9 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 ### Blob garbage collection
 
-- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
+- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days. It never removes a blob younger than 1 hour (`BLOB_GRACE_SECS`), also with retention 0.
+- Garbage collection and `PUT /blob` take the same lock (`blob_lock`). Garbage collection removes the file first, then the `blobs` row.
+- `index_put` with a `blob` that has no `blobs` row gets `error` (`blob not uploaded`). A referencing `index_put` clears `unref_since`.
 
 ## Client state
 

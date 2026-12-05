@@ -75,7 +75,7 @@ Entry {
 }
 ```
 
-`meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
+`meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. An `index_put` whose `blob` was never uploaded gets `error` (`blob not uploaded`). Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
 
 ## WebSocket `/ws`
 

@@ -125,6 +125,25 @@ pub async fn write_blob_durable(path: &std::path::Path, body: &[u8]) -> std::io:
     res
 }
 
+/// Writes the blob file when it is missing or truncated and records it, under `blob_lock`.
+pub async fn store_blob(
+    state: &AppState,
+    path: &std::path::Path,
+    hash: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let _guard = state.blob_lock.lock().await;
+    let intact = tokio::fs::metadata(path)
+        .await
+        .map(|m| m.len() == body.len() as u64)
+        .unwrap_or(false);
+    if !intact {
+        write_blob_durable(path, body).await?;
+    }
+    state.db.record_blob(hash, body.len() as i64, now_secs());
+    Ok(())
+}
+
 pub async fn blob_put(
     State(state): S,
     headers: HeaderMap,
@@ -141,16 +160,9 @@ pub async fn blob_put(
     if sha256_hex(&body) != hash {
         return StatusCode::BAD_REQUEST;
     }
-    let intact = tokio::fs::metadata(&path)
-        .await
-        .map(|m| m.len() == body.len() as u64)
-        .unwrap_or(false);
-    if !intact {
-        if write_blob_durable(&path, &body).await.is_err() {
-            return StatusCode::INTERNAL_SERVER_ERROR;
-        }
+    if store_blob(&state, &path, &hash, &body).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
     }
-    state.db.record_blob(&hash, body.len() as i64, now_secs());
     state.audit(
         &sess.device,
         "blob_put",
