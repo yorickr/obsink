@@ -4,3 +4,10 @@ members = ["protocol", "server", "cli"]
 
 [profile.dev]
 debug = "line-tables-only"
+
+[workspace.lints.clippy]
+min_ident_chars = "deny"
+many_single_char_names = "deny"
+too_many_lines = "deny"
+cognitive_complexity = "deny"
+too_many_arguments = "deny"

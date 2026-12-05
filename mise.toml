@@ -37,6 +37,16 @@ mkdir -p "$dest"
 cp "{{config_root}}/plugin/main.js" "{{config_root}}/plugin/manifest.json" "$dest/"
 '''
 
+[tasks."lint:rust"]
+run = "cargo clippy --workspace --features obsink-protocol/testkit"
+
+[tasks."lint:plugin"]
+dir = "plugin"
+run = "npm run lint"
+
+[tasks.lint]
+depends = ["lint:rust", "lint:plugin"]
+
 [tasks."build:cli"]
 run = "cargo build --release -p obsink"
 

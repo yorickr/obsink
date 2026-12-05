@@ -1,0 +1,5 @@
+min-ident-chars-threshold = 2
+allowed-idents-below-min-chars = ["i", "j", "_", "..", "id", "ok", "on", "to", "at", "ws", "WS", "db"]
+too-many-lines-threshold = 60
+cognitive-complexity-threshold = 15
+too-many-arguments-threshold = 6
