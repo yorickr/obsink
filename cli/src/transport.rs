@@ -112,7 +112,7 @@ impl Conn {
             bail!("offline");
         }
         match tokio::time::timeout(Duration::from_secs(60), receiver).await {
-            Ok(Ok(res)) => Ok(res),
+            Ok(Ok(pulled)) => Ok(pulled),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => bail!("index pull timed out"),
         }
@@ -167,26 +167,26 @@ impl Conn {
             }
             ServerMsg::Update { doc, seq, data } => {
                 let mut pulls = self.pulls.lock().unwrap();
-                if let Some(client) = pulls.get_mut(&doc) {
-                    client.res.updates.push((seq, data));
+                if let Some(collector) = pulls.get_mut(&doc) {
+                    collector.res.updates.push((seq, data));
                     return None;
                 }
                 Some(ServerMsg::Update { doc, seq, data })
             }
             ServerMsg::Snapshot { doc, upto, data } => {
                 let mut pulls = self.pulls.lock().unwrap();
-                if let Some(client) = pulls.get_mut(&doc) {
-                    client.res.snapshot = Some((upto, data));
+                if let Some(collector) = pulls.get_mut(&doc) {
+                    collector.res.snapshot = Some((upto, data));
                     return None;
                 }
                 Some(ServerMsg::Snapshot { doc, upto, data })
             }
             ServerMsg::Synced { doc, seq } => {
                 let mut pulls = self.pulls.lock().unwrap();
-                if let Some(mut client) = pulls.remove(&doc) {
-                    client.res.synced_seq = seq;
-                    if let Some(dir) = client.done.take() {
-                        let _ = dir.send(client.res);
+                if let Some(mut collector) = pulls.remove(&doc) {
+                    collector.res.synced_seq = seq;
+                    if let Some(dir) = collector.done.take() {
+                        let _ = dir.send(collector.res);
                     }
                     return None;
                 }
@@ -198,15 +198,15 @@ impl Conn {
 }
 
 pub fn ws_url(base: &str) -> String {
-    let bytes = base.trim_end_matches('/');
-    let bytes = if let Some(res) = bytes.strip_prefix("https://") {
-        format!("wss://{res}")
-    } else if let Some(res) = bytes.strip_prefix("http://") {
-        format!("ws://{res}")
+    let trimmed = base.trim_end_matches('/');
+    let trimmed = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
     } else {
-        bytes.to_string()
+        trimmed.to_string()
     };
-    format!("{bytes}{}", routes::WS)
+    format!("{trimmed}{}", routes::WS)
 }
 
 pub fn backoff(attempt: u32) -> Duration {
@@ -258,7 +258,7 @@ impl Link<'_> {
             outcome => {
                 let reason = match outcome {
                     Err(err) => err.to_string(),
-                    Ok(res) => format!("{:#}", res.unwrap_err()),
+                    Ok(result) => format!("{:#}", result.unwrap_err()),
                 };
                 tracing::warn!("session refresh failed: {reason}");
                 self.refresh_at = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -409,7 +409,7 @@ async fn connect_and_auth(
     auth: &crate::auth::Auth,
     fresh: bool,
 ) -> Result<(Socket, i64, String, tokio::time::Instant)> {
-    let string = if fresh {
+    let logged_in = if fresh {
         auth.fresh().await?
     } else {
         auth.session().await?
@@ -421,10 +421,10 @@ async fn connect_and_auth(
     .await
     .map_err(|_| anyhow!("connect timed out"))??;
     ws.send(Message::text(serde_json::to_string(&ClientMsg::Auth {
-        session: string.token,
+        session: logged_in.token,
     })?))
     .await?;
-    let first = tokio::time::timeout(Duration::from_secs(10), async {
+    let welcome = tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(msg) = ws.next().await {
             if let Message::Text(time2) = msg? {
                 return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&time2)?);
@@ -434,8 +434,8 @@ async fn connect_and_auth(
     })
     .await
     .map_err(|_| anyhow!("no ready from server"))??;
-    match first {
-        ServerMsg::Ready { rev, epoch } => Ok((ws, rev, epoch, string.refresh_at)),
+    match welcome {
+        ServerMsg::Ready { rev, epoch } => Ok((ws, rev, epoch, logged_in.refresh_at)),
         other => bail!("unexpected first frame: {other:?}"),
     }
 }
@@ -461,25 +461,25 @@ impl Api {
     /// Sends with the current session. On 401 it logs in again and retries one time.
     async fn call(
         &self,
-        msg: reqwest::Method,
+        method: reqwest::Method,
         path: &str,
         build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
         let mut fresh = false;
         loop {
-            let mut res = build(
+            let mut response = build(
                 self.http
-                    .request(msg.clone(), format!("{}{}", self.base, path)),
+                    .request(method.clone(), format!("{}{}", self.base, path)),
             );
-            if let Some(first) = &self.auth {
+            if let Some(provider) = &self.auth {
                 let text = if fresh {
-                    first.fresh().await?
+                    provider.fresh().await?
                 } else {
-                    first.session().await?
+                    provider.session().await?
                 };
-                res = res.bearer_auth(text.token);
+                response = response.bearer_auth(text.token);
             }
-            let resp = res.send().await?;
+            let resp = response.send().await?;
             if resp.status() == 401 && self.auth.is_some() && !fresh {
                 fresh = true;
                 continue;
@@ -488,16 +488,16 @@ impl Api {
         }
     }
 
-    async fn req(&self, msg: reqwest::Method, path: &str) -> Result<reqwest::Response> {
-        self.call(msg, path, |res| res).await
+    async fn req(&self, method: reqwest::Method, path: &str) -> Result<reqwest::Response> {
+        self.call(method, path, |response| response).await
     }
 
     pub async fn auth_config(&self) -> Result<AuthConfig> {
-        let res = self.req(reqwest::Method::GET, routes::AUTH_CONFIG).await?;
-        if res.status() != 200 {
-            bail!("auth config request failed ({})", res.status());
+        let response = self.req(reqwest::Method::GET, routes::AUTH_CONFIG).await?;
+        if response.status() != 200 {
+            bail!("auth config request failed ({})", response.status());
         }
-        Ok(res.json().await?)
+        Ok(response.json().await?)
     }
 
     pub async fn pair(&self, code: &str, name: &str, pubkey: &str) -> Result<PairResp> {
@@ -506,21 +506,21 @@ impl Api {
             name: name.to_string(),
             pubkey: pubkey.to_string(),
         };
-        let res = self
-            .call(reqwest::Method::POST, routes::PAIR, |res| res.json(&body))
+        let response = self
+            .call(reqwest::Method::POST, routes::PAIR, |response| response.json(&body))
             .await?;
-        if res.status() != 200 {
-            bail!("pairing failed ({})", res.status());
+        if response.status() != 200 {
+            bail!("pairing failed ({})", response.status());
         }
-        Ok(res.json().await?)
+        Ok(response.json().await?)
     }
 
     pub async fn get_vault(&self) -> Result<VaultInfo> {
-        let res = self.req(reqwest::Method::GET, routes::VAULT).await?;
-        if res.status() != 200 {
-            bail!("vault request failed ({})", res.status());
+        let response = self.req(reqwest::Method::GET, routes::VAULT).await?;
+        if response.status() != 200 {
+            bail!("vault request failed ({})", response.status());
         }
-        Ok(res.json().await?)
+        Ok(response.json().await?)
     }
 
     pub async fn put_vault(&self, salt: &str, kdf: KdfParams, key_check: &str) -> Result<bool> {
@@ -529,10 +529,10 @@ impl Api {
             kdf,
             key_check: key_check.to_string(),
         };
-        let res = self
-            .call(reqwest::Method::PUT, routes::VAULT, |res| res.json(&body))
+        let response = self
+            .call(reqwest::Method::PUT, routes::VAULT, |response| response.json(&body))
             .await?;
-        match res.status().as_u16() {
+        match response.status().as_u16() {
             204 => Ok(true),
             409 => Ok(false),
             text => bail!("vault init failed ({text})"),
@@ -551,13 +551,13 @@ impl Api {
         if self.blob_exists(hash).await? {
             return Ok(());
         }
-        let res = self
-            .call(reqwest::Method::PUT, &routes::blob(hash), |res| {
-                res.body(data.clone())
+        let response = self
+            .call(reqwest::Method::PUT, &routes::blob(hash), |response| {
+                response.body(data.clone())
             })
             .await?;
-        if res.status() != 204 {
-            bail!("blob upload failed ({})", res.status());
+        if response.status() != 204 {
+            bail!("blob upload failed ({})", response.status());
         }
         Ok(())
     }
@@ -569,16 +569,16 @@ impl Api {
         budget: &Arc<tokio::sync::Semaphore>,
         max_kb: usize,
     ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
-        let mut res = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
-        if res.status() != 200 {
-            bail!("blob download failed ({})", res.status());
+        let mut response = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
+        if response.status() != 200 {
+            bail!("blob download failed ({})", response.status());
         }
         let limit = MAX_BLOB_BYTES;
-        let len = blob_len(&res)?;
+        let len = blob_len(&response)?;
         let key_b = (len / 1024 + 1).min(max_kb) as u32;
         let permit = budget.clone().acquire_many_owned(key_b).await?;
         let mut out = Vec::with_capacity(len);
-        while let Some(chunk) = res.chunk().await? {
+        while let Some(chunk) = response.chunk().await? {
             if out.len() + chunk.len() > limit {
                 bail!("blob is larger than {limit} bytes");
             }
@@ -588,14 +588,14 @@ impl Api {
     }
 
     pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
-        let mut res = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
-        if res.status() != 200 {
-            bail!("blob download failed ({})", res.status());
+        let mut response = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
+        if response.status() != 200 {
+            bail!("blob download failed ({})", response.status());
         }
         let limit = MAX_BLOB_BYTES;
-        let len = blob_len(&res)?;
+        let len = blob_len(&response)?;
         let mut out = Vec::with_capacity(len);
-        while let Some(chunk) = res.chunk().await? {
+        while let Some(chunk) = response.chunk().await? {
             if out.len() + chunk.len() > limit {
                 bail!("blob is larger than {limit} bytes");
             }
@@ -609,8 +609,8 @@ impl Api {
 pub const MAX_BLOB_BYTES: usize = obsink_protocol::http::MAX_BLOB_BYTES + crate::crypto::OVERHEAD;
 
 /// The size of the body from `content-length`. A response without it is refused, so the memory budget uses the real size.
-fn blob_len(res: &reqwest::Response) -> Result<usize> {
-    let Some(len) = res.content_length() else {
+fn blob_len(response: &reqwest::Response) -> Result<usize> {
+    let Some(len) = response.content_length() else {
         bail!("blob response has no content-length");
     };
     let len = len as usize;

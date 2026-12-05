@@ -51,7 +51,7 @@ pub fn os_name_problem(name: &str, windows: bool) -> Option<&'static str> {
     }
     if name
         .chars()
-        .any(|client| matches!(client, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (client as u32) < 32)
+        .any(|chr| matches!(chr, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (chr as u32) < 32)
     {
         return Some("invalid character");
     }
@@ -65,22 +65,22 @@ pub fn os_name_problem(name: &str, windows: bool) -> Option<&'static str> {
 impl Root {
     pub fn open(path: &Path) -> std::io::Result<Root> {
         let path = std::fs::canonicalize(path)?;
-        let mut bytes = GitignoreBuilder::new(&path);
+        let mut builder = GitignoreBuilder::new(&path);
         let file = path.join(IGNORE_FILE);
         if file.is_file() {
-            let _ = bytes.add(&file);
+            let _ = builder.add(&file);
         }
-        let ignore = bytes.build().unwrap_or_else(|_| Gitignore::empty());
+        let ignore = builder.build().unwrap_or_else(|_| Gitignore::empty());
         Ok(Root { path, ignore })
     }
 
     pub fn reload_ignore(&mut self) {
-        let mut bytes = GitignoreBuilder::new(&self.path);
+        let mut builder = GitignoreBuilder::new(&self.path);
         let file = self.path.join(IGNORE_FILE);
         if file.is_file() {
-            let _ = bytes.add(&file);
+            let _ = builder.add(&file);
         }
-        self.ignore = bytes.build().unwrap_or_else(|_| Gitignore::empty());
+        self.ignore = builder.build().unwrap_or_else(|_| Gitignore::empty());
     }
 
     pub fn is_ignored(&self, rel: &str, is_dir: bool) -> bool {
@@ -111,8 +111,8 @@ impl Root {
                         return Err(PathError(format!("name not allowed on this OS: {why}")));
                     }
                     cur.push(client);
-                    if let Ok(msg) = std::fs::symlink_metadata(&cur)
-                        && msg.file_type().is_symlink()
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                        && meta.file_type().is_symlink()
                     {
                         return Err(PathError("path goes through a symlink".into()));
                     }
@@ -125,25 +125,25 @@ impl Root {
 
     /// Relative path with `/` separators for an absolute path inside the root.
     pub fn rel(&self, abs: &Path) -> Option<String> {
-        let res = abs.strip_prefix(&self.path).ok()?;
-        let text: Vec<String> = res
+        let relative = abs.strip_prefix(&self.path).ok()?;
+        let parts: Vec<String> = relative
             .components()
-            .map(|client| client.as_os_str().to_string_lossy().into_owned())
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
             .collect();
-        if text.is_empty() {
+        if parts.is_empty() {
             None
         } else {
-            normalize_path(&text.join("/")).ok()
+            normalize_path(&parts.join("/")).ok()
         }
     }
 
     pub fn stat(&self, rel: &str) -> Option<Stat> {
         let path = self.resolve(rel).ok()?;
-        let msg = std::fs::symlink_metadata(&path).ok()?;
-        if !msg.is_file() {
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() {
             return None;
         }
-        Some(stat_of(&msg))
+        Some(stat_of(&meta))
     }
 
     pub fn read(&self, rel: &str) -> std::io::Result<Vec<u8>> {
@@ -193,19 +193,19 @@ impl Root {
     /// Returns the list of directories that this call created.
     pub fn write_atomic(&self, rel: &str, data: &[u8]) -> std::io::Result<Vec<String>> {
         let (target, dir, created) = self.prepare(rel)?;
-        let mode = std::fs::metadata(&target).ok().map(|msg| msg.permissions());
+        let mode = std::fs::metadata(&target).ok().map(|meta| meta.permissions());
         let tmp = tmp_name(&dir);
-        let res = (|| {
+        let written = (|| {
             write_synced(&tmp, data)?;
             if let Some(path) = mode {
                 std::fs::set_permissions(&tmp, path)?;
             }
             std::fs::rename(&tmp, &target)
         })();
-        if res.is_err() {
+        if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
-        res?;
+        written?;
         Ok(created)
     }
 
@@ -247,8 +247,8 @@ impl Root {
         }
         std::fs::create_dir_all(dir)?;
         for data in missing.iter().rev() {
-            if let Some(res) = self.rel(data) {
-                created.push(res);
+            if let Some(relative) = self.rel(data) {
+                created.push(relative);
             }
         }
         Ok(created)
@@ -265,18 +265,18 @@ impl Root {
     }
 
     pub fn rename(&self, from: &str, to: &str) -> std::io::Result<Vec<String>> {
-        let first = self
+        let source = self
             .resolve(from)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
-        let bytes = self
+        let target = self
             .resolve(to)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
-        let dir = bytes
+        let dir = target
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?
             .to_path_buf();
         let created = self.mkdirs(&dir)?;
-        std::fs::rename(first, bytes)?;
+        std::fs::rename(source, target)?;
         Ok(created)
     }
 
@@ -289,8 +289,8 @@ impl Root {
             if !ours(&cur) {
                 break;
             }
-            let Ok(pth) = self.resolve(&cur) else { break };
-            if pth == self.path || std::fs::remove_dir(&pth).is_err() {
+            let Ok(abs) = self.resolve(&cur) else { break };
+            if abs == self.path || std::fs::remove_dir(&abs).is_err() {
                 break;
             }
             removed.push(cur.clone());
@@ -310,15 +310,15 @@ pub fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-pub fn stat_of(msg: &std::fs::Metadata) -> Stat {
-    let mtime_ms = msg
+pub fn stat_of(meta: &std::fs::Metadata) -> Stat {
+    let mtime_ms = meta
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |dir| dir.as_millis() as i64);
     Stat {
         mtime_ms,
-        size: msg.len(),
+        size: meta.len(),
     }
 }
 
