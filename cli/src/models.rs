@@ -26,6 +26,10 @@ fn is_obj(v: &Value) -> bool {
 
 // ---------- map <-> object ----------
 
+pub fn json_equal(a: &Value, b: &Value) -> bool {
+    a == b
+}
+
 pub fn sync_object_into_map(txn: &mut TransactionMut, map: &MapRef, obj: &Obj) {
     let existing: Vec<String> = map.keys(txn).map(|k| k.to_string()).collect();
     for k in existing {
@@ -43,7 +47,7 @@ pub fn sync_object_into_map(txn: &mut TransactionMut, map: &MapRef, obj: &Obj) {
                 sync_object_into_map(txn, &m, o);
             }
         } else {
-            let same = matches!(&cur, Some(Out::Any(a)) if any_to_json(a) == *v);
+            let same = matches!(&cur, Some(Out::Any(a)) if json_equal(&any_to_json(a), v));
             if !same {
                 map.insert(txn, k.as_str(), json_to_any(v));
             }
@@ -856,6 +860,52 @@ fn nn(v: Value) -> Value {
         Value::Object(Obj::new())
     } else {
         v
+    }
+}
+
+#[cfg(test)]
+mod same_value_tests {
+    use super::*;
+    use crate::codec::{LOCAL, new_doc};
+    use yrs::updates::decoder::Decode;
+    use yrs::{StateVector, Update};
+
+    fn sv(doc: &Doc) -> StateVector {
+        doc.transact().state_vector()
+    }
+
+    #[test]
+    fn json_equal_ignores_key_order_but_not_array_order() {
+        let a: Value = serde_json::from_str(r#"{"a":1,"b":{"c":[1,2]}}"#).unwrap();
+        let b: Value = serde_json::from_str(r#"{"b":{"c":[1,2]},"a":1}"#).unwrap();
+        let c: Value = serde_json::from_str(r#"{"a":1,"b":{"c":[2,1]}}"#).unwrap();
+        assert!(json_equal(&a, &b));
+        assert!(!json_equal(&a, &c));
+    }
+
+    #[test]
+    fn same_value_writes_nothing() {
+        let doc = new_doc();
+        apply_file(&doc, Format::Json, "{\"x\": \"y\", \"n\": {\"a\": [1]}}", LOCAL);
+        let before = sv(&doc);
+        apply_file(&doc, Format::Json, "{\"n\": {\"a\": [1]}, \"x\": \"y\"}", LOCAL);
+        assert_eq!(before, sv(&doc));
+    }
+
+    #[test]
+    fn concurrent_same_value_is_noop() {
+        let a = new_doc();
+        let b = new_doc();
+        apply_file(&a, Format::Json, "{\"x\": \"y\"}", LOCAL);
+        apply_file(&b, Format::Json, "{\"x\": \"y\"}", LOCAL);
+        let ua = a.transact().encode_state_as_update_v1(&StateVector::default());
+        let ub = b.transact().encode_state_as_update_v1(&StateVector::default());
+        a.transact_mut().apply_update(Update::decode_v1(&ub).unwrap()).unwrap();
+        b.transact_mut().apply_update(Update::decode_v1(&ua).unwrap()).unwrap();
+        assert_eq!(sv(&a), sv(&b));
+        let ra = render_file(&a, Format::Json, None);
+        assert_eq!(ra, render_file(&b, Format::Json, None));
+        assert_eq!(serde_json::from_str::<Value>(&ra).unwrap(), serde_json::json!({"x": "y"}));
     }
 }
 
