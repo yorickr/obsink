@@ -14,12 +14,12 @@ export class KV {
 
   private txn<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     return new Promise((resolve, reject) => {
-      const txn = this.db.transaction("kv", mode);
-      const request = run(txn.objectStore("kv"));
+      const transaction = this.db.transaction("kv", mode);
+      const request = run(transaction.objectStore("kv"));
 
-      txn.oncomplete = () => resolve(request.result);
-      txn.onerror = () => reject(txn.error);
-      txn.onabort = () => reject(txn.error);
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -38,9 +38,9 @@ export class KV {
   async entries<T>(prefix: string): Promise<[string, T][]> {
     return new Promise((resolve, reject) => {
       const out: [string, T][] = [];
-      const txn = this.db.transaction("kv", "readonly");
+      const transaction = this.db.transaction("kv", "readonly");
       const range = IDBKeyRange.bound(prefix, prefix + "￿");
-      const req = txn.objectStore("kv").openCursor(range);
+      const req = transaction.objectStore("kv").openCursor(range);
 
       req.onsuccess = () => {
         const cursor = req.result;
@@ -51,8 +51,8 @@ export class KV {
         }
       };
 
-      txn.oncomplete = () => resolve(out);
-      txn.onerror = () => reject(txn.error);
+      transaction.oncomplete = () => resolve(out);
+      transaction.onerror = () => reject(transaction.error);
     });
   }
 

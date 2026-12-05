@@ -148,20 +148,20 @@ function deltaToChanges(delta: YDoc.YTextEvent["delta"], fmLen: number): { chang
   return { changes, pos };
 }
 
-function touchesFrontMatter(txn: Transaction, fmLen: number): boolean {
+function touchesFrontMatter(transaction: Transaction, fmLen: number): boolean {
   let slow = false;
 
-  txn.changes.iterChanges((fromA) => {
+  transaction.changes.iterChanges((fromA) => {
     if (fromA < fmLen || (fmLen === 0 && fromA < 4)) slow = true;
   });
 
-  return slow || (fmLen === 0 && txn.state.doc.sliceString(0, 3) === "---");
+  return slow || (fmLen === 0 && transaction.state.doc.sliceString(0, 3) === "---");
 }
 
 /** Writes one local editor transaction into the doc. Returns the new front matter length. */
-function mirrorLocal(txn: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen: number): number {
-  if (touchesFrontMatter(txn, fmLen)) {
-    const doc = txn.state.doc.toString();
+function mirrorLocal(transaction: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen: number): number {
+  if (touchesFrontMatter(transaction, fmLen)) {
+    const doc = transaction.state.doc.toString();
 
     applyFile(ydoc, "md", doc, EDITOR);
 
@@ -171,7 +171,7 @@ function mirrorLocal(txn: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen: 
   ydoc.transact(() => {
     let adj = 0;
 
-    txn.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
+    transaction.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
       const text = ins.sliceString(0, ins.length, "\n");
 
       if (toA > fromA) ytext.delete(fromA - fmLen + adj, toA - fromA);
@@ -239,8 +239,8 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
     fmLen = replaceFromDoc(view, ydoc, ytext);
   };
 
-  const bodyObserver = (textEvent: YDoc.YTextEvent, txn: YDoc.Transaction) => {
-    if (txn.origin === EDITOR || !valid()) return;
+  const bodyObserver = (textEvent: YDoc.YTextEvent, transaction: YDoc.Transaction) => {
+    if (transaction.origin === EDITOR || !valid()) return;
 
     const { changes, pos } = deltaToChanges(textEvent.delta, fmLen);
 
@@ -249,8 +249,8 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
     view.dispatch({ changes, annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
   };
 
-  const fmObserver = (_: YDoc.YEvent<any>[], txn: YDoc.Transaction) => {
-    if (txn.origin === EDITOR || !valid()) return;
+  const fmObserver = (_: YDoc.YEvent<any>[], transaction: YDoc.Transaction) => {
+    if (transaction.origin === EDITOR || !valid()) return;
 
     fmLen = replaceFrontMatter(view, ydoc, fmLen);
   };
@@ -258,11 +258,11 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
   const onLocal = (update: ViewUpdate) => {
     if (!update.docChanged || !valid()) return;
 
-    for (const txn of update.transactions) {
-      if (!txn.docChanged || txn.annotation(fromRemote)) continue;
+    for (const transaction of update.transactions) {
+      if (!transaction.docChanged || transaction.annotation(fromRemote)) continue;
 
       onActivity();
-      fmLen = mirrorLocal(txn, ydoc, ytext, fmLen);
+      fmLen = mirrorLocal(transaction, ydoc, ytext, fmLen);
     }
   };
 
