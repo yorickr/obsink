@@ -2538,10 +2538,31 @@ impl Engine {
                     ..Fields::default()
                 },
             );
-            self.root.rename(&rec.path, &alt)?;
+            self.keep_blob_copy(&rec, &alt).await?;
             return self.spawn_download(id, None);
         }
         self.spawn_download(id, Some(local))
+    }
+
+    /// Moves the local blob of `rec` to `alt`, syncs it as a new file and registers the conflict.
+    async fn keep_blob_copy(&mut self, rec: &Rec, alt: &str) -> Result<()> {
+        self.root.rename(&rec.path, alt)?;
+        if let Some(r) = self.files.get_mut(&rec.file) {
+            r.last_hash = None;
+            r.synced_blob = None;
+        }
+        self.persist_rec(&rec.file)?;
+        let Some(stat) = self.root.stat(alt) else {
+            return Ok(());
+        };
+        let Some(c) = classify_sized(alt, stat.size) else {
+            return Ok(());
+        };
+        self.create_local(alt, c, stat).await?;
+        if let Some(copy) = self.id_by_path(alt) {
+            self.store.add_conflict(&copy, &rec.file, &rec.path)?;
+        }
+        Ok(())
     }
 
     async fn reconcile_blob(&mut self, id: &str) -> Result<()> {
@@ -2594,7 +2615,7 @@ impl Engine {
                             ..Fields::default()
                         },
                     );
-                    self.root.rename(&rec.path, &alt)?;
+                    self.keep_blob_copy(&rec, &alt).await?;
                     self.spawn_download(id, None)?;
                     return Ok(());
                 }
