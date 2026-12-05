@@ -586,7 +586,8 @@ fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::Atom
                     return;
                 }
                 if buf[..n].starts_with(b"GET /blob/")
-                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
                 {
                     let _ = c.write_all(
                         b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",

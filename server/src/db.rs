@@ -52,12 +52,37 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTE
 CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 ";
 
+fn random_epoch() -> String {
+    hex::encode(rand::random::<[u8; 8]>())
+}
+
 impl Db {
+    pub fn epoch(&self) -> String {
+        self.c()
+            .query_row("SELECT v FROM vault WHERE k = 'epoch'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    pub fn new_epoch(&self) -> String {
+        let e = random_epoch();
+        self.c()
+            .execute(
+                "INSERT INTO vault VALUES('epoch', ?1) ON CONFLICT(k) DO UPDATE SET v = ?1",
+                params![e],
+            )
+            .unwrap();
+        e
+    }
+
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "synchronous", "FULL")?;
         c.execute_batch(SCHEMA)?;
+        c.execute(
+            "INSERT OR IGNORE INTO vault VALUES('epoch', ?)",
+            params![random_epoch()],
+        )?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -248,7 +273,9 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
         let exists: i64 = tx
-            .query_row("SELECT COUNT(*) FROM vault", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM vault WHERE k = 'salt'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         if exists > 0 {
             return false;

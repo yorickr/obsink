@@ -205,6 +205,7 @@ export class SyncEngine {
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
   private readyRev: number | null = null;
+  private readyEpoch: string | null = null;
   private epoch = 0;
   private ready = false;
   private busy = 0;
@@ -235,7 +236,10 @@ export class SyncEngine {
       onLoginRequired: () => this.setStatus("error", "log in again"),
       WebSocketCtor: opts.WebSocketCtor,
       onMessage: (m) => {
-        if (m.t === "ready" && typeof m.rev === "number") this.readyRev = m.rev;
+        if (m.t === "ready" && typeof m.rev === "number") {
+          this.readyRev = m.rev;
+          this.readyEpoch = typeof m.epoch === "string" ? m.epoch : null;
+        }
         this.enqueue(m);
       },
       onOpen: () => {
@@ -741,7 +745,7 @@ export class SyncEngine {
 
   /** The server index is older than this device (restored backup): pull the whole index again. */
   private async resetIndexRev(): Promise<void> {
-    this.log("server index is older than this device, pulling the whole index again", this.readyRev, this.indexRev);
+    this.log("server index is older than this device or has a new epoch, pulling the whole index again", this.readyRev, this.indexRev);
     this.indexRev = 0;
     await this.o.kv.set("meta:indexRev", 0);
     for (const rec of this.files.values()) {
@@ -755,7 +759,13 @@ export class SyncEngine {
     const alive = () => epoch === this.epoch && !this.stopped;
     this.begin();
     try {
-      if (this.readyRev !== null && this.readyRev < this.indexRev) await this.resetIndexRev();
+      let epochChanged = false;
+      if (this.readyEpoch !== null) {
+        const stored = await this.o.kv.get<string>("meta:epoch");
+        epochChanged = stored !== undefined && stored !== this.readyEpoch;
+      }
+      if (epochChanged || (this.readyRev !== null && this.readyRev < this.indexRev)) await this.resetIndexRev();
+      if (this.readyEpoch !== null) await this.o.kv.set("meta:epoch", this.readyEpoch);
       const gotIndex = await new Promise<boolean>((resolve) => {
         this.indexWaiter = resolve;
         if (!this.tr.send({ t: "index_pull", after: this.indexRev })) resolve(false);
