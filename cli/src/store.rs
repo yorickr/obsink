@@ -89,6 +89,7 @@ impl Store {
                 kind TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY (kind, file)
             );
             CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS old_copies (path TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS conflicts (
                 file TEXT PRIMARY KEY, other TEXT NOT NULL, orig_path TEXT NOT NULL
             );",
@@ -292,6 +293,37 @@ impl Store {
         self.db
             .execute("DELETE FROM conflicts WHERE file=?1 OR other=?1", [file])?;
         Ok(())
+    }
+
+    // ---------- old copies ----------
+
+    pub fn add_old_copy(&self, p: &str) -> Result<()> {
+        self.db
+            .execute("INSERT OR IGNORE INTO old_copies(path) VALUES(?1)", [p])?;
+        Ok(())
+    }
+
+    pub fn del_old_copy(&self, p: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM old_copies WHERE path=?1", [p])?;
+        Ok(())
+    }
+
+    pub fn has_old_copy(&self, p: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT 1 FROM old_copies WHERE path=?1", [p], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    pub fn old_copies(&self) -> Result<Vec<String>> {
+        let mut st = self
+            .db
+            .prepare("SELECT path FROM old_copies ORDER BY path")?;
+        Ok(st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     // ---------- dirs ----------

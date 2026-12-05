@@ -30,6 +30,8 @@ export interface ActivityEvent {
   message?: string;
   /** A "conflict" event for a clash that waits for the user. */
   pending?: boolean;
+  /** A "conflict" event for a local file that may be an old copy and waits for the user. */
+  oldCopy?: boolean;
 }
 
 /** Two files with the same path and different content. `file` is the renamed copy, `other` the file at `origPath`. */
@@ -70,7 +72,7 @@ export interface EngineSummary {
   lastError: { time: number; message: string } | null;
 }
 
-type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string };
+export type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string } | { kind: "ask"; file: string };
 
 const MASS_DELETE_COUNT = 20;
 const MASS_DELETE_MIN_PERCENT = 5;
@@ -192,6 +194,7 @@ export class SyncEngine {
   private pendingIdxVer = new Map<string, number>();
   private dirty = new Set<string>();
   private keptAfterDelete = new Set<string>();
+  private pendingOld = new Map<string, { file: string; type: FileType; format: Format | null }>();
   private deferredEntries = new Map<string, any>();
   private snapUpto = new Map<string, number>();
   private docs = new Map<string, DocState>();
@@ -295,7 +298,7 @@ export class SyncEngine {
     }
   }
 
-  private emit(kind: ActivityKind, o: { path?: string; size?: number; seq?: number; message?: string; pending?: boolean } = {}): void {
+  private emit(kind: ActivityKind, o: { path?: string; size?: number; seq?: number; message?: string; pending?: boolean; oldCopy?: boolean } = {}): void {
     const e: ActivityEvent = { time: Date.now(), kind, ...o };
     this.events.push(e);
     if (this.events.length > ACTIVITY_LIMIT) this.events.splice(0, this.events.length - ACTIVITY_LIMIT);
@@ -1565,12 +1568,15 @@ export class SyncEngine {
     if (pf && (!this.bundleUploading.has(pf.id) || ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX)) return;
     const kept = this.keptAfterDelete.delete(path);
     const old = kept ? null : await this.oldCopy(path, type, format);
+    if (old?.kind === "ask") {
+      if (!this.pendingOld.has(path)) {
+        this.pendingOld.set(path, { file: old.file, type, format });
+        this.emit("conflict", { path, message: "may be an old copy of a deleted file", pending: true, oldCopy: true });
+      }
+      return;
+    }
     if (old) {
-      const message = old.kind === "deleted" ? "old copy of a file deleted on the server" : `old copy of ${old.to}`;
-      this.selfOp("del:" + path);
-      await this.o.fs.remove(path);
-      this.emit("delete", { path, message });
-      this.audit("delete", { path, doc: old.file, message });
+      await this.removeOldCopy(path, old);
       return;
     }
     const id = newFileId();
@@ -1599,6 +1605,30 @@ export class SyncEngine {
     }
   }
 
+  private async removeOldCopy(path: string, old: OldCopy): Promise<void> {
+    const message = old.kind === "moved" ? `old copy of ${old.to}` : "old copy of a file deleted on the server";
+    this.selfOp("del:" + path);
+    await this.o.fs.remove(path);
+    this.emit("delete", { path, message });
+    this.audit("delete", { path, doc: old.file, message });
+  }
+
+  /** The local files that match a deleted record and wait for the user. They stay on disk and are not uploaded. */
+  pendingOldCopies(): { path: string; file: string }[] {
+    return [...this.pendingOld].map(([path, v]) => ({ path, file: v.file }));
+  }
+
+  /** "remove" removes the local file. "keep" syncs it as a new file. */
+  async resolveOldCopy(path: string, choice: "remove" | "keep"): Promise<void> {
+    const p = this.pendingOld.get(path);
+    if (!p) return;
+    this.pendingOld.delete(path);
+    if (!(await this.o.fs.stat(path))) return;
+    if (choice === "remove") return this.removeOldCopy(path, { kind: "deleted", file: p.file });
+    this.keptAfterDelete.add(path);
+    await this.createLocal(path, p.type, p.format);
+  }
+
   /** A local file with no live record that is an old copy of a file deleted or moved on the server. */
   private async oldCopy(path: string, type: FileType, format: Format | null): Promise<OldCopy | null> {
     const s = await this.o.fs.stat(path);
@@ -1608,16 +1638,17 @@ export class SyncEngine {
     const cands: FileRec[] = [];
     for (const r of this.files.values()) {
       if (r.type !== type) continue;
-      const seenAt = this.seen.get(r.file);
-      if (seenAt !== undefined && seenAt > 0 ? s.mtime > seenAt : this.enrolledAt === undefined || s.mtime > this.enrolledAt) continue;
       if (r.deleted) {
+        const seenAt = this.seen.get(r.file);
+        const since = seenAt !== undefined && seenAt > 0 ? seenAt : this.enrolledAt;
+        if (since !== undefined && s.mtime > since) continue;
         if (r.pathKey === key) cands.push(r);
       } else if (r.path !== path && (doc || baseOf(r.path) === baseOf(path)) && !(await this.o.fs.stat(r.path))) {
         cands.push(r);
       }
     }
     if (!cands.length) return null;
-    cands.sort((a, b) => Number(b.deleted) - Number(a.deleted));
+    cands.sort((a, b) => Number(a.deleted) - Number(b.deleted));
     const fmt = format ?? "text";
     const disk = doc ? await this.o.fs.read(path) : "";
     const plain = doc ? "" : await sha256Hex(await this.o.fs.readBinary(path));
@@ -1631,15 +1662,55 @@ export class SyncEngine {
         const bytes = await this.downloadBlob(r);
         same = !!bytes && (await sha256Hex(bytes)) === plain;
       }
-      if (same) return r.deleted ? { kind: "deleted", file: r.file } : { kind: "moved", file: r.file, to: r.path };
+      if (same) return r.deleted ? { kind: "ask", file: r.file } : { kind: "moved", file: r.file, to: r.path };
     }
     return null;
+  }
+
+  private renamedInScan = new Set<string>();
+
+  /** Matches new files to missing records by content hash. A match is a rename done while the plugin was off. Returns the paths it handled. */
+  private async matchRenames(fresh: { path: string; type: FileType; format: Format | null }[], missing: FileRec[]): Promise<Set<string>> {
+    const handled = new Set<string>();
+    if (!fresh.length || !missing.length) return handled;
+    const byHash = new Map<string, FileRec[]>();
+    for (const rec of missing) {
+      const h = isDocType(rec.type) ? this.lastHash.get(rec.file) : this.blobState.get(rec.file)?.plain;
+      if (!h) continue;
+      const k = rec.type + ":" + h;
+      byHash.set(k, [...(byHash.get(k) ?? []), rec]);
+    }
+    if (!byHash.size) return handled;
+    for (const f of fresh) {
+      try {
+        const h = isDocType(f.type) ? fastHash(await this.o.fs.read(f.path)) : await sha256Hex(await this.o.fs.readBinary(f.path));
+        const list = byHash.get(f.type + ":" + h);
+        const rec = list?.shift();
+        if (!rec) continue;
+        await this.lock(rec.file, async () => {
+          this.emit("rename", { path: f.path, message: `from ${rec.path}` });
+          this.audit("rename", { path: f.path, doc: rec.file, message: `from ${rec.path}` });
+          this.byPathKey.delete(rec.pathKey);
+          rec.path = f.path;
+          rec.pathKey = this.o.codec.pathKey(f.path);
+          rec.format = f.format;
+          this.byPathKey.set(rec.pathKey, rec.file);
+          await this.putIndex(rec);
+        });
+        handled.add(f.path);
+        this.renamedInScan.add(rec.file);
+      } catch (e) {
+        this.log("rename match failed", f.path, e);
+      }
+    }
+    return handled;
   }
 
   async scan(): Promise<void> {
     const paths = await this.o.fs.list();
     const seen = new Set<string>();
     const bundles = new Set<string>();
+    const fresh: { path: string; type: FileType; format: Format | null }[] = [];
     for (const path of paths) {
       const c = classify(path, this.o.settings());
       if (!c) continue;
@@ -1657,18 +1728,29 @@ export class SyncEngine {
           if (s && cached && cached.mtime === s.mtime && cached.size === s.size && known) continue;
           await this.reconcile(rec.file);
         } else {
-          await this.createLocal(path, c.type, c.format);
+          fresh.push({ path, type: c.type, format: c.format });
         }
       } catch (e) {
         this.log("scan item failed", path, e);
       }
     }
-    for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
-    const missing: FileRec[] = [];
+    const missingAll: FileRec[] = [];
     for (const rec of [...this.files.values()]) {
       const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
-      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missing.push(rec);
+      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missingAll.push(rec);
     }
+    const handled = await this.matchRenames(fresh, missingAll).catch((e) => (this.log("rename match failed", e), new Set<string>()));
+    for (const f of fresh) {
+      if (handled.has(f.path)) continue;
+      try {
+        await this.createLocal(f.path, f.type, f.format);
+      } catch (e) {
+        this.log("scan item failed", f.path, e);
+      }
+    }
+    for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
+    const missing = missingAll.filter((r) => !this.renamedInScan.has(r.file));
+    this.renamedInScan.clear();
     if (!(await this.massGuard(missing.filter((r) => !this.skipExcluded(r)).length, "local deletes"))) return;
     for (const rec of missing) {
       await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));

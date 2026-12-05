@@ -326,3 +326,49 @@ describe("plugin mass-delete guard", () => {
     });
   }
 });
+
+describe("scan rename detection", () => {
+  async function restart(c: TestClient): Promise<TestClient> {
+    await c.stop();
+    const auth = (c.engine as any).o.auth;
+    const next = await makeClient(cl.server, c.name, cl.master, { fs: c.fs, vaultId: c.vaultId, auth });
+    cl.track(next);
+    return next;
+  }
+
+  for (const [label, from, to, body] of [
+    ["note", "old/n.md", "new/n2.md", "note body to rename"],
+    ["blob", "img/a.png", "img/b.png", new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])],
+  ] as const) {
+    it(`offline_rename_keeps_file_id: ${label}`, async () => {
+      const [a, b] = await cl.pairOf();
+      a.fs.userWrite(from, body as string | Uint8Array);
+      await waitFor(() => b.fs.files.has(from) && indexed(a, from), "synced");
+      const id = fileId(a, from);
+      await settle(300);
+      await a.stop();
+      a.fs.userRename(from, to);
+      const a2 = await restart(a);
+      await waitFor(() => indexed(a2, to), "renamed record indexed", 20000);
+      expect(fileId(a2, to)).toBe(id);
+      await waitFor(() => b.fs.files.has(to) && !b.fs.files.has(from), "rename on B", 20000);
+      expect(a2.fs.files.has(from)).toBe(false);
+    });
+  }
+
+  it("two_identical_new_files_match_once", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("one.md", "same text here");
+    await waitFor(() => b.fs.files.has("one.md") && indexed(a, "one.md"), "synced");
+    const id = fileId(a, "one.md");
+    await settle(300);
+    await a.stop();
+    a.fs.userRename("one.md", "two.md");
+    a.fs.userWrite("three.md", "same text here");
+    const a2 = await restart(a);
+    await waitFor(() => indexed(a2, "two.md") && indexed(a2, "three.md"), "both indexed", 20000);
+    const ids = [fileId(a2, "two.md"), fileId(a2, "three.md")];
+    expect(ids.filter((x) => x === id).length).toBe(1);
+    expect(new Set(ids).size).toBe(2);
+  });
+});
