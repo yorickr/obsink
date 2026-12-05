@@ -310,7 +310,7 @@ mod tests {
         let (_, master, _) = setup();
         let codec = Codec::new(&master);
         assert!(codec.verify_key_check(&codec.make_key_check()));
-        let other = Codec::new(&[9u8; 32]);
-        assert!(!other.verify_key_check(&codec.make_key_check()));
+        let other_codec = Codec::new(&[9u8; 32]);
+        assert!(!other_codec.verify_key_check(&codec.make_key_check()));
     }
 }

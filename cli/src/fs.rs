@@ -154,8 +154,8 @@ impl Root {
     }
 
     pub fn read_string(&self, rel: &str) -> std::io::Result<String> {
-        let bytes = self.read(rel)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        let file_bytes = self.read(rel)?;
+        Ok(String::from_utf8_lossy(&file_bytes).into_owned())
     }
 
     /// All files under the root that are not ignored. Symlinks are skipped.
@@ -325,16 +325,16 @@ pub fn stat_of(meta: &std::fs::Metadata) -> Stat {
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
-    let mut content_hash = Sha256::new();
+    let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        content_hash.update(&buf[..n]);
+        hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(content_hash.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]

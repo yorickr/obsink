@@ -4,10 +4,10 @@ use unicode_normalization::UnicodeNormalization;
 pub struct InvalidPath;
 
 pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
-    let mut text: String = path.replace('\\', "/").nfc().collect();
-    let mut collapsed = String::with_capacity(text.len());
+    let mut clean_path: String = path.replace('\\', "/").nfc().collect();
+    let mut collapsed = String::with_capacity(clean_path.len());
     let mut prev_slash = false;
-    for chr in text.chars() {
+    for chr in clean_path.chars() {
         if chr == '/' {
             if prev_slash {
                 continue;
@@ -18,15 +18,15 @@ pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
         }
         collapsed.push(chr);
     }
-    text = collapsed;
-    while let Some(rest) = text.strip_prefix("./") {
-        text = rest.to_string();
+    clean_path = collapsed;
+    while let Some(rest) = clean_path.strip_prefix("./") {
+        clean_path = rest.to_string();
     }
-    let text = text.trim_start_matches('/').trim_end_matches('/').to_string();
-    if text.is_empty() || text.split('/').any(|x| x.is_empty() || x == ".." || x == ".") {
+    let clean_path = clean_path.trim_start_matches('/').trim_end_matches('/').to_string();
+    if clean_path.is_empty() || clean_path.split('/').any(|x| x.is_empty() || x == ".." || x == ".") {
         return Err(InvalidPath);
     }
-    Ok(text)
+    Ok(clean_path)
 }
 
 pub fn fold_path(path: &str) -> String {

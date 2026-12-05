@@ -78,12 +78,12 @@ pub fn sv_advance_for(acked: &[u8], doc: &Doc, clients: &[u64], skip: u64) -> Ve
     merged.encode_v1()
 }
 
-pub fn utf16_len(text: &str) -> u32 {
-    text.encode_utf16().count() as u32
+pub fn utf16_len(input_text: &str) -> u32 {
+    input_text.encode_utf16().count() as u32
 }
 
-pub fn cmp_utf16(first: &str, second: &str) -> std::cmp::Ordering {
-    first.encode_utf16().cmp(second.encode_utf16())
+pub fn cmp_utf16(left_text: &str, right_text: &str) -> std::cmp::Ordering {
+    left_text.encode_utf16().cmp(right_text.encode_utf16())
 }
 
 fn norm_f64(value: f64) -> Value {
@@ -103,15 +103,15 @@ pub fn norm_number(number: &serde_json::Number) -> Value {
     }
 }
 
-fn is_array_index(key: &str) -> Option<u64> {
-    if key.is_empty()
-        || key.len() > 10
-        || (key.len() > 1 && key.starts_with('0'))
-        || !key.bytes().all(|buf| buf.is_ascii_digit())
+fn is_array_index(object_key: &str) -> Option<u64> {
+    if object_key.is_empty()
+        || object_key.len() > 10
+        || (object_key.len() > 1 && object_key.starts_with('0'))
+        || !object_key.bytes().all(|buf| buf.is_ascii_digit())
     {
         return None;
     }
-    let index: u64 = key.parse().ok()?;
+    let index: u64 = object_key.parse().ok()?;
     (index < 4_294_967_295).then_some(index)
 }
 
@@ -121,44 +121,44 @@ pub fn js_order(value: Value) -> Value {
         Value::Object(fields) => {
             let mut ints: Vec<(u64, String, Value)> = Vec::new();
             let mut rest: Vec<(String, Value)> = Vec::new();
-            for (key, value) in fields {
+            for (field_key, value) in fields {
                 let value = js_order(value);
-                match is_array_index(&key) {
-                    Some(n) => ints.push((n, key, value)),
-                    None => rest.push((key, value)),
+                match is_array_index(&field_key) {
+                    Some(n) => ints.push((n, field_key, value)),
+                    None => rest.push((field_key, value)),
                 }
             }
             ints.sort_by_key(|x| x.0);
             let mut out = Map::new();
-            for (_, key, value) in ints {
-                out.insert(key, value);
+            for (_, field_key, value) in ints {
+                out.insert(field_key, value);
             }
-            for (key, value) in rest {
-                out.insert(key, value);
+            for (field_key, value) in rest {
+                out.insert(field_key, value);
             }
             Value::Object(out)
         }
-        Value::Array(first) => Value::Array(first.into_iter().map(js_order).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(js_order).collect()),
         Value::Number(n) => norm_number(&n),
         other => other,
     }
 }
 
-pub fn any_to_json(any: &Any) -> Value {
-    match any {
+pub fn any_to_json(left_key: &Any) -> Value {
+    match left_key {
         Any::Null | Any::Undefined => Value::Null,
-        Any::Bool(second) => Value::Bool(*second),
+        Any::Bool(flag) => Value::Bool(*flag),
         Any::Number(Number::Int(i)) => Value::from(*i),
         Any::Number(Number::Float(file)) => norm_f64(*file),
-        Any::String(text) => Value::String(text.to_string()),
+        Any::String(string_value) => Value::String(string_value.to_string()),
         Any::Buffer(_) => Value::Null,
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
         Any::Map(fields) => {
             let mut keys: Vec<&String> = fields.keys().collect();
-            keys.sort_by(|any, second| cmp_utf16(any, second));
+            keys.sort_by(|left_key, flag| cmp_utf16(left_key, flag));
             Value::Object(
                 keys.into_iter()
-                    .map(|key| (key.clone(), any_to_json(&fields[key])))
+                    .map(|field_key| (field_key.clone(), any_to_json(&fields[field_key])))
                     .collect(),
             )
         }
@@ -168,17 +168,17 @@ pub fn any_to_json(any: &Any) -> Value {
 pub fn json_to_any(value: &Value) -> Any {
     match value {
         Value::Null => Any::Null,
-        Value::Bool(bytes) => Any::Bool(*bytes),
+        Value::Bool(flag) => Any::Bool(*flag),
         Value::Number(n) => match norm_number(n) {
             Value::Number(other_num) if other_num.is_i64() => Any::Number(Number::Int(other_num.as_i64().unwrap())),
             Value::Number(other_num) => Any::Number(Number::Float(other_num.as_f64().unwrap_or(0.0))),
             _ => Any::Null,
         },
-        Value::String(text) => Any::String(Arc::from(text.as_str())),
-        Value::Array(first) => Any::Array(first.iter().map(json_to_any).collect::<Vec<_>>().into()),
-        Value::Object(other) => {
+        Value::String(string_value) => Any::String(Arc::from(string_value.as_str())),
+        Value::Array(items) => Any::Array(items.iter().map(json_to_any).collect::<Vec<_>>().into()),
+        Value::Object(object_fields) => {
             let fields: HashMap<String, Any> =
-                other.iter().map(|(key, value)| (key.clone(), json_to_any(value))).collect();
+                object_fields.iter().map(|(field_key, value)| (field_key.clone(), json_to_any(value))).collect();
             Any::Map(Arc::new(fields))
         }
     }
@@ -186,7 +186,7 @@ pub fn json_to_any(value: &Value) -> Any {
 
 pub fn out_to_json<T: ReadTxn>(transaction: &T, out: &Out) -> Value {
     match out {
-        Out::Any(first) => any_to_json(first),
+        Out::Any(any_value) => any_to_json(any_value),
         Out::YMap(inner) => Value::Object(map_to_object(transaction, inner)),
         _ => Value::Null,
     }
@@ -194,15 +194,15 @@ pub fn out_to_json<T: ReadTxn>(transaction: &T, out: &Out) -> Value {
 
 pub fn map_to_object<T: ReadTxn>(transaction: &T, map: &MapRef) -> Obj {
     let mut out = Map::new();
-    for (key, value) in map.iter(transaction) {
-        out.insert(key.to_string(), out_to_json(transaction, &value));
+    for (field_key, value) in map.iter(transaction) {
+        out.insert(field_key.to_string(), out_to_json(transaction, &value));
     }
     out
 }
 
 /// Applies a minimal text edit so that a small change stays a small update.
-pub fn apply_text_diff(transaction: &mut TransactionMut, text: &TextRef, next: &str) -> bool {
-    let prev = text.get_string(transaction);
+pub fn apply_text_diff(transaction: &mut TransactionMut, text_ref: &TextRef, next: &str) -> bool {
+    let prev = text_ref.get_string(transaction);
     if prev == next {
         return false;
     }
@@ -222,10 +222,10 @@ pub fn apply_text_diff(transaction: &mut TransactionMut, text: &TextRef, next: &
         let ins: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
         let start: u32 = old_chars[..prefix].iter().map(|chr| chr.len_utf16() as u32).sum();
         if !del.is_empty() {
-            text.remove_range(transaction, start, utf16_len(&del));
+            text_ref.remove_range(transaction, start, utf16_len(&del));
         }
         if !ins.is_empty() {
-            text.insert(transaction, start, &ins);
+            text_ref.insert(transaction, start, &ins);
         }
         return true;
     }
@@ -233,9 +233,9 @@ pub fn apply_text_diff(transaction: &mut TransactionMut, text: &TextRef, next: &
     for chunk in dissimilar::diff(&prev, next) {
         match chunk {
             dissimilar::Chunk::Equal(removed) => pos += utf16_len(removed),
-            dissimilar::Chunk::Delete(removed) => text.remove_range(transaction, pos, utf16_len(removed)),
+            dissimilar::Chunk::Delete(removed) => text_ref.remove_range(transaction, pos, utf16_len(removed)),
             dissimilar::Chunk::Insert(removed) => {
-                text.insert(transaction, pos, removed);
+                text_ref.insert(transaction, pos, removed);
                 pos += utf16_len(removed);
             }
         }
@@ -251,12 +251,12 @@ pub fn empty_sv() -> Vec<u8> {
     StateVector::default().encode_v1()
 }
 
-pub fn sv_decode(bytes: &[u8]) -> StateVector {
-    StateVector::decode_v1(bytes).unwrap_or_default()
+pub fn sv_decode(state_vector_bytes: &[u8]) -> StateVector {
+    StateVector::decode_v1(state_vector_bytes).unwrap_or_default()
 }
 
-pub fn sv_merge(bytes: &[u8], data: &StateVector) -> Vec<u8> {
-    let mut vector = sv_decode(bytes);
+pub fn sv_merge(state_vector_bytes: &[u8], data: &StateVector) -> Vec<u8> {
+    let mut vector = sv_decode(state_vector_bytes);
     vector.merge(data.clone());
     vector.encode_v1()
 }
