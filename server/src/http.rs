@@ -141,7 +141,11 @@ pub async fn blob_put(
     if sha256_hex(&body) != hash {
         return StatusCode::BAD_REQUEST;
     }
-    if !path.exists() {
+    let intact = tokio::fs::metadata(&path)
+        .await
+        .map(|m| m.len() == body.len() as u64)
+        .unwrap_or(false);
+    if !intact {
         if write_blob_durable(&path, &body).await.is_err() {
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
@@ -185,10 +189,14 @@ pub async fn blob_head(
     if let Err(c) = authed(&state, &headers) {
         return c;
     }
-    match blob_path(&state, &hash) {
-        Some(p) if p.exists() => StatusCode::OK,
-        Some(_) => StatusCode::NOT_FOUND,
-        None => StatusCode::BAD_REQUEST,
+    let Some(p) = blob_path(&state, &hash) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let on_disk = tokio::fs::metadata(&p).await.ok().map(|m| m.len() as i64);
+    if on_disk.is_some() && on_disk == state.db.blob_size(&hash) {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
     }
 }
 

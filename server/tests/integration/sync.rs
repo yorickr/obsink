@@ -290,3 +290,49 @@ async fn blob_file_matches_upload() {
         assert!(!n.contains(".tmp"), "leftover {n}");
     }
 }
+
+#[tokio::test]
+async fn head_rejects_truncated_blob() {
+    let s = start();
+    let token = s.pair("a").await;
+    let body = b"truncate me please, long enough".to_vec();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&body))
+    };
+    let put = || async {
+        s.client
+            .put(s.http(&routes::blob(&hash)))
+            .bearer_auth(&token)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap()
+    };
+    let head = || async {
+        s.client
+            .head(s.http(&routes::blob(&hash)))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(put().await.status(), 204);
+    assert_eq!(head().await, 200);
+    let path = s.data.path().join("blobs").join(&hash);
+    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_len(body.len() as u64 / 2).unwrap();
+    drop(f);
+    assert_eq!(head().await, 404);
+    assert_eq!(put().await.status(), 204);
+    assert_eq!(head().await, 200);
+    let r = s
+        .client
+        .get(s.http(&routes::blob(&hash)))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.bytes().await.unwrap().to_vec(), body);
+}

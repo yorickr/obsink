@@ -469,6 +469,14 @@ impl Db {
             .unwrap();
     }
 
+    pub fn blob_size(&self, hash: &str) -> Option<i64> {
+        self.c()
+            .query_row("SELECT size FROM blobs WHERE hash = ?", params![hash], |r| {
+                r.get(0)
+            })
+            .ok()
+    }
+
     pub fn gc_blobs(&self, now: i64, retention_secs: i64) -> Vec<String> {
         let c = self.c();
         let referenced: HashSet<String> = c
