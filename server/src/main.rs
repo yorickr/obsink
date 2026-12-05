@@ -52,6 +52,7 @@ pub struct AppState {
     pub tx: broadcast::Sender<Arc<Event>>,
     pub pair_fails: AtomicU32,
     pub auth: auth::Auth,
+    pub blob_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -131,12 +132,20 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-pub fn gc_once(state: &AppState) -> usize {
+pub async fn gc_once(state: &AppState) -> usize {
+    let _guard = state.blob_lock.lock().await;
     let dead = state.db.gc_blobs(now_secs(), state.cfg.blob_retention_secs);
+    let mut gone = Vec::new();
     for h in &dead {
-        let _ = std::fs::remove_file(state.cfg.data.join("blobs").join(h));
+        let path = state.cfg.data.join("blobs").join(h);
+        match std::fs::remove_file(&path) {
+            Ok(()) => gone.push(h.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone.push(h.clone()),
+            Err(_) => {}
+        }
     }
-    dead.len()
+    state.db.forget_blobs(&gone);
+    gone.len()
 }
 
 fn print_audit(db: &Db, since: i64) {
@@ -234,6 +243,7 @@ async fn main() {
         tx,
         pair_fails: AtomicU32::new(0),
         auth,
+        blob_lock: tokio::sync::Mutex::new(()),
     });
 
     let gc_state = state.clone();
@@ -243,7 +253,7 @@ async fn main() {
                 gc_state.cfg.gc_interval_secs,
             ))
             .await;
-            let n = gc_once(&gc_state);
+            let n = gc_once(&gc_state).await;
             if n > 0 {
                 println!("gc removed {n} blobs");
             }
@@ -259,4 +269,55 @@ async fn main() {
         .expect("bind");
     println!("{}{}", stdout::LISTENING, state.cfg.bind);
     axum::serve(listener, router(state)).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn gc_and_put_race() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("blobs")).unwrap();
+        let (tx, _) = broadcast::channel(8);
+        let state = Arc::new(AppState {
+            db: Db::open(&dir.path().join("db.sqlite")).unwrap(),
+            cfg: Config {
+                bind: String::new(),
+                data: dir.path().to_path_buf(),
+                blob_retention_secs: 0,
+                gc_interval_secs: 3600,
+                snapshot_retention: 10,
+                pairing_ttl_secs: 60,
+                audit_retention_secs: 60,
+                audit_max_rows: 100,
+            },
+            tx,
+            pair_fails: AtomicU32::new(0),
+            auth: auth::Auth::from_env().await.unwrap(),
+            blob_lock: tokio::sync::Mutex::new(()),
+        });
+        let body = b"race".to_vec();
+        let hash = sha256_hex(&body);
+        let path = dir.path().join("blobs").join(&hash);
+        for _ in 0..50 {
+            state.db.record_blob(
+                &hash,
+                body.len() as i64,
+                now_secs() - 2 * db::BLOB_GRACE_SECS,
+            );
+            let (s1, s2, p, h, b) = (
+                state.clone(),
+                state.clone(),
+                path.clone(),
+                hash.clone(),
+                body.clone(),
+            );
+            let put = tokio::spawn(async move { http::store_blob(&s1, &p, &h, &b).await.unwrap() });
+            let gc = tokio::spawn(async move { gc_once(&s2).await });
+            put.await.unwrap();
+            gc.await.unwrap();
+            assert_eq!(state.db.blob_size(&hash).is_some(), path.exists());
+        }
+    }
 }
