@@ -77,7 +77,7 @@ fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
         return None;
     }
     let ext = ext_of(path);
-    let cfg = |format| {
+    let config = |format| {
         Some(Classified {
             ftype: FileType::Config,
             format: Some(format),
@@ -95,7 +95,7 @@ fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
             return None;
         }
         return if segs[3..].join("/") == "data.json" {
-            cfg(Format::Json)
+            config(Format::Json)
         } else {
             Some(Classified {
                 ftype: FileType::Blob,
@@ -104,13 +104,13 @@ fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
         };
     }
     if segs.len() == 2 && ext == "json" {
-        return cfg(Format::Json);
+        return config(Format::Json);
     }
     if matches!(segs.get(1), Some(&"snippets") | Some(&"themes")) && ext == "css" {
-        return cfg(Format::Text);
+        return config(Format::Text);
     }
     if segs.get(1) == Some(&"themes") && ext == "json" {
-        return cfg(Format::Json);
+        return config(Format::Json);
     }
     None
 }

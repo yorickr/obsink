@@ -66,10 +66,10 @@ pub struct Config {
     pub dir: PathBuf,
 }
 
-fn not_ready<T>(msg: &str) -> Result<T> {
+fn not_ready<T>(message: &str) -> Result<T> {
     Err(Fatal {
         code: 2,
-        msg: msg.to_string(),
+        msg: message.to_string(),
     }
     .into())
 }
@@ -208,6 +208,6 @@ pub fn try_lock(dir: &Path) -> Result<Option<Lock>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(Lock { _f: file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }

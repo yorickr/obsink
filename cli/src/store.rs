@@ -63,11 +63,11 @@ impl Store {
         )?;
         let store = Store { db };
         match store.meta_get("schema_version")? {
-            Some(val) => {
-                let val: i64 = val.parse().unwrap_or(0);
-                if val > SCHEMA_VERSION {
+            Some(value) => {
+                let value: i64 = value.parse().unwrap_or(0);
+                if value > SCHEMA_VERSION {
                     bail!(
-                        "state database has schema version {val}, this obsink knows version {SCHEMA_VERSION}. Update obsink."
+                        "state database has schema version {value}, this obsink knows version {SCHEMA_VERSION}. Update obsink."
                     );
                 }
             }
@@ -104,9 +104,9 @@ impl Store {
                 self.db.execute_batch("COMMIT")?;
                 Ok(out)
             }
-            Err(err) => {
+            Err(error) => {
                 let _ = self.db.execute_batch("ROLLBACK");
-                Err(err)
+                Err(error)
             }
         }
     }
@@ -118,16 +118,16 @@ impl Store {
             .optional()?)
     }
 
-    pub fn meta_set(&self, key: &str, val: &str) -> Result<()> {
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
-            params![key, val],
+            params![key, value],
         )?;
         Ok(())
     }
 
     pub fn meta_int(&self, key: &str) -> Result<i64> {
-        Ok(self.meta_get(key)?.and_then(|val| val.parse().ok()).unwrap_or(0))
+        Ok(self.meta_get(key)?.and_then(|value| value.parse().ok()).unwrap_or(0))
     }
 
     // ---------- files ----------
