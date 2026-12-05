@@ -332,3 +332,43 @@ fn bad_update_keeps_seq_and_blocks_snapshot() {
         .unwrap();
     assert_eq!(snaps, 0, "no snapshot for a broken doc");
 }
+
+fn remote_delete_after_local_edit(path: &str, old: &[u8], new: &[u8], keep: bool) {
+    let (_s, a, b) = pair();
+    a.write("keep.md", "keep\n");
+    a.write(path, old);
+    a.once();
+    b.once();
+    if keep {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        b.write(path, new);
+    }
+    std::fs::remove_file(a.path(path)).unwrap();
+    a.once();
+    b.once();
+    if keep {
+        assert_eq!(b.read_bytes(path).as_deref(), Some(new));
+        b.once();
+        a.once();
+        assert_eq!(a.read_bytes(path).as_deref(), Some(new));
+    } else {
+        assert!(!b.exists(path));
+        a.once();
+        assert!(!a.exists(path));
+    }
+}
+
+#[test]
+fn remote_delete_keeps_edited_note() {
+    remote_delete_after_local_edit("n.md", b"old text\n", b"edited text\n", true);
+}
+
+#[test]
+fn remote_delete_keeps_edited_blob() {
+    remote_delete_after_local_edit("pic.png", b"\x89PNG old", b"\x89PNG edited", true);
+}
+
+#[test]
+fn remote_delete_removes_unedited_file() {
+    remote_delete_after_local_edit("n.md", b"old text\n", b"", false);
+}

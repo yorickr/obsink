@@ -242,6 +242,7 @@ pub struct Engine {
     parked: Vec<Parked>,
     blob_inflight: HashSet<String>,
     collision_hold: HashSet<String>,
+    kept_after_delete: HashSet<String>,
     collision_since: HashMap<String, Instant>,
     blob_tx: mpsc::UnboundedSender<BlobDone>,
     blob_rx: Option<mpsc::UnboundedReceiver<BlobDone>>,
@@ -314,6 +315,7 @@ impl Engine {
             parked: Vec::new(),
             blob_inflight: HashSet::new(),
             collision_hold: HashSet::new(),
+            kept_after_delete: HashSet::new(),
             collision_since: HashMap::new(),
             blob_tx,
             blob_rx: Some(blob_rx),
@@ -1168,7 +1170,20 @@ impl Engine {
             && !o.deleted
         {
             if rec.deleted {
-                self.remove_local(o)?;
+                if self.edited_locally(o) {
+                    self.kept_after_delete.insert(o.path.clone());
+                    if let Some(st) = self.docs.get_mut(&o.file) {
+                        st.dirty = false;
+                    }
+                    if let Some(mut d) = self.store.doc(&o.file)?
+                        && d.dirty
+                    {
+                        d.dirty = false;
+                        self.store.put_doc(&o.file, &d)?;
+                    }
+                } else {
+                    self.remove_local(o)?;
+                }
                 rec.last_hash = None;
                 rec.synced_blob = None;
             } else if o.path != rec.path {
@@ -1212,6 +1227,31 @@ impl Engine {
             self.on_remote_blob(&rec.file).await?;
         }
         Ok(None)
+    }
+
+    fn edited_locally(&self, rec: &Rec) -> bool {
+        if self.root.stat(&rec.path).is_none() {
+            return false;
+        }
+        if rec.ftype.is_doc() {
+            self.docs.get(&rec.file).is_some_and(|d| d.dirty)
+                || self
+                    .store
+                    .dirty_docs()
+                    .is_ok_and(|ids| ids.contains(&rec.file))
+                || self
+                    .root
+                    .read(&rec.path)
+                    .is_ok_and(|b| Some(sha256_hex(&b)) != rec.last_hash)
+        } else {
+            rec.blob_pending
+                || self
+                    .root
+                    .resolve(&rec.path)
+                    .ok()
+                    .and_then(|abs| sha256_file(&abs).ok())
+                    .is_some_and(|h| Some(h) != rec.last_hash)
+        }
     }
 
     fn remove_local(&mut self, rec: &Rec) -> Result<()> {
@@ -1882,7 +1922,8 @@ impl Engine {
     }
 
     async fn create_local(&mut self, path: &str, c: Classified, stat: Stat) -> Result<()> {
-        if let Some(old) = self.old_copy(path, &c).await? {
+        let kept = self.kept_after_delete.remove(path);
+        if !kept && let Some(old) = self.old_copy(path, &c).await? {
             let (file, message) = match old {
                 OldCopy::Deleted { file } => {
                     (file, "old copy of a file deleted on the server".to_string())
