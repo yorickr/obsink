@@ -137,6 +137,7 @@ Device-local config, not synced:
 - The restore dialog shows a line diff of the chosen version against the current text of the open document before it restores. The diff module is `plugin/src/linediff.ts`.
 - Command "Restore file to an earlier version" on an attachment lists the older blobs of the file with time and device name (message `blob_versions`). The chosen blob is written to disk and uploaded as the new current blob. `SyncEngine.restoreBlobVersion` does this.
 - Command "Restore a deleted file" lists the deleted files of the index (`SyncEngine.listDeleted`). `restoreDeleted` pulls the doc of a note from cursor 0, or downloads the newest blob of an attachment, clears `deleted`, and sends the index entry. If a live file holds the path, the file comes back under a "(conflict <device>)" path.
+- The CLI does the same. `obsink history <path>` on an attachment lists the older blobs (rev, time, size, device). `obsink restore <path> --version <rev>` restores a blob version and sends the index entry with that blob. `obsink restore <path> --deleted` restores a deleted file by its old path (`Engine::restore_deleted` in `cli/src/engine.rs`) with the same rules as the plugin. If several deleted files had the path, it lists their IDs and stops.
 
 ## Plugin activity log
 
