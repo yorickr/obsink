@@ -58,7 +58,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
 - `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
 - `PUT /blob/<hash>` -> `204`. `400` if `<hash>` is not 64 lowercase hex chars, or if SHA-256 of the body differs from `<hash>`. The body limit is 256 MiB (`MAX_BLOB_BYTES` in `protocol/src/http.rs`), sealed size.
-- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` or `404`. Both give `400` for a `<hash>` that is not 64 lowercase hex chars.
+- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` only when the file length equals the recorded size, else `404`. Both give `400` for a `<hash>` that is not 64 lowercase hex chars.
 - `GET /index?after=<rev>` -> `{"rev": n, "entries": [Entry]}`.
 
 ## Index entry
@@ -75,7 +75,7 @@ Entry {
 }
 ```
 
-`meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
+`meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. An `index_put` whose `blob` was never uploaded gets `error` (`blob not uploaded`). Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
 
 ## WebSocket `/ws`
 
@@ -87,7 +87,7 @@ Client to server:
 
 | `t` | fields | reply |
 |---|---|---|
-| `auth` | `session` | `ready {rev}` |
+| `auth` | `session` | `ready {rev, epoch}` |
 | `reauth` | `session` | `reauthed {expires}` |
 | `pull` | `doc`, `after` | optional `snapshot`, then `update`* then `synced` |
 | `push` | `id`, `doc`, `data` | `ack {id, doc, seq}` |
@@ -100,6 +100,8 @@ Client to server:
 | `audit_pull` | `id`, `after`, `limit` | `audit {id, rows, devices}` |
 | `awareness` | `data` | none |
 | `ping` | none | `pong` |
+
+`epoch` is 16 random hex characters in the `vault` table. The server creates it on first start. `obsink-server restore <backup-dir>` replaces the database and blobs with the backup and sets a new `epoch`. A database file copied back by hand does not change the `epoch`. A client stores the last `epoch` it saw. If the stored `epoch` differs from the received one, the client sets its index rev to 0 and pulls the whole index again.
 
 Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`. `from` is the session device of the sender.
 

@@ -25,6 +25,8 @@ pub struct Vault {
     pub key_check: String,
 }
 
+pub const BLOB_GRACE_SECS: i64 = 3600;
+
 pub enum PutError {
     Conflict(String),
     Invalid(&'static str),
@@ -50,12 +52,37 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTE
 CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 ";
 
+fn random_epoch() -> String {
+    hex::encode(rand::random::<[u8; 8]>())
+}
+
 impl Db {
+    pub fn epoch(&self) -> String {
+        self.c()
+            .query_row("SELECT v FROM vault WHERE k = 'epoch'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    pub fn new_epoch(&self) -> String {
+        let e = random_epoch();
+        self.c()
+            .execute(
+                "INSERT INTO vault VALUES('epoch', ?1) ON CONFLICT(k) DO UPDATE SET v = ?1",
+                params![e],
+            )
+            .unwrap();
+        e
+    }
+
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
         c.pragma_update(None, "journal_mode", "WAL")?;
-        c.pragma_update(None, "synchronous", "NORMAL")?;
+        c.pragma_update(None, "synchronous", "FULL")?;
         c.execute_batch(SCHEMA)?;
+        c.execute(
+            "INSERT OR IGNORE INTO vault VALUES('epoch', ?)",
+            params![random_epoch()],
+        )?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -246,7 +273,9 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
         let exists: i64 = tx
-            .query_row("SELECT COUNT(*) FROM vault", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM vault WHERE k = 'salt'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         if exists > 0 {
             return false;
@@ -404,6 +433,22 @@ impl Db {
         if existing.is_some_and(|t| t != e.kind) {
             return Err(PutError::Invalid("type is immutable"));
         }
+        if let Some(h) = &e.blob {
+            let known: Option<i64> = tx
+                .query_row("SELECT size FROM blobs WHERE hash = ?", params![h], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .unwrap();
+            if known.is_none() {
+                return Err(PutError::Invalid("blob not uploaded"));
+            }
+            tx.execute(
+                "UPDATE blobs SET unref_since = NULL WHERE hash = ?",
+                params![h],
+            )
+            .unwrap();
+        }
         if !e.deleted {
             let other: Option<String> = tx
                 .query_row(
@@ -463,10 +508,28 @@ impl Db {
     pub fn record_blob(&self, hash: &str, size: i64, now: i64) {
         self.c()
             .execute(
-                "INSERT OR IGNORE INTO blobs VALUES(?,?,?,NULL)",
+                "INSERT INTO blobs VALUES(?,?,?,NULL) ON CONFLICT(hash) DO UPDATE SET unref_since = NULL",
                 params![hash, size, now],
             )
             .unwrap();
+    }
+
+    pub fn blob_size(&self, hash: &str) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT size FROM blobs WHERE hash = ?",
+                params![hash],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    pub fn forget_blobs(&self, hashes: &[String]) {
+        let c = self.c();
+        for h in hashes {
+            c.execute("DELETE FROM blobs WHERE hash = ?", params![h])
+                .unwrap();
+        }
     }
 
     pub fn gc_blobs(&self, now: i64, retention_secs: i64) -> Vec<String> {
@@ -478,15 +541,16 @@ impl Db {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        let all: Vec<(String, Option<i64>)> = c
-            .prepare("SELECT hash, unref_since FROM blobs")
+        let all: Vec<(String, Option<i64>, i64)> = c
+            .prepare("SELECT hash, unref_since, created FROM blobs")
             .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
         let mut dead = Vec::new();
-        for (hash, since) in all {
+        for (hash, since, created) in all {
+            let young = now - created < BLOB_GRACE_SECS;
             if referenced.contains(&hash) {
                 if since.is_some() {
                     c.execute(
@@ -504,17 +568,13 @@ impl Db {
                         params![now, hash],
                     )
                     .unwrap();
-                    if retention_secs <= 0 {
+                    if retention_secs <= 0 && !young {
                         dead.push(hash);
                     }
                 }
-                Some(s) if now - s >= retention_secs => dead.push(hash),
+                Some(s) if now - s >= retention_secs && !young => dead.push(hash),
                 _ => {}
             }
-        }
-        for h in &dead {
-            c.execute("DELETE FROM blobs WHERE hash = ?", params![h])
-                .unwrap();
         }
         dead
     }
@@ -541,6 +601,16 @@ mod tests {
             deleted,
             rev: None,
         }
+    }
+
+    #[test]
+    fn open_uses_full_synchronous() {
+        let d = db();
+        let v: i64 = d
+            .c()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
     }
 
     #[test]
@@ -649,18 +719,64 @@ mod tests {
         let d = db();
         let h1 = "1".repeat(64);
         let h2 = "2".repeat(64);
+        let g = BLOB_GRACE_SECS;
         d.record_blob(&h1, 1, 0);
         d.record_blob(&h2, 1, 0);
         let mut e = entry("a", "1", false);
         e.kind = "blob".into();
         e.blob = Some(h1.clone());
         d.index_put(&e).ok().unwrap();
-        assert!(d.gc_blobs(100, 50).is_empty());
-        assert!(d.gc_blobs(120, 50).is_empty());
-        assert_eq!(d.gc_blobs(200, 50), vec![h2.clone()]);
+        assert!(d.gc_blobs(g + 100, 50).is_empty());
+        assert!(d.gc_blobs(g + 120, 50).is_empty());
+        assert_eq!(d.gc_blobs(g + 200, 50), vec![h2.clone()]);
+        d.forget_blobs(&[h2]);
         e.deleted = true;
         d.index_put(&e).ok().unwrap();
-        assert!(d.gc_blobs(300, 50).is_empty());
-        assert_eq!(d.gc_blobs(400, 50), vec![h1]);
+        assert!(d.gc_blobs(g + 300, 50).is_empty());
+        assert_eq!(d.gc_blobs(g + 400, 50), vec![h1]);
+    }
+
+    #[test]
+    fn index_put_rejects_unknown_blob() {
+        let d = db();
+        let mut e = entry("a", "1", false);
+        e.kind = "blob".into();
+        e.blob = Some("1".repeat(64));
+        assert!(matches!(
+            d.index_put(&e),
+            Err(PutError::Invalid("blob not uploaded"))
+        ));
+    }
+
+    #[test]
+    fn index_put_clears_unref_since() {
+        let d = db();
+        let h = "1".repeat(64);
+        d.record_blob(&h, 1, 0);
+        d.gc_blobs(10, 1000);
+        let since = |d: &Db| -> Option<i64> {
+            d.c()
+                .query_row(
+                    "SELECT unref_since FROM blobs WHERE hash = ?",
+                    params![h],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert!(since(&d).is_some());
+        let mut e = entry("a", "1", false);
+        e.kind = "blob".into();
+        e.blob = Some(h.clone());
+        d.index_put(&e).ok().unwrap();
+        assert!(since(&d).is_none());
+    }
+
+    #[test]
+    fn gc_keeps_young_blob_at_retention_zero() {
+        let d = db();
+        let h = "1".repeat(64);
+        d.record_blob(&h, 1, 1000);
+        assert!(d.gc_blobs(1000, 0).is_empty());
+        assert_eq!(d.gc_blobs(1000 + BLOB_GRACE_SECS, 0), vec![h]);
     }
 }

@@ -513,7 +513,7 @@ async fn open_session(cfg: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>)> 
     let res = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(ev) = rx.recv().await {
             match ev {
-                Event::Connected(c, _) => return Some(c),
+                Event::Connected(c, ..) => return Some(c),
                 Event::ConnectFailed(_) => return None,
                 _ => {}
             }

@@ -186,6 +186,14 @@ pub enum BlobDone {
     },
 }
 
+struct DlFail {
+    blob: String,
+    n: usize,
+    next: Instant,
+}
+
+const BLOB_RETRY: [u64; 4] = [5, 30, 120, 300];
+
 enum OldCopy {
     Deleted { file: String },
     Moved { file: String, to: String },
@@ -249,6 +257,7 @@ pub struct Engine {
     action_done: bool,
     audit_q: Vec<(String, String)>,
     retry_at: Instant,
+    dl_fails: HashMap<String, DlFail>,
     last_scan_ver: u64,
     next_scan: Instant,
 }
@@ -321,6 +330,7 @@ impl Engine {
             action_done: false,
             audit_q: Vec::new(),
             retry_at: Instant::now(),
+            dl_fails: HashMap::new(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
             cfg,
@@ -415,13 +425,13 @@ impl Engine {
 
     async fn on_net(&mut self, ev: Event) -> Result<()> {
         match ev {
-            Event::Connected(conn, server_rev) => {
+            Event::Connected(conn, server_rev, epoch) => {
                 tracing::info!("connected");
                 self.ever_connected = true;
                 self.conn = Some(conn);
                 self.set_state("connected");
                 self.flush_audit().await;
-                match self.resync(server_rev).await {
+                match self.resync(server_rev, &epoch).await {
                     Ok(()) => {
                         self.synced_once = true;
                         let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
@@ -837,15 +847,21 @@ impl Engine {
 
     // ---------- resync ----------
 
-    async fn resync(&mut self, server_rev: i64) -> Result<()> {
+    async fn resync(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
         let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
-        if server_rev < self.index_rev {
+        let stored_epoch = self.store.meta_get("epoch")?;
+        let epoch_changed = stored_epoch.as_deref().is_some_and(|e| e != epoch);
+        if epoch_changed || server_rev < self.index_rev {
             tracing::warn!(
                 server_rev,
                 local = self.index_rev,
-                "server index is older than this device: pulling the whole index again"
+                epoch_changed,
+                "server index is older than this device or has a new epoch: pulling the whole index again"
             );
             self.reset_index_rev()?;
+        }
+        if stored_epoch.as_deref() != Some(epoch) {
+            self.store.meta_set("epoch", epoch)?;
         }
         let (rev, entries) = conn.index_pull(self.index_rev).await?;
         self.guard_remote_deletes(&entries)?;
@@ -2295,6 +2311,7 @@ impl Engine {
             } => {
                 self.blob_inflight.remove(&format!("down:{file}"));
                 self.blob_inflight.remove(&file);
+                self.dl_fails.remove(&file);
                 let Some(rec) = self.files.get(&file).cloned() else {
                     let _ = std::fs::remove_file(&tmp);
                     return Ok(());
@@ -2332,8 +2349,29 @@ impl Engine {
             BlobDone::DownloadFailed { file, err } => {
                 self.blob_inflight.remove(&format!("down:{file}"));
                 self.blob_inflight.remove(&file);
-                tracing::warn!("blob download failed: {err}");
-                self.retry_at = Instant::now() + Duration::from_secs(5);
+                let blob = self.files.get(&file).and_then(|r| r.blob.clone());
+                if let Some(blob) = blob {
+                    let n = match self.dl_fails.get(&file) {
+                        Some(f) if f.blob == blob => f.n,
+                        _ => 0,
+                    };
+                    if n == 0 {
+                        tracing::warn!("blob download failed, retrying: {err}");
+                    } else {
+                        tracing::debug!("blob download failed again: {err}");
+                    }
+                    let delay = BLOB_RETRY[n.min(BLOB_RETRY.len() - 1)];
+                    self.dl_fails.insert(
+                        file,
+                        DlFail {
+                            blob,
+                            n: n + 1,
+                            next: Instant::now() + Duration::from_secs(delay),
+                        },
+                    );
+                } else {
+                    self.dl_fails.remove(&file);
+                }
             }
         }
         Ok(())
@@ -2578,6 +2616,30 @@ impl Engine {
             .collect();
         for id in idle {
             self.docs.remove(&id);
+        }
+        let due: Vec<String> = self
+            .dl_fails
+            .iter()
+            .filter(|(_, f)| now >= f.next)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let live = self
+                .files
+                .get(&id)
+                .is_some_and(|r| !r.deleted && r.blob.is_some() && r.synced_blob != r.blob)
+                && self.files.get(&id).and_then(|r| r.blob.as_ref())
+                    == self.dl_fails.get(&id).map(|f| &f.blob);
+            if !live {
+                self.dl_fails.remove(&id);
+                continue;
+            }
+            if let Some(f) = self.dl_fails.get_mut(&id) {
+                f.next = now + Duration::from_secs(3600);
+            }
+            if let Err(e) = self.on_remote_blob(&id).await {
+                tracing::warn!("{e:#}");
+            }
         }
         if self.conn.is_some() && now >= self.retry_at && self.synced_once {
             self.retry_at = now + Duration::from_secs(5);

@@ -37,7 +37,11 @@ fn write_auth() {
         "sig": b64e(&sig),
         "tampered_sig": b64e(&bad),
     });
-    std::fs::write(vector_path("auth.json"), serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+    std::fs::write(
+        vector_path("auth.json"),
+        serde_json::to_string_pretty(&v).unwrap() + "\n",
+    )
+    .unwrap();
 }
 
 #[test]

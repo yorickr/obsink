@@ -111,6 +111,7 @@ pub enum ClientMsg {
 pub enum ServerMsg {
     Ready {
         rev: i64,
+        epoch: String,
     },
     Reauthed {
         expires: i64,

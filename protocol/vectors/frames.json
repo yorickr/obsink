@@ -15,7 +15,7 @@
     {"t": "ping"}
   ],
   "server": [
-    {"t": "ready", "rev": 0},
+    {"t": "ready", "rev": 0, "epoch": "0123456789abcdef"},
     {"t": "reauthed", "expires": 1700003600},
     {"t": "update", "doc": "0123456789abcdef0123456789abcdef", "seq": 1, "data": "AAEC"},
     {"t": "snapshot", "doc": "0123456789abcdef0123456789abcdef", "upto": 5, "data": "AAEC"},

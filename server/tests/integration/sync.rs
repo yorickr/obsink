@@ -264,3 +264,126 @@ async fn two_devices_compacting_at_once_leave_one_consistent_history() {
     assert_eq!(synced["seq"], 5);
     assert_eq!(text(&dc), "01234");
 }
+
+#[tokio::test]
+async fn blob_file_matches_upload() {
+    let s = start();
+    let token = s.pair("a").await;
+    let body = b"durable attachment".to_vec();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&body))
+    };
+    let r = s
+        .client
+        .put(s.http(&routes::blob(&hash)))
+        .bearer_auth(&token)
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let dir = s.data.path().join("blobs");
+    assert_eq!(std::fs::read(dir.join(&hash)).unwrap(), body);
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let n = e.unwrap().file_name().to_string_lossy().to_string();
+        assert!(!n.contains(".tmp"), "leftover {n}");
+    }
+}
+
+#[tokio::test]
+async fn head_rejects_truncated_blob() {
+    let s = start();
+    let token = s.pair("a").await;
+    let body = b"truncate me please, long enough".to_vec();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&body))
+    };
+    let put = || async {
+        s.client
+            .put(s.http(&routes::blob(&hash)))
+            .bearer_auth(&token)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap()
+    };
+    let head = || async {
+        s.client
+            .head(s.http(&routes::blob(&hash)))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(put().await.status(), 204);
+    assert_eq!(head().await, 200);
+    let path = s.data.path().join("blobs").join(&hash);
+    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_len(body.len() as u64 / 2).unwrap();
+    drop(f);
+    assert_eq!(head().await, 404);
+    assert_eq!(put().await.status(), 204);
+    assert_eq!(head().await, 200);
+    let r = s
+        .client
+        .get(s.http(&routes::blob(&hash)))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.bytes().await.unwrap().to_vec(), body);
+}
+
+async fn ready_epoch(s: &Server, session: &str) -> String {
+    let mut ws = s.ws_raw(session).await;
+    let m = ws.recv().await;
+    assert_eq!(m["t"], "ready");
+    m["epoch"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn ready_carries_epoch() {
+    let s = start();
+    let session = s.pair("a").await;
+    let first = ready_epoch(&s, &session).await;
+    assert_eq!(first.len(), 16);
+    assert_eq!(ready_epoch(&s, &session).await, first);
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    db.execute(
+        "UPDATE vault SET v = 'ffffffffffffffff' WHERE k = 'epoch'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let after = ready_epoch(&s, &session).await;
+    assert_ne!(after, first);
+    assert_eq!(after, "ffffffffffffffff");
+}
+
+#[tokio::test]
+async fn restore_changes_epoch() {
+    let mut s = start();
+    let session = s.pair("a").await;
+    let before = ready_epoch(&s, &session).await;
+    let backup = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(backup.path().join("blobs")).unwrap();
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    db.execute(
+        "VACUUM INTO ?",
+        [backup.path().join("sync.db").to_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    let bdir = backup.path().to_str().unwrap();
+    assert!(!s.admin(&["restore", bdir]).status.success());
+    s.stop();
+    let out = s.admin(&["restore", bdir]);
+    assert!(out.status.success(), "{out:?}");
+    s.restart(&[]);
+    s.client = reqwest::Client::new();
+    let session = s.pair("b").await;
+    assert_ne!(ready_epoch(&s, &session).await, before);
+}

@@ -22,7 +22,7 @@ flowchart LR
   EB <-->|"HTTP /blob"| S
 ```
 
-- The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode.
+- The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode with `synchronous=FULL`, so a committed write survives a crash. The server writes each blob to a temp file, syncs it, renames it, and syncs the blob folder before it answers `PUT`. `HEAD` answers `200` only when the file length equals the recorded size. `PUT` writes the file again when the length differs.
 - The server cannot merge encrypted updates. A client compacts the log (see Sync protocol).
 
 ## Server
@@ -33,7 +33,15 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 ### Blob garbage collection
 
-- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days.
+- Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days. It never removes a blob younger than 1 hour (`BLOB_GRACE_SECS`), also with retention 0.
+- Garbage collection and `PUT /blob` take the same lock (`blob_lock`). Garbage collection removes the file first, then the `blobs` row.
+- `index_put` with a `blob` that has no `blobs` row gets `error` (`blob not uploaded`). A referencing `index_put` clears `unref_since`.
+
+### Index epoch
+
+- The `vault` table key `epoch` holds 16 random hex characters. `Db::open` creates it when it is missing. The server sends it in `ready`.
+- `obsink-server restore <backup-dir>` copies `sync.db` and the files of `blobs` from the backup into `OBSINK_DATA` and sets a new epoch (`Db::new_epoch`). It refuses when a server runs on the data directory (lock file `server.lock`) or when the database cannot be opened. A database file that you copy back by hand does not change the epoch, so always use `restore`.
+- A client stores the last epoch (plugin kv key `meta:epoch`, CLI meta key `epoch`). A different epoch resets the index rev (`resetIndexRev` in `plugin/src/engine.ts`, `reset_index_rev` in `cli/src/engine.rs`), so the client pulls the whole index again.
 
 ## Client state
 
