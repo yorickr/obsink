@@ -20,6 +20,15 @@ pub struct VersionInfo {
     pub size: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BlobVersionInfo {
+    pub rev: i64,
+    pub blob: String,
+    pub meta: String,
+    pub created: i64,
+    pub size: i64,
+}
+
 /// Kinds that a device may append with `audit_put`.
 pub const AUDIT_CLIENT_KINDS: [&str; 7] = [
     "conflict", "rename", "delete", "restore", "compact", "error", "resync",
@@ -82,6 +91,10 @@ pub enum ClientMsg {
         id: String,
         doc: String,
         upto: i64,
+    },
+    BlobVersions {
+        id: String,
+        file: String,
     },
     IndexPull {
         after: i64,
@@ -154,6 +167,11 @@ pub enum ServerMsg {
         doc: String,
         upto: i64,
         data: String,
+    },
+    BlobVersions {
+        id: String,
+        file: String,
+        list: Vec<BlobVersionInfo>,
     },
     Index {
         rev: i64,

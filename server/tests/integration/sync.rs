@@ -387,3 +387,43 @@ async fn restore_changes_epoch() {
     let session = s.pair("b").await;
     assert_ne!(ready_epoch(&s, &session).await, before);
 }
+
+#[tokio::test]
+async fn blob_versions_lists_old_blobs() {
+    use sha2::{Digest, Sha256};
+    let s = start();
+    let token = s.pair("a").await;
+    let mut a = s.ws(&token).await;
+    let mut hashes = vec![];
+    for (i, body) in [b"first blob".to_vec(), b"second blob, longer".to_vec()]
+        .into_iter()
+        .enumerate()
+    {
+        let hash = hex::encode(Sha256::digest(&body));
+        let r = s
+            .client
+            .put(s.http(&routes::blob(&hash)))
+            .bearer_auth(&token)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 204);
+        let mut e = index_entry("a");
+        e["type"] = json!("blob");
+        e["blob"] = json!(hash);
+        let r = a.request(index_put(&i.to_string(), e)).await;
+        assert_eq!(r["t"], "ack");
+        hashes.push(hash);
+    }
+    let r = a
+        .request(json!({"t": "blob_versions", "id": "v", "file": "a".repeat(32)}))
+        .await;
+    assert_eq!(r["t"], "blob_versions");
+    let list = r["list"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["blob"], hashes[1]);
+    assert_eq!(list[1]["blob"], hashes[0]);
+    assert!(list[0]["rev"].as_i64() > list[1]["rev"].as_i64());
+    assert_eq!(list[0]["size"], 19);
+}
