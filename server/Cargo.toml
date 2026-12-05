@@ -26,3 +26,6 @@ obsink-protocol = { path = "../protocol", features = ["testkit"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 yrs = "0.28.2"
+
+[lints]
+workspace = true
