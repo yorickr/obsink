@@ -60,18 +60,24 @@ export class ObsidianFS implements VaultFS {
     else await this.vault.createFolder(dir).catch(() => {});
   }
 
-  async write(path: string, content: string): Promise<void> {
+  async write(path: string, content: string, base?: string): Promise<boolean> {
     if (this.isDot(path)) {
       await this.ensureDir(path);
-      return this.vault.adapter.write(path, content);
+      await this.vault.adapter.write(path, content);
+      return true;
     }
     const f = this.file(path);
     if (f) {
-      await this.vault.process(f, () => content);
-      return;
+      let wrote = false;
+      await this.vault.process(f, (current) => {
+        wrote = base === undefined || current === base;
+        return wrote ? content : current;
+      });
+      return wrote;
     }
     await this.ensureDir(path);
     await this.vault.create(path, content);
+    return true;
   }
 
   async writeBinary(path: string, data: Uint8Array): Promise<void> {
