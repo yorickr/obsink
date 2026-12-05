@@ -22,8 +22,8 @@ pub fn b64d(bytes: &str) -> Result<Vec<u8>> {
     Ok(B64.decode(bytes)?)
 }
 
-fn msg_id(msg: &ServerMsg) -> Option<&str> {
-    match msg {
+fn msg_id(message: &ServerMsg) -> Option<&str> {
+    match message {
         ServerMsg::Ack { id, .. }
         | ServerMsg::Reject { id, .. }
         | ServerMsg::Versions { id, .. }
@@ -75,9 +75,9 @@ impl Conn {
         }
     }
 
-    fn send_raw(&self, msg: &ClientMsg) -> bool {
+    fn send_raw(&self, message: &ClientMsg) -> bool {
         self.outbound
-            .send(serde_json::to_string(msg).expect("serializable"))
+            .send(serde_json::to_string(message).expect("serializable"))
             .is_ok()
     }
 
@@ -96,7 +96,7 @@ impl Conn {
             bail!("offline");
         }
         match tokio::time::timeout(Duration::from_secs(60), receiver).await {
-            Ok(Ok(msg)) => Ok(msg),
+            Ok(Ok(message)) => Ok(message),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => {
                 self.waiters.lock().unwrap().remove(&id);
@@ -149,15 +149,15 @@ impl Conn {
     }
 
     /// Returns the message when nobody on the connection side claims it.
-    fn route(&self, msg: ServerMsg) -> Option<ServerMsg> {
-        if let Some(id) = msg_id(&msg) {
+    fn route(&self, message: ServerMsg) -> Option<ServerMsg> {
+        if let Some(id) = msg_id(&message) {
             if let Some(w) = self.waiters.lock().unwrap().remove(id) {
-                let _ = w.send(msg);
+                let _ = w.send(message);
                 return None;
             }
-            return Some(msg);
+            return Some(message);
         }
-        match msg {
+        match message {
             ServerMsg::Index { rev, entries } => {
                 if let Some(w) = self.index_waiter.lock().unwrap().take() {
                     let _ = w.send((rev, entries));
@@ -250,14 +250,14 @@ impl Link<'_> {
         match tokio::time::timeout(Duration::from_secs(20), self.auth.fresh()).await {
             Ok(Ok(session)) => {
                 self.refresh_at = session.refresh_at;
-                let msg = ClientMsg::Reauth {
+                let message = ClientMsg::Reauth {
                     session: session.token,
                 };
-                self.send_text(serde_json::to_string(&msg).unwrap()).await
+                self.send_text(serde_json::to_string(&message).unwrap()).await
             }
             outcome => {
                 let reason = match outcome {
-                    Err(err) => err.to_string(),
+                    Err(error) => error.to_string(),
                     Ok(result) => format!("{:#}", result.unwrap_err()),
                 };
                 tracing::warn!("session refresh failed: {reason}");
@@ -271,12 +271,12 @@ impl Link<'_> {
         match serde_json::from_str::<ServerMsg>(text) {
             Ok(ServerMsg::Pong) => self.pong_deadline = None,
             Ok(ServerMsg::Reauthed { .. }) => debug_msg(format_args!("session refreshed")),
-            Ok(msg) => {
-                if let Some(msg) = self.conn.route(msg) {
-                    let _ = self.events.send(Event::Server(msg));
+            Ok(message) => {
+                if let Some(message) = self.conn.route(message) {
+                    let _ = self.events.send(Event::Server(message));
                 }
             }
-            Err(err) => debug_msg(format_args!("bad frame: {err}")),
+            Err(error) => debug_msg(format_args!("bad frame: {error}")),
         }
     }
 
@@ -291,7 +291,7 @@ impl Link<'_> {
             }
             Some(Ok(Message::Close(_))) | None => Err("closed by server".to_string()),
             Some(Ok(_)) => Ok(()),
-            Some(Err(err)) => Err(err.to_string()),
+            Some(Err(error)) => Err(error.to_string()),
         }
     }
 
@@ -334,11 +334,11 @@ async fn serve_link(
 ) -> bool {
     let (ws, rev, epoch, refresh_at) = connected;
     let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
-    let conn = Arc::new(Conn::new(out_tx));
-    let _ = events.send(Event::Connected(conn.clone(), rev, epoch));
+    let connection = Arc::new(Conn::new(out_tx));
+    let _ = events.send(Event::Connected(connection.clone(), rev, epoch));
     let mut link = Link {
         ws,
-        conn: conn.clone(),
+        conn: connection.clone(),
         out_rx,
         refresh_at,
         pong_deadline: None,
@@ -349,7 +349,7 @@ async fn serve_link(
     if matches!(exit, Exit::Stopped) {
         let _ = link.ws.close(None).await;
     }
-    conn.fail_all();
+    connection.fail_all();
     let _ = events.send(Event::Disconnected);
     match exit {
         Exit::Stopped => false,
@@ -386,8 +386,8 @@ pub async fn run_connection(
                     return;
                 }
             }
-            Err(err) => {
-                let _ = events.send(Event::ConnectFailed(format!("{err:#}")));
+            Err(error) => {
+                let _ = events.send(Event::ConnectFailed(format!("{error:#}")));
                 attempt += 1;
                 fresh = true;
             }
@@ -425,8 +425,8 @@ async fn connect_and_auth(
     })?))
     .await?;
     let welcome = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(msg) = ws.next().await {
-            if let Message::Text(time2) = msg? {
+        while let Some(message) = ws.next().await {
+            if let Message::Text(time2) = message? {
                 return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&time2)?);
             }
         }
@@ -539,20 +539,20 @@ impl Api {
         }
     }
 
-    pub async fn blob_exists(&self, hash: &str) -> Result<bool> {
+    pub async fn blob_exists(&self, content_hash: &str) -> Result<bool> {
         Ok(self
-            .req(reqwest::Method::HEAD, &routes::blob(hash))
+            .req(reqwest::Method::HEAD, &routes::blob(content_hash))
             .await?
             .status()
             == 200)
     }
 
-    pub async fn put_blob(&self, hash: &str, data: bytes::Bytes) -> Result<()> {
-        if self.blob_exists(hash).await? {
+    pub async fn put_blob(&self, content_hash: &str, data: bytes::Bytes) -> Result<()> {
+        if self.blob_exists(content_hash).await? {
             return Ok(());
         }
         let response = self
-            .call(reqwest::Method::PUT, &routes::blob(hash), |response| {
+            .call(reqwest::Method::PUT, &routes::blob(content_hash), |response| {
                 response.body(data.clone())
             })
             .await?;
@@ -565,11 +565,11 @@ impl Api {
     /// Downloads into one buffer. Waits for memory budget (in KiB) before it reads the body.
     pub async fn get_blob_budgeted(
         &self,
-        hash: &str,
+        content_hash: &str,
         budget: &Arc<tokio::sync::Semaphore>,
         max_kb: usize,
     ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
-        let mut response = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
+        let mut response = self.req(reqwest::Method::GET, &routes::blob(content_hash)).await?;
         if response.status() != 200 {
             bail!("blob download failed ({})", response.status());
         }
@@ -587,8 +587,8 @@ impl Api {
         Ok((out, permit))
     }
 
-    pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
-        let mut response = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
+    pub async fn get_blob(&self, content_hash: &str) -> Result<Vec<u8>> {
+        let mut response = self.req(reqwest::Method::GET, &routes::blob(content_hash)).await?;
         if response.status() != 200 {
             bail!("blob download failed ({})", response.status());
         }
@@ -641,13 +641,13 @@ mod tests {
     #[tokio::test]
     async fn pull_collects_and_routes() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let conn = Arc::new(Conn::new(tx));
-        let c2 = conn.clone();
+        let connection = Arc::new(Conn::new(tx));
+        let c2 = connection.clone();
         let h = tokio::spawn(async move { c2.pull("d1", 0).await.unwrap() });
         let sent = rx.recv().await.unwrap();
         assert!(sent.contains("\"pull\""));
         assert!(
-            conn.route(ServerMsg::Snapshot {
+            connection.route(ServerMsg::Snapshot {
                 doc: "d1".into(),
                 upto: 3,
                 data: "s".into()
@@ -655,7 +655,7 @@ mod tests {
             .is_none()
         );
         assert!(
-            conn.route(ServerMsg::Update {
+            connection.route(ServerMsg::Update {
                 doc: "d1".into(),
                 seq: 4,
                 data: "u".into()
@@ -663,7 +663,7 @@ mod tests {
             .is_none()
         );
         assert!(
-            conn.route(ServerMsg::Update {
+            connection.route(ServerMsg::Update {
                 doc: "other".into(),
                 seq: 1,
                 data: "u".into()
@@ -671,7 +671,7 @@ mod tests {
             .is_some()
         );
         assert!(
-            conn.route(ServerMsg::Synced {
+            connection.route(ServerMsg::Synced {
                 doc: "d1".into(),
                 seq: 4
             })

@@ -36,10 +36,10 @@ pub fn http_client() -> reqwest::Client {
         .expect("http client")
 }
 
-fn relogin<T>(msg: &str) -> Result<T> {
+fn relogin<T>(message: &str) -> Result<T> {
     Err(Fatal {
         code: 2,
-        msg: msg.to_string(),
+        msg: message.to_string(),
     }
     .into())
 }
@@ -84,10 +84,10 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn load(cfg: &Config) -> Result<Arc<Auth>> {
+    pub fn load(config: &Config) -> Result<Arc<Auth>> {
         Ok(Arc::new(Auth {
-            cfg: Config::new(Some(cfg.dir.clone())),
-            pairing: cfg.pairing()?,
+            cfg: Config::new(Some(config.dir.clone())),
+            pairing: config.pairing()?,
             http: http_client(),
             cache: tokio::sync::Mutex::new(None),
         }))
@@ -234,12 +234,12 @@ pub async fn idp_login(
             pkce_loopback(http, auth, &token_endpoint, client_id, scopes).await?
         }
     };
-    let cfg = OidcCfg {
+    let config = OidcCfg {
         issuer: issuer.to_string(),
         client_id: client_id.to_string(),
         token_endpoint,
     };
-    Ok((cfg, tokens))
+    Ok((config, tokens))
 }
 
 async fn device_grant(
@@ -284,9 +284,9 @@ async fn device_grant(
         ];
         match token_request(http, token_endpoint, &form).await? {
             Ok(token) => return Ok(token),
-            Err(err) if err == "authorization_pending" => {}
-            Err(err) if err == "slow_down" => interval += 5,
-            Err(err) => bail!("login failed: {err}"),
+            Err(error) if error == "authorization_pending" => {}
+            Err(error) if error == "slow_down" => interval += 5,
+            Err(error) => bail!("login failed: {error}"),
         }
     }
     bail!("login timed out")
@@ -334,8 +334,8 @@ async fn await_callback(listener: &tokio::net::TcpListener, state: &str) -> Resu
         if query.get("state").map(String::as_str) != Some(state) {
             bail!("login failed: the state does not match");
         }
-        if let Some(err) = query.get("error") {
-            bail!("login failed: {err}");
+        if let Some(error) = query.get("error") {
+            bail!("login failed: {error}");
         }
         return query
             .get("code")
@@ -385,5 +385,5 @@ async fn pkce_loopback(
     ];
     token_request(http, token_endpoint, &form)
         .await?
-        .map_err(|err| anyhow!("code exchange failed: {err}"))
+        .map_err(|error| anyhow!("code exchange failed: {error}"))
 }

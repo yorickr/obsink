@@ -100,9 +100,9 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
                     .and_then(|raw| codec.open(Kind::Audit, AUDIT_ID, &raw).ok())
                     .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
                 match opened {
-                    Some(val) => {
-                        let text = |key: &str| val.get(key).and_then(Value::as_str).map(str::to_string);
-                        let n = |key: &str| val.get(key).and_then(Value::as_i64);
+                    Some(value) => {
+                        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+                        let n = |key: &str| value.get(key).and_then(Value::as_i64);
                         entry.path = text("path");
                         entry.message = text("message");
                         entry.doc = text("doc").or(entry.doc);
@@ -140,8 +140,8 @@ pub fn line(entry: &Entry) -> String {
     if let Some(text) = entry.size {
         parts.push(format!("{text} bytes"));
     }
-    if let Some(msg) = &entry.message {
-        parts.push(msg.clone());
+    if let Some(message) = &entry.message {
+        parts.push(message.clone());
     }
     if let Some(other) = &entry.other_device {
         parts.push(format!("other device {other}"));
