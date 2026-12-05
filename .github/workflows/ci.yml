@@ -85,7 +85,6 @@ jobs:
         run: cargo clippy -p obsink --no-deps --features obsink-protocol/testkit
 
       - name: Plugin lint
-        continue-on-error: true
         working-directory: plugin
         run: npm ci && npm run lint
 
