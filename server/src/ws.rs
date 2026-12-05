@@ -331,7 +331,7 @@ fn handle(state: &AppState, conn: u64, device: &str, tx: &Tx, msg: ClientMsg) {
             if B64.decode(&entry.meta).is_err() {
                 return err(tx, &id, "bad base64");
             }
-            match state.db.index_put(&entry) {
+            match state.db.index_put(&entry, now_secs()) {
                 Ok(e) => {
                     let rev = e.rev;
                     state.audit(device, "index_put", Some(&e.file), rev, None);
