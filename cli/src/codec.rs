@@ -268,9 +268,9 @@ pub fn update_sv(update: &[u8]) -> StateVector {
 }
 
 pub fn apply_update(doc: &Doc, update: &[u8], origin: &str) -> Result<(), String> {
-    let url = Update::decode_v1(update).map_err(|error| error.to_string())?;
+    let decoded_update = Update::decode_v1(update).map_err(|error| error.to_string())?;
     let mut transaction = doc.transact_mut_with(origin);
-    transaction.apply_update(url).map_err(|error| error.to_string())
+    transaction.apply_update(decoded_update).map_err(|error| error.to_string())
 }
 
 pub fn encode_full(doc: &Doc) -> Vec<u8> {
