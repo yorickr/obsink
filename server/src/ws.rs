@@ -30,32 +30,32 @@ struct Outbox {
 }
 
 impl Outbox {
-    fn send(&self, msg: Message) {
-        let _ = self.inner.send((msg, false));
+    fn send(&self, message: Message) {
+        let _ = self.inner.send((message, false));
     }
 
-    fn send_event(&self, msg: Message) {
+    fn send_event(&self, message: Message) {
         self.queued.fetch_add(1, Ordering::Relaxed);
-        let _ = self.inner.send((msg, true));
+        let _ = self.inner.send((message, true));
     }
 }
 
-pub async fn handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
+pub async fn handler(ws: WebSocketUpgrade, State(app_state): State<Arc<AppState>>) -> Response {
     ws.max_frame_size(64 * 1024 * 1024)
         .max_message_size(64 * 1024 * 1024)
-        .on_upgrade(move |sock| run(sock, state))
+        .on_upgrade(move |sock| run(sock, app_state))
 }
 
-fn send(sender: &Outbox, msg: &ServerMsg) {
-    sender.send(Message::text(serde_json::to_string(msg).unwrap()));
+fn send(sender: &Outbox, message: &ServerMsg) {
+    sender.send(Message::text(serde_json::to_string(message).unwrap()));
 }
 
-fn err(sender: &Outbox, id: &str, msg: &str) {
+fn err(sender: &Outbox, id: &str, reason: &str) {
     send(
         sender,
         &ServerMsg::Error {
             id: id.into(),
-            message: msg.into(),
+            message: reason.into(),
         },
     );
 }
@@ -65,10 +65,10 @@ async fn first_session(
     state: &AppState,
 ) -> Option<(String, Session)> {
     let first_frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
-    let Ok(Some(Ok(Message::Text(text)))) = first_frame else {
+    let Ok(Some(Ok(Message::Text(first_text)))) = first_frame else {
         return None;
     };
-    let Ok(ClientMsg::Auth { session }) = serde_json::from_str::<ClientMsg>(&text) else {
+    let Ok(ClientMsg::Auth { session }) = serde_json::from_str::<ClientMsg>(&first_text) else {
         return None;
     };
     state
@@ -96,22 +96,22 @@ fn spawn_writer(
     })
 }
 
-fn event_frame(event: &Event, conn: u64) -> Option<ServerMsg> {
+fn event_frame(event: &Event, connection: u64) -> Option<ServerMsg> {
     match event {
         Event::Update {
             origin,
             doc,
             seq,
             data,
-        } if *origin != conn => Some(ServerMsg::Update {
+        } if *origin != connection => Some(ServerMsg::Update {
             doc: doc.clone(),
             seq: *seq,
             data: data.clone(),
         }),
-        Event::Index { origin, entry } if *origin != conn => Some(ServerMsg::IndexEntry {
+        Event::Index { origin, entry } if *origin != connection => Some(ServerMsg::IndexEntry {
             entry: entry.clone(),
         }),
-        Event::Awareness { origin, from, data } if *origin != conn => {
+        Event::Awareness { origin, from, data } if *origin != connection => {
             Some(ServerMsg::Awareness {
                 from: from.clone(),
                 data: data.clone(),
@@ -124,20 +124,20 @@ fn event_frame(event: &Event, conn: u64) -> Option<ServerMsg> {
 fn spawn_forwarder(
     mut events: broadcast::Receiver<Arc<Event>>,
     outbox: Outbox,
-    conn: u64,
+    connection: u64,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    let Some(msg) = event_frame(&event, conn) else {
+                    let Some(message) = event_frame(&event, connection) else {
                         continue;
                     };
                     if outbox.queued.load(Ordering::Relaxed) >= MAX_QUEUED_EVENTS {
                         outbox.send(Message::Close(None));
                         break;
                     }
-                    outbox.send_event(Message::text(serde_json::to_string(&msg).unwrap()));
+                    outbox.send_event(Message::text(serde_json::to_string(&message).unwrap()));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     outbox.send(Message::Close(None));
@@ -150,51 +150,51 @@ fn spawn_forwarder(
 }
 
 fn is_oversize_error(error: &axum::Error) -> bool {
-    let text = format!("{error} {error:?}").to_lowercase();
-    text.contains("too long") || text.contains("toolong") || text.contains("limit")
+    let error_text = format!("{error} {error:?}").to_lowercase();
+    error_text.contains("too long") || error_text.contains("toolong") || error_text.contains("limit")
 }
 
 /// Handles one text frame. Returns false when the connection must close.
 fn handle_text(
-    state: &AppState,
-    ctx: &Ctx,
+    app_state: &AppState,
+    context: &Ctx,
     login: &mut (String, Session),
-    text: &str,
+    frame_text: &str,
 ) -> bool {
-    match serde_json::from_str::<ClientMsg>(text) {
-        Ok(ClientMsg::Reauth { session }) => match state.auth.session(&state.db, &session) {
-            Some(found) if found.device == ctx.device && found.method == login.1.method => {
-                send(ctx.sender, &ServerMsg::Reauthed { expires: found.expires });
+    match serde_json::from_str::<ClientMsg>(frame_text) {
+        Ok(ClientMsg::Reauth { session }) => match app_state.auth.session(&app_state.db, &session) {
+            Some(found) if found.device == context.device && found.method == login.1.method => {
+                send(context.sender, &ServerMsg::Reauthed { expires: found.expires });
                 *login = (session, found);
                 true
             }
             _ => {
-                state.audit(ctx.device, "reauth_fail", None, None, None);
+                app_state.audit(context.device, "reauth_fail", None, None, None);
                 false
             }
         },
-        Ok(msg) => {
-            if state.auth.session(&state.db, &login.0).is_none() {
+        Ok(message) => {
+            if app_state.auth.session(&app_state.db, &login.0).is_none() {
                 return false;
             }
-            handle(state, ctx.conn, ctx.device, ctx.sender, msg);
+            handle(app_state, context.conn, context.device, context.sender, message);
             true
         }
         Err(_) => {
-            err(ctx.sender, "", "bad message");
+            err(context.sender, "", "bad message");
             true
         }
     }
 }
 
-async fn run(sock: WebSocket, state: Arc<AppState>) {
+async fn run(sock: WebSocket, app_state: Arc<AppState>) {
     let (mut sink, mut stream) = sock.split();
-    let Some(mut login) = first_session(&mut stream, &state).await else {
+    let Some(mut login) = first_session(&mut stream, &app_state).await else {
         let _ = sink.close().await;
         return;
     };
     let device = login.1.device.clone();
-    let conn = CONN_IDS.fetch_add(1, Ordering::Relaxed);
+    let connection = CONN_IDS.fetch_add(1, Ordering::Relaxed);
     let (inner, receiver) = mpsc::unbounded_channel::<(Message, bool)>();
     let queued = Arc::new(AtomicUsize::new(0));
     let sender = Outbox {
@@ -202,19 +202,19 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
         queued: queued.clone(),
     };
     let writer = spawn_writer(sink, receiver, queued);
-    let forwarder = spawn_forwarder(state.tx.subscribe(), sender.clone(), conn);
+    let forwarder = spawn_forwarder(app_state.tx.subscribe(), sender.clone(), connection);
 
-    state.audit(&device, "connect", None, None, None);
+    app_state.audit(&device, "connect", None, None, None);
     send(
         &sender,
         &ServerMsg::Ready {
-            rev: state.db.index_rev(),
-            epoch: state.db.epoch(),
+            rev: app_state.db.index_rev(),
+            epoch: app_state.db.epoch(),
         },
     );
-    let ctx = Ctx {
-        state: &state,
-        conn,
+    let context = Ctx {
+        app_state: &app_state,
+        conn: connection,
         device: &device,
         sender: &sender,
     };
@@ -224,22 +224,22 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
             frame = stream.next() => frame,
             _ = expiry => break,
         };
-        let text = match frame {
-            Some(Ok(Message::Text(text))) => text,
+        let frame_text = match frame {
+            Some(Ok(Message::Text(frame_text))) => frame_text,
             Some(Err(error)) => {
                 if is_oversize_error(&error) {
-                    state.audit(&device, "oversize", None, None, None);
+                    app_state.audit(&device, "oversize", None, None, None);
                 }
                 break;
             }
             Some(Ok(Message::Close(_))) | None => break,
             Some(Ok(_)) => continue,
         };
-        if !handle_text(&state, &ctx, &mut login, &text) {
+        if !handle_text(&app_state, &context, &mut login, &frame_text) {
             break;
         }
     }
-    state.audit(&device, "disconnect", None, None, None);
+    app_state.audit(&device, "disconnect", None, None, None);
     forwarder.abort();
     drop(sender);
     let _ = writer.await;
@@ -247,7 +247,7 @@ async fn run(sock: WebSocket, state: Arc<AppState>) {
 
 fn decode(sender: &Outbox, id: &str, data: &str) -> Option<Vec<u8>> {
     match B64.decode(data) {
-        Ok(bytes) => Some(bytes),
+        Ok(decoded_bytes) => Some(decoded_bytes),
         Err(_) => {
             err(sender, id, "bad base64");
             None
@@ -256,35 +256,35 @@ fn decode(sender: &Outbox, id: &str, data: &str) -> Option<Vec<u8>> {
 }
 
 struct Ctx<'a> {
-    state: &'a AppState,
+    app_state: &'a AppState,
     conn: u64,
     device: &'a str,
     sender: &'a Outbox,
 }
 
-fn handle(state: &AppState, conn: u64, device: &str, sender: &Outbox, msg: ClientMsg) {
-    let ctx = Ctx {
-        state,
-        conn,
+fn handle(app_state: &AppState, connection: u64, device: &str, sender: &Outbox, message: ClientMsg) {
+    let context = Ctx {
+        app_state,
+        conn: connection,
         device,
         sender,
     };
-    match msg {
+    match message {
         ClientMsg::Auth { .. } | ClientMsg::Reauth { .. } => {}
         ClientMsg::Ping => send(sender, &ServerMsg::Pong),
-        ClientMsg::Pull { doc, after } => handle_pull(&ctx, doc, after),
-        ClientMsg::Push { id, doc, data } => handle_push(&ctx, id, doc, data),
+        ClientMsg::Pull { doc, after } => handle_pull(&context, doc, after),
+        ClientMsg::Push { id, doc, data } => handle_push(&context, id, doc, data),
         ClientMsg::Snapshot {
             id,
             doc,
             upto,
             data,
-        } => handle_snapshot(&ctx, id, doc, upto, data),
+        } => handle_snapshot(&context, id, doc, upto, data),
         ClientMsg::Versions { id, doc } => {
-            let list = state.db.list_versions(&doc);
+            let list = app_state.db.list_versions(&doc);
             send(sender, &ServerMsg::Versions { id, doc, list });
         }
-        ClientMsg::GetSnapshot { id, doc, upto } => match state.db.get_snapshot(&doc, upto) {
+        ClientMsg::GetSnapshot { id, doc, upto } => match app_state.db.get_snapshot(&doc, upto) {
             Some(data) => send(
                 sender,
                 &ServerMsg::SnapshotData {
@@ -296,21 +296,21 @@ fn handle(state: &AppState, conn: u64, device: &str, sender: &Outbox, msg: Clien
             ),
             None => err(sender, &id, "no such snapshot"),
         },
-        ClientMsg::BlobVersions { id, file } => handle_blob_versions(&ctx, id, file),
+        ClientMsg::BlobVersions { id, file } => handle_blob_versions(&context, id, file),
         ClientMsg::IndexPull { after } => {
-            let (rev, entries) = state.db.index_since(after);
+            let (rev, entries) = app_state.db.index_since(after);
             send(sender, &ServerMsg::Index { rev, entries });
         }
-        ClientMsg::IndexPut { id, entry } => handle_index_put(&ctx, id, entry),
-        ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(&ctx, id, kind, payload),
+        ClientMsg::IndexPut { id, entry } => handle_index_put(&context, id, entry),
+        ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(&context, id, kind, payload),
         ClientMsg::AuditPull { id, after, limit } => {
-            let rows = state.db.audit_since(after, 0, limit.clamp(1, 5000));
-            let devices = state.db.audit_devices();
+            let rows = app_state.db.audit_since(after, 0, limit.clamp(1, 5000));
+            let devices = app_state.db.audit_devices();
             send(sender, &ServerMsg::Audit { id, rows, devices });
         }
         ClientMsg::Awareness { data } => {
-            let _ = state.tx.send(Arc::new(Event::Awareness {
-                origin: conn,
+            let _ = app_state.tx.send(Arc::new(Event::Awareness {
+                origin: connection,
                 from: device.to_string(),
                 data,
             }));
@@ -318,9 +318,9 @@ fn handle(state: &AppState, conn: u64, device: &str, sender: &Outbox, msg: Clien
     }
 }
 
-fn handle_blob_versions(ctx: &Ctx, id: String, file: String) {
-    let list = ctx
-        .state
+fn handle_blob_versions(context: &Ctx, id: String, file: String) {
+    let list = context
+        .app_state
         .db
         .blob_versions(&file)
         .into_iter()
@@ -332,17 +332,17 @@ fn handle_blob_versions(ctx: &Ctx, id: String, file: String) {
             size: version.size,
         })
         .collect();
-    send(ctx.sender, &ServerMsg::BlobVersions { id, file, list });
+    send(context.sender, &ServerMsg::BlobVersions { id, file, list });
 }
 
-fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
+fn handle_pull(context: &Ctx, doc: String, after: i64) {
     if !is_hex(&doc, FILE_ID_HEX) {
-        return err(ctx.sender, "", "bad doc id");
+        return err(context.sender, "", "bad doc id");
     }
-    let pulled = ctx.state.db.pull(&doc, after);
+    let pulled = context.app_state.db.pull(&doc, after);
     if let Some((upto, data)) = pulled.snapshot {
         send(
-            ctx.sender,
+            context.sender,
             &ServerMsg::Snapshot {
                 doc: doc.clone(),
                 upto,
@@ -352,7 +352,7 @@ fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
     }
     for (seq, data) in pulled.updates {
         send(
-            ctx.sender,
+            context.sender,
             &ServerMsg::Update {
                 doc: doc.clone(),
                 seq,
@@ -360,32 +360,32 @@ fn handle_pull(ctx: &Ctx, doc: String, after: i64) {
             },
         );
     }
-    send(ctx.sender, &ServerMsg::Synced { doc, seq: pulled.seq });
+    send(context.sender, &ServerMsg::Synced { doc, seq: pulled.seq });
 }
 
-fn handle_push(ctx: &Ctx, id: String, doc: String, data: String) {
+fn handle_push(context: &Ctx, id: String, doc: String, data: String) {
     if !is_hex(&doc, FILE_ID_HEX) {
-        return err(ctx.sender, &id, "bad doc id");
+        return err(context.sender, &id, "bad doc id");
     }
-    let Some(bytes) = decode(ctx.sender, &id, &data) else {
+    let Some(update_bytes) = decode(context.sender, &id, &data) else {
         return;
     };
-    let seq = ctx.state.db.push_update(&doc, &bytes, now_secs());
-    ctx.state.audit(
-        ctx.device,
+    let seq = context.app_state.db.push_update(&doc, &update_bytes, now_secs());
+    context.app_state.audit(
+        context.device,
         "push",
         Some(&doc),
         Some(seq),
-        Some(bytes.len() as i64),
+        Some(update_bytes.len() as i64),
     );
-    let _ = ctx.state.tx.send(Arc::new(Event::Update {
-        origin: ctx.conn,
+    let _ = context.app_state.tx.send(Arc::new(Event::Update {
+        origin: context.conn,
         doc: doc.clone(),
         seq,
         data,
     }));
     send(
-        ctx.sender,
+        context.sender,
         &ServerMsg::Ack {
             id,
             doc: Some(doc),
@@ -395,31 +395,31 @@ fn handle_push(ctx: &Ctx, id: String, doc: String, data: String) {
     );
 }
 
-fn handle_snapshot(ctx: &Ctx, id: String, doc: String, upto: i64, data: String) {
+fn handle_snapshot(context: &Ctx, id: String, doc: String, upto: i64, data: String) {
     if !is_hex(&doc, FILE_ID_HEX) {
-        return err(ctx.sender, &id, "bad doc id");
+        return err(context.sender, &id, "bad doc id");
     }
-    let Some(bytes) = decode(ctx.sender, &id, &data) else {
+    let Some(snapshot_bytes) = decode(context.sender, &id, &data) else {
         return;
     };
-    let stored = ctx.state.db.put_snapshot(
+    let stored = context.app_state.db.put_snapshot(
         &doc,
         upto,
-        &bytes,
+        &snapshot_bytes,
         now_secs(),
-        ctx.state.cfg.snapshot_retention,
+        context.app_state.cfg.snapshot_retention,
     );
     match stored {
         Ok(()) => {
-            ctx.state.audit(
-                ctx.device,
+            context.app_state.audit(
+                context.device,
                 "snapshot",
                 Some(&doc),
                 Some(upto),
-                Some(bytes.len() as i64),
+                Some(snapshot_bytes.len() as i64),
             );
             send(
-                ctx.sender,
+                context.sender,
                 &ServerMsg::Ack {
                     id,
                     doc: Some(doc),
@@ -428,28 +428,28 @@ fn handle_snapshot(ctx: &Ctx, id: String, doc: String, upto: i64, data: String) 
                 },
             )
         }
-        Err(reason) => err(ctx.sender, &id, reason),
+        Err(reason) => err(context.sender, &id, reason),
     }
 }
 
-fn handle_index_put(ctx: &Ctx, id: String, entry: Entry) {
+fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
     if let Err(reason) = valid_entry(&entry) {
-        return err(ctx.sender, &id, reason);
+        return err(context.sender, &id, reason);
     }
     if B64.decode(&entry.meta).is_err() {
-        return err(ctx.sender, &id, "bad base64");
+        return err(context.sender, &id, "bad base64");
     }
-    match ctx.state.db.index_put(&entry, now_secs()) {
+    match context.app_state.db.index_put(&entry, now_secs()) {
         Ok(stored) => {
             let rev = stored.rev;
-            ctx.state
-                .audit(ctx.device, "index_put", Some(&stored.file), rev, None);
-            let _ = ctx.state.tx.send(Arc::new(Event::Index {
-                origin: ctx.conn,
+            context.app_state
+                .audit(context.device, "index_put", Some(&stored.file), rev, None);
+            let _ = context.app_state.tx.send(Arc::new(Event::Index {
+                origin: context.conn,
                 entry: stored,
             }));
             send(
-                ctx.sender,
+                context.sender,
                 &ServerMsg::Ack {
                     id,
                     doc: None,
@@ -459,10 +459,10 @@ fn handle_index_put(ctx: &Ctx, id: String, entry: Entry) {
             );
         }
         Err(PutError::Conflict(file)) => {
-            ctx.state
-                .audit(ctx.device, "path_conflict", Some(&entry.file), None, None);
+            context.app_state
+                .audit(context.device, "path_conflict", Some(&entry.file), None, None);
             send(
-                ctx.sender,
+                context.sender,
                 &ServerMsg::Reject {
                     id,
                     reason: "path_conflict".into(),
@@ -470,24 +470,24 @@ fn handle_index_put(ctx: &Ctx, id: String, entry: Entry) {
                 },
             )
         }
-        Err(PutError::Invalid(reason)) => err(ctx.sender, &id, reason),
+        Err(PutError::Invalid(reason)) => err(context.sender, &id, reason),
     }
 }
 
-fn handle_audit_put(ctx: &Ctx, id: String, kind: String, payload: String) {
+fn handle_audit_put(context: &Ctx, id: String, kind: String, payload: String) {
     if !AUDIT_CLIENT_KINDS.contains(&kind.as_str()) {
-        return err(ctx.sender, &id, "bad audit kind");
+        return err(context.sender, &id, "bad audit kind");
     }
-    let Some(bytes) = decode(ctx.sender, &id, &payload) else {
+    let Some(payload_bytes) = decode(context.sender, &id, &payload) else {
         return;
     };
-    if bytes.len() > AUDIT_PAYLOAD_MAX {
-        return err(ctx.sender, &id, "audit payload too large");
+    if payload_bytes.len() > AUDIT_PAYLOAD_MAX {
+        return err(context.sender, &id, "audit payload too large");
     }
-    ctx.state
-        .audit_row(ctx.device, &kind, None, None, None, Some(&bytes));
+    context.app_state
+        .audit_row(context.device, &kind, None, None, None, Some(&payload_bytes));
     send(
-        ctx.sender,
+        context.sender,
         &ServerMsg::Ack {
             id,
             doc: None,
