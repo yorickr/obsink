@@ -188,7 +188,7 @@ pub enum BlobDone {
 }
 
 enum OldCopy {
-    Deleted { file: String },
+    Ask { file: String },
     Moved { file: String, to: String },
 }
 
@@ -1053,13 +1053,15 @@ impl Engine {
                 },
             );
         }
-        let (mut upload, mut old, mut different) = (0, 0, 0);
+        let (mut upload, mut old, mut ask, mut different) = (0, 0, 0, 0);
         for p in local.iter().filter(|p| !remote.contains_key(&fold_path(p))) {
             let c = classify(p).unwrap();
             let found = self.old_copy(p, &c).await;
             let key = self.path_key(p);
-            if matches!(found, Ok(Some(_))) {
+            if matches!(found, Ok(Some(OldCopy::Moved { .. }))) {
                 old += 1;
+            } else if matches!(found, Ok(Some(OldCopy::Ask { .. }))) {
+                ask += 1;
             } else if self.files.values().any(|r| r.deleted && r.path_key == key) {
                 different += 1;
             } else {
@@ -1079,7 +1081,8 @@ impl Engine {
         eprintln!("  to upload:      {upload}");
         eprintln!("  to download:    {download}");
         eprintln!("  same path on both sides: {both}");
-        eprintln!("  old copies (deleted or moved on the server), removed here: {old}");
+        eprintln!("  old copies (moved on the server), removed here: {old}");
+        eprintln!("  maybe old copies (deleted on the server), kept until you decide: {ask}");
         eprintln!("  deleted on the server, different here, uploaded as new: {different}");
         eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
         if self.cfg.yes {
@@ -1861,15 +1864,13 @@ impl Engine {
             .values()
             .filter(|r| r.ftype == c.ftype)
             .filter(|r| {
-                if r.mtime_ms > 0 {
-                    stat.mtime_ms <= r.mtime_ms
-                } else {
-                    enrolled_ms.is_some_and(|e| stat.mtime_ms <= e)
-                }
-            })
-            .filter(|r| {
                 if r.deleted {
-                    r.path_key == key
+                    let since = if r.mtime_ms > 0 {
+                        Some(r.mtime_ms)
+                    } else {
+                        enrolled_ms
+                    };
+                    since.is_none_or(|t| stat.mtime_ms <= t) && r.path_key == key
                 } else {
                     r.path != path
                         && (r.ftype.is_doc() || base_of(&r.path) == name)
@@ -1881,7 +1882,7 @@ impl Engine {
         if cands.is_empty() {
             return Ok(None);
         }
-        cands.sort_by_key(|r| !r.deleted);
+        cands.sort_by_key(|r| r.deleted);
         let format = c.format.unwrap_or(Format::Text);
         let (disk, plain) = if c.ftype.is_doc() {
             match String::from_utf8(self.root.read(path)?) {
@@ -1909,7 +1910,7 @@ impl Engine {
             };
             if same {
                 return Ok(Some(if r.deleted {
-                    OldCopy::Deleted { file: r.file }
+                    OldCopy::Ask { file: r.file }
                 } else {
                     OldCopy::Moved {
                         file: r.file,
@@ -1921,19 +1922,48 @@ impl Engine {
         Ok(None)
     }
 
+    /// Asks whether a local file that may be an old copy of a deleted file is removed. Returns None when the file stays and is not uploaded yet (no terminal), Some(false) when the user keeps it as a new file.
+    fn ask_remove_old_copy(&mut self, path: &str) -> Option<bool> {
+        if !self.cfg.interactive {
+            if !self.store.has_old_copy(path).unwrap_or(false) {
+                tracing::warn!(
+                    "file may be an old copy of a file deleted on the server, left alone and not uploaded"
+                );
+                tracing::debug!(%path, "old copy pending");
+            }
+            let _ = self.store.add_old_copy(path);
+            return None;
+        }
+        Some(confirm(
+            &format!(
+                "{path} may be an old copy of a file deleted on the server. Remove the local copy? (N keeps it and syncs it as a new file)"
+            ),
+            true,
+        ))
+    }
+
     async fn create_local(&mut self, path: &str, c: Classified, stat: Stat) -> Result<()> {
         let kept = self.kept_after_delete.remove(path);
-        if !kept && let Some(old) = self.old_copy(path, &c).await? {
-            let (file, message) = match old {
-                OldCopy::Deleted { file } => {
-                    (file, "old copy of a file deleted on the server".to_string())
-                }
-                OldCopy::Moved { file, to } => (file, format!("old copy of {to}")),
-            };
+        let old = if kept {
+            None
+        } else {
+            self.old_copy(path, &c).await?
+        };
+        let remove = match old {
+            Some(OldCopy::Ask { file }) => match self.ask_remove_old_copy(path) {
+                None => return Ok(()),
+                Some(true) => Some((file, "old copy of a file deleted on the server".to_string())),
+                Some(false) => None,
+            },
+            Some(OldCopy::Moved { file, to }) => Some((file, format!("old copy of {to}"))),
+            None => None,
+        };
+        if let Some((file, message)) = remove {
             tracing::info!("old copy of a file deleted or moved on the server, removed here");
             tracing::debug!(%path, "{message}");
             self.root.remove_file(path)?;
             self.tags.remove(path);
+            self.store.del_old_copy(path)?;
             self.audit(
                 "delete",
                 Fields {
@@ -1945,6 +1975,7 @@ impl Engine {
             );
             return Ok(());
         }
+        self.store.del_old_copy(path)?;
         let id = new_file_id();
         let key = self.path_key(path);
         let mut rec = Rec {

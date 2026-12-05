@@ -475,6 +475,20 @@ pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
             "  pending:     {}",
             s.count_pending()? + s.count_dirty_docs()?
         );
+        let old: Vec<String> = s
+            .old_copies()?
+            .into_iter()
+            .filter(|p| folder.join(p).exists())
+            .collect();
+        if !old.is_empty() {
+            println!(
+                "  old copies:  {} (kept, not uploaded, decide when run in a terminal)",
+                old.len()
+            );
+            for p in old {
+                println!("    {p}");
+            }
+        }
     }
     Ok(())
 }
