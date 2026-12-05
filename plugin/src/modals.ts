@@ -263,6 +263,87 @@ export class RestoreModal extends Modal {
   }
 }
 
+export class DeletedModal extends Modal {
+  constructor(
+    app: App,
+    private files: { file: string; path: string }[],
+    private engine: Pick<SyncEngine, "restoreDeleted">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Restore a deleted file");
+    const list = this.contentEl.createDiv();
+    css(list, { maxHeight: "60vh", overflowY: "auto" });
+    for (const f of this.files) {
+      const row = list.createDiv();
+      css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
+      const name = row.createDiv({ text: f.path });
+      css(name, { flex: "1", wordBreak: "break-all" });
+      const btn = row.createEl("button", { text: "Restore" });
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void this.engine.restoreDeleted(f.file).then(
+          (path) => {
+            new Notice("Restored " + path);
+            this.close();
+          },
+          (e) => {
+            btn.disabled = false;
+            new Notice("Restore failed: " + (e as Error).message);
+          },
+        );
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+export class BlobVersionsModal extends Modal {
+  constructor(
+    app: App,
+    private path: string,
+    private versions: { rev: number; created: number; device: string | null; size: number }[],
+    private engine: Pick<SyncEngine, "restoreBlobVersion">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Restore " + this.path);
+    const list = this.contentEl.createDiv();
+    css(list, { maxHeight: "60vh", overflowY: "auto" });
+    for (const v of this.versions) {
+      const row = list.createDiv();
+      css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
+      const label = row.createDiv({ text: `${stamp(v.created * 1000)}, ${v.device ?? "unknown device"} (${v.size} bytes)` });
+      css(label, { flex: "1" });
+      const btn = row.createEl("button", { text: "Restore" });
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void this.engine.restoreBlobVersion(this.path, v.rev).then(
+          () => {
+            new Notice("Restored " + this.path);
+            this.close();
+          },
+          (e) => {
+            btn.disabled = false;
+            new Notice("Restore failed: " + (e as Error).message);
+          },
+        );
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
 export class ConflictModal extends Modal {
   private index = 0;
   private token = 0;
