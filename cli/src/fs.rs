@@ -149,7 +149,7 @@ impl Root {
     pub fn read(&self, rel: &str) -> std::io::Result<Vec<u8>> {
         let path = self
             .resolve(rel)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         std::fs::read(path)
     }
 
@@ -170,9 +170,9 @@ impl Root {
         let Ok(reader) = std::fs::read_dir(dir) else {
             return;
         };
-        for err in reader.flatten() {
-            let Ok(file_type2) = err.file_type() else { continue };
-            let path = err.path();
+        for error in reader.flatten() {
+            let Ok(file_type2) = error.file_type() else { continue };
+            let path = error.path();
             let Some(rel) = self.rel(&path) else { continue };
             if file_type2.is_symlink() {
                 tracing::debug!(path = %rel, "skipping symlink");
@@ -226,7 +226,7 @@ impl Root {
     fn prepare(&self, rel: &str) -> std::io::Result<(PathBuf, PathBuf, Vec<String>)> {
         let target = self
             .resolve(rel)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         let dir = target
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?
@@ -257,9 +257,9 @@ impl Root {
     pub fn remove_file(&self, rel: &str) -> std::io::Result<()> {
         let path = self
             .resolve(rel)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         match std::fs::remove_file(path) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
     }
@@ -267,10 +267,10 @@ impl Root {
     pub fn rename(&self, from: &str, to: &str) -> std::io::Result<Vec<String>> {
         let source = self
             .resolve(from)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         let target = self
             .resolve(to)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         let dir = target
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?
@@ -325,16 +325,16 @@ pub fn stat_of(meta: &std::fs::Metadata) -> Stat {
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
-    let mut hash = Sha256::new();
+    let mut content_hash = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        hash.update(&buf[..n]);
+        content_hash.update(&buf[..n]);
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok(hex::encode(content_hash.finalize()))
 }
 
 #[cfg(test)]
