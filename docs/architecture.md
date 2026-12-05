@@ -49,6 +49,7 @@ Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 - State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
 - Compaction: a client uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
+- The plugin writes the `seq` cursor of a doc to its store only after the y-indexeddb write of the doc state is complete (`setCursor`, `awaitStored` in `plugin/src/engine.ts`). The in-memory cursor moves at once; the stored value always covers state that is already on disk.
 - The plugin marks a doc as broken when an update fails to decrypt or apply. A broken doc keeps its cursor (`synced` does not move it) and is not compacted. A snapshot that applies without error clears the mark. The CLI does the same, but keeps the mark in memory only, so a restart retries the update.
 
 ### Diagram: reconnect, broadcast, and compaction

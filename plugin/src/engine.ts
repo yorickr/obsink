@@ -473,9 +473,36 @@ export class SyncEngine {
     await this.o.kv.set("index:" + rec.file, rec);
   }
 
+  private cursorWrites = new Map<string, Promise<void>>();
+
   private setCursor(id: string, n: number): void {
     this.cursors.set(id, n);
-    void this.o.kv.set("cur:" + id, n);
+    const st = this.docs.get(id);
+    const prev = this.cursorWrites.get(id) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      if (st?.persistence) await this.awaitStored(st);
+      if (this.cursors.get(id) !== n) return;
+      await this.o.kv.set("cur:" + id, n);
+    });
+    const tail = next.catch(() => {});
+    this.cursorWrites.set(id, tail);
+    void tail.then(() => {
+      if (this.cursorWrites.get(id) === tail) this.cursorWrites.delete(id);
+    });
+  }
+
+  /** Resolves after every earlier write of the doc to its y-indexeddb database is complete. */
+  private awaitStored(st: DocState): Promise<void> {
+    return new Promise((resolve) => {
+      try {
+        const t = st.persistence!.db!.transaction("updates", "readwrite");
+        t.oncomplete = () => resolve();
+        t.onerror = () => resolve();
+        t.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
   }
 
   private setLastHash(id: string, h: string | undefined): void {

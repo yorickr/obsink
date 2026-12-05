@@ -6,6 +6,7 @@ import { makeClient, waitFor, settle, indexed, fileId, type TestClient } from ".
 import { FakeFS } from "./support/fs";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
+import * as Y from "yjs";
 import { KV } from "../src/store";
 import { fastHash } from "../src/util";
 
@@ -101,6 +102,44 @@ describe("undecryptable update on the server", () => {
 
     await b.engine.compactNow("bad.md");
     expect(sql(cl.server, `select count(*) from snapshots where doc_id = '${id}'`)).toBe("0");
+  });
+});
+
+describe("cursor persistence", () => {
+  it("cursor_is_written_after_doc_state", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("order.md", "first");
+    await waitFor(() => b.fs.text("order.md") === "first" && indexed(a, "order.md"), "base on B");
+    const id = fileId(a, "order.md");
+    await settle(300);
+
+    const readStored = (): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open(`${b.vaultId}:doc:${id}`);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const g = db.transaction("updates", "readonly").objectStore("updates").getAll();
+          g.onsuccess = () => {
+            const d = new Y.Doc();
+            for (const u of g.result as Uint8Array[]) Y.applyUpdate(d, u);
+            db.close();
+            resolve(d.getText("body").toString());
+          };
+          g.onerror = () => reject(g.error);
+        };
+      });
+
+    const seen: boolean[] = [];
+    const orig = b.kv.set.bind(b.kv);
+    b.kv.set = async (key: string, value: unknown) => {
+      if (key === "cur:" + id) seen.push((await readStored()) === "first second");
+      return orig(key, value);
+    };
+    a.fs.userWrite("order.md", "first second");
+    await waitFor(() => b.fs.text("order.md") === "first second", "remote edit on B");
+    await waitFor(() => seen.length > 0, "cursor written");
+    expect(seen.every((x) => x)).toBe(true);
   });
 });
 
