@@ -9,6 +9,6 @@ pub const WS: &str = "/ws";
 /// The axum route pattern.
 pub const BLOB_ROUTE: &str = "/blob/{hash}";
 
-pub fn blob(hash: &str) -> String {
-    format!("/blob/{hash}")
+pub fn blob(content_hash: &str) -> String {
+    format!("/blob/{content_hash}")
 }

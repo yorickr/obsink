@@ -26,8 +26,8 @@ impl FileType {
         }
     }
 
-    pub fn parse(text: &str) -> Option<FileType> {
-        Some(match text {
+    pub fn parse(type_name: &str) -> Option<FileType> {
+        Some(match type_name {
             "note" => FileType::Note,
             "canvas" => FileType::Canvas,
             "data" => FileType::Data,
@@ -42,9 +42,9 @@ impl FileType {
     }
 }
 
-pub fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text.bytes()
+pub fn is_hex(hex_text: &str, len: usize) -> bool {
+    hex_text.len() == len
+        && hex_text.bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 

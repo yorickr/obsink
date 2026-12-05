@@ -33,16 +33,16 @@ pub fn fmt_utc(secs: i64) -> String {
 }
 
 /// Parses `30s`, `15m`, `2h` or `7d` into seconds.
-pub fn parse_duration(text: &str) -> Option<i64> {
-    let (amount, unit) = text.split_at(text.len().checked_sub(1)?);
-    let mul = match unit {
+pub fn parse_duration(duration_text: &str) -> Option<i64> {
+    let (amount, unit) = duration_text.split_at(duration_text.len().checked_sub(1)?);
+    let unit_seconds = match unit {
         "s" => 1,
         "m" => 60,
         "h" => 3600,
         "d" => 86400,
         _ => return None,
     };
-    amount.parse::<i64>().ok().filter(|amount| *amount >= 0)?.checked_mul(mul)
+    amount.parse::<i64>().ok().filter(|amount| *amount >= 0)?.checked_mul(unit_seconds)
 }
 
 #[cfg(test)]
