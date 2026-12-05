@@ -28,6 +28,7 @@ fn msg_id(m: &ServerMsg) -> Option<&str> {
         | ServerMsg::Reject { id, .. }
         | ServerMsg::Versions { id, .. }
         | ServerMsg::SnapshotData { id, .. }
+        | ServerMsg::BlobVersions { id, .. }
         | ServerMsg::Audit { id, .. }
         | ServerMsg::Error { id, .. } => (!id.is_empty()).then_some(id.as_str()),
         _ => None,
