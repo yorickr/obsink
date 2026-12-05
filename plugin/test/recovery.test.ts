@@ -261,13 +261,47 @@ describe("old copies after a reset of the sync state", () => {
     return b;
   }
 
-  it("removes an old copy of a deleted note", async () => {
+  it("resolve_remove_removes_file", async () => {
     const a = await cl.client("A");
     await deletedOnServer(a, "gone.md", "old text");
     const b = await reset({ "gone.md": "old text" });
+    expect(b.fs.files.has("gone.md")).toBe(true);
+    expect(b.engine.pendingOldCopies().map((p) => p.path)).toEqual(["gone.md"]);
+    await b.engine.resolveOldCopy("gone.md", "remove");
     expect(b.fs.files.has("gone.md")).toBe(false);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
     expect(a.fs.files.has("gone.md")).toBe(false);
+  });
+
+  it("deleted_copy_with_old_mtime_is_asked", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const b = await reset({ "gone.md": "old text" });
+    await settle(400);
+    expect(b.fs.text("gone.md")).toBe("old text");
+    expect(b.engine.pendingOldCopies().map((p) => p.path)).toEqual(["gone.md"]);
+    expect(sql(cl.server, "select count(*) from files where deleted = 0")).toBe("0");
+    expect(a.fs.files.has("gone.md")).toBe(false);
+  });
+
+  it("resolve_keep_creates_new_file", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const b = await reset({ "gone.md": "old text" });
+    await b.engine.resolveOldCopy("gone.md", "keep");
+    expect(b.engine.pendingOldCopies()).toEqual([]);
+    await waitFor(() => a.fs.text("gone.md") === "old text", "kept file on A");
+  });
+
+  it("deleted_copy_with_new_mtime_is_created", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const fs = new FakeFS();
+    fs.userWrite("gone.md", "old text");
+    fs.files.get("gone.md")!.mtime = Date.now() + 3_600_000;
+    const b = await cl.client("B", { fs });
+    expect(b.engine.pendingOldCopies()).toEqual([]);
+    await waitFor(() => a.fs.text("gone.md") === "old text", "new file on A");
   });
 
   it("syncs a recreated note with the same content as a new file", async () => {
@@ -292,6 +326,7 @@ describe("old copies after a reset of the sync state", () => {
     const a = await cl.client("A");
     await deletedOnServer(a, "pic.png", Uint8Array.from([1, 2, 3, 4]));
     const b = await reset({ "pic.png": Uint8Array.from([1, 2, 3, 4]) });
+    await b.engine.resolveOldCopy("pic.png", "remove");
     expect(b.fs.files.has("pic.png")).toBe(false);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
   });
@@ -304,7 +339,7 @@ describe("old copies after a reset of the sync state", () => {
     await waitFor(() => a.fs.files.get("pic.png")?.data.length === 4, "new file on A");
   });
 
-  it("removes an old copy of a moved note and downloads the new path", async () => {
+  it("moved_copy_is_removed", async () => {
     const a = await cl.client("A");
     a.fs.userWrite("old.md", "moved text");
     await waitFor(() => indexed(a, "old.md"), "indexed");
@@ -315,6 +350,7 @@ describe("old copies after a reset of the sync state", () => {
     const b = await reset({ "old.md": "moved text" });
     await waitFor(() => b.fs.text("new.md") === "moved text", "new path on B");
     expect(b.fs.paths()).toEqual(["new.md"]);
+    expect(b.engine.pendingOldCopies()).toEqual([]);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
   });
 
