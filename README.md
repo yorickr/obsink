@@ -12,6 +12,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 - The open note stays in the editor. Remote edits arrive as editor transactions. The cursor does not jump. Remote cursors show.
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
+- A sync does not delete or overwrite a local edit that has not synced. A note with such an edit stays on disk when another device deletes it, and syncs again as a new file. An attachment with such an edit becomes `name (conflict <device>).ext` when another device changed it. You choose in the conflict dialog.
 - Every device downloads every file. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. With the toggle on, a device uploads the code of all installed plugins, but only when the server has no copy or an older `version`. `.obsidian/obsink-plugins.json` lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
 
 ## Quick start
@@ -35,6 +36,8 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
    - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
 
 The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
+
+The plugin asks before it deletes many files in one step: more than 20 files, or more than 5 files and more than a quarter of the vault. This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. Restart Obsidian or unlock again to continue.
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 

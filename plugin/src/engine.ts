@@ -37,6 +37,7 @@ export interface PendingConflict {
   file: string;
   other: string;
   origPath: string;
+  kind: "text" | "blob";
 }
 
 export type ConflictChoice = "mine" | "theirs" | "both";
@@ -71,6 +72,8 @@ export interface EngineSummary {
 
 type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string };
 
+const MASS_DELETE_COUNT = 20;
+const MASS_DELETE_MIN_PERCENT = 5;
 const ACTIVITY_LIMIT = 500;
 const FILE_EVENTS = 20;
 
@@ -113,6 +116,8 @@ export interface EngineOptions {
   /** The per-device plugin overrides. Null when plugin code sync is off. */
   pluginOverrides?: () => Record<string, PluginOverride> | null;
   plugins?: PluginHooks;
+  /** Asked before a scan or an index pull deletes many files. Without it, the deletes go through. */
+  confirmMassDelete?: (count: number, total: number, what: "remote deletes" | "local deletes") => Promise<boolean>;
   pluginQuietMs?: number;
   onStatus?: (s: Status, detail?: string) => void;
   onActivity?: (e: ActivityEvent) => void;
@@ -186,6 +191,7 @@ export class SyncEngine {
   private pendingIdx = new Set<string>();
   private pendingIdxVer = new Map<string, number>();
   private dirty = new Set<string>();
+  private keptAfterDelete = new Set<string>();
   private deferredEntries = new Map<string, any>();
   private snapUpto = new Map<string, number>();
   private docs = new Map<string, DocState>();
@@ -665,6 +671,7 @@ export class SyncEngine {
   private async handle(m: any): Promise<void> {
     switch (m.t) {
       case "index":
+        if (!(await this.allowRemoteDeletes(m.entries))) break;
         for (const e of m.entries) await this.applyEntry(e);
         this.indexRev = Math.max(this.indexRev, m.rev);
         await this.o.kv.set("meta:indexRev", this.indexRev);
@@ -958,7 +965,7 @@ export class SyncEngine {
       this.emit("conflict", { path: newPath, message, pending: cur.type !== "blob" });
       this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message });
       await this.moveRec(cur, newPath);
-      if (cur.type !== "blob") await this.addConflict({ file: cur.file, other: otherId, origPath });
+      if (cur.type !== "blob") await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
     } finally {
       if (!held) {
         this.collisionHold.delete(otherId);
@@ -1054,7 +1061,22 @@ export class SyncEngine {
     const mine = this.files.get(file);
     const theirs = c && this.files.get(c.other);
     if (!c || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    if (c.kind === "blob") throw new Error("not a text conflict");
     return { mine: await this.currentText(mine.path), theirs: await this.currentText(theirs.path) };
+  }
+
+  /** Device, time and size of the two sides of a conflict. The device of the remote side is not known. */
+  async conflictInfo(file: string): Promise<{ mine: { device: string; mtime: number; size: number }; theirs: { device: string | null; size: number } }> {
+    const c = this.conflicts.get(file);
+    const mine = this.files.get(file);
+    const theirs = c && this.files.get(c.other);
+    if (!c || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    const ms = await this.o.fs.stat(mine.path);
+    const ts = await this.o.fs.stat(theirs.path);
+    return {
+      mine: { device: this.o.deviceName, mtime: ms?.mtime ?? 0, size: ms?.size ?? 0 },
+      theirs: { device: null, size: ts?.size ?? 0 },
+    };
   }
 
   async resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
@@ -1068,7 +1090,19 @@ export class SyncEngine {
         await this.localDeleted(mine);
       });
     }
-    if (choice === "mine") {
+    if (choice === "mine" && c.kind === "blob") {
+      if (theirs && !theirs.deleted && mine && !mine.deleted && (await this.o.fs.stat(mine.path))) {
+        const bytes = await this.o.fs.readBinary(mine.path);
+        await this.lock(mine.file, async () => {
+          await this.removeLocal(mine);
+          await this.localDeleted(mine);
+        });
+        await this.lock(theirs.file, async () => {
+          await this.o.fs.writeBinary(theirs.path, bytes);
+          if (await this.uploadBlob(theirs)) await this.putIndex(theirs);
+        });
+      }
+    } else if (choice === "mine") {
       if (theirs && !theirs.deleted) {
         await this.lock(theirs.file, async () => {
           await this.removeLocal(theirs);
@@ -1138,7 +1172,39 @@ export class SyncEngine {
     const merged = mergeData(rec.format, renderFile(st.ydoc, rec.format, disk), disk);
     if (merged === null || merged === disk || contentEqual(rec.format, merged, disk)) return;
     this.tag(rec.path, merged);
-    await this.o.fs.write(rec.path, merged);
+    if (!(await this.o.fs.write(rec.path, merged, disk))) this.scheduleReconcile(rec.file);
+  }
+
+  private liveCount(): number {
+    let n = 0;
+    for (const r of this.files.values()) if (!r.deleted) n++;
+    return n;
+  }
+
+  /** Asks the user before many files are deleted. When refused, stops the sync and returns false. */
+  private async massGuard(count: number, what: "remote deletes" | "local deletes"): Promise<boolean> {
+    const total = Math.max(this.liveCount(), 1);
+    if (!(count > MASS_DELETE_COUNT || (count > MASS_DELETE_MIN_PERCENT && count * 4 > total))) return true;
+    if (!this.o.confirmMassDelete || (await this.o.confirmMassDelete(count, total, what))) return true;
+    const message = `${what}: ${count} of ${total} files would be deleted. Stopped.`;
+    this.emit("error", { message });
+    this.audit("error", { message });
+    this.stopped = true;
+    this.epoch++;
+    this.tr.stop();
+    this.indexWaiter?.(false);
+    this.indexWaiter = null;
+    this.setStatus("error", "stopped: mass delete");
+    return false;
+  }
+
+  private async allowRemoteDeletes(entries: any[]): Promise<boolean> {
+    let count = 0;
+    for (const e of entries) {
+      const old = this.files.get(e.file);
+      if (e.deleted && old && !old.deleted && e.rev > old.rev) count++;
+    }
+    return this.massGuard(count, "remote deletes");
   }
 
   private async applyEntry(e: any): Promise<void> {
@@ -1171,8 +1237,16 @@ export class SyncEngine {
     };
     if (old && !old.deleted) {
       if (rec.deleted) {
+        const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
         this.clearDirty(old.file);
-        if (old.type === "blob" && (await this.blobEditedLocally(old))) {
+        if (keepDoc) {
+          this.keptAfterDelete.add(old.path);
+          this.setLastHash(old.file, undefined);
+          this.setStat(old.file, null);
+          const st = this.docs.get(old.file);
+          if (st?.bound) st.bound.handle.destroy();
+          this.debounceLocal(old.path);
+        } else if (old.type === "blob" && (await this.blobEditedLocally(old))) {
           this.setBlobState(old.file, null);
           this.markBlobPending(old.file, false);
           this.setStat(old.file, null);
@@ -1230,6 +1304,12 @@ export class SyncEngine {
   private clearDirty(id: string): void {
     this.dirty.delete(id);
     void this.o.kv.del("dirty:" + id);
+  }
+
+  private async docEditedLocally(rec: FileRec): Promise<boolean> {
+    if (this.dirty.has(rec.file)) return true;
+    if (!(await this.o.fs.stat(rec.path))) return false;
+    return fastHash(await this.o.fs.read(rec.path)) !== this.lastHash.get(rec.file);
   }
 
   private async blobEditedLocally(rec: FileRec): Promise<boolean> {
@@ -1483,7 +1563,8 @@ export class SyncEngine {
   private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
     const pf = pluginFileOf(path);
     if (pf && (!this.bundleUploading.has(pf.id) || ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX)) return;
-    const old = await this.oldCopy(path, type, format);
+    const kept = this.keptAfterDelete.delete(path);
+    const old = kept ? null : await this.oldCopy(path, type, format);
     if (old) {
       const message = old.kind === "deleted" ? "old copy of a file deleted on the server" : `old copy of ${old.to}`;
       this.selfOp("del:" + path);
@@ -1583,11 +1664,14 @@ export class SyncEngine {
       }
     }
     for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
+    const missing: FileRec[] = [];
     for (const rec of [...this.files.values()]) {
       const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
-      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) {
-        await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
-      }
+      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missing.push(rec);
+    }
+    if (!(await this.massGuard(missing.filter((r) => !this.skipExcluded(r)).length, "local deletes"))) return;
+    for (const rec of missing) {
+      await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
     }
   }
 
@@ -1649,7 +1733,10 @@ export class SyncEngine {
     } else if (rendered !== disk) {
       if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return;
       this.tag(rec.path, rendered);
-      await this.o.fs.write(rec.path, rendered);
+      if (!(await this.o.fs.write(rec.path, rendered, disk ?? undefined))) {
+        this.scheduleReconcile(id);
+        return;
+      }
       this.setLastHash(id, fastHash(rendered));
       if (rec.type === "config") this.o.plugins?.configWritten(rec.path);
     } else {
@@ -1761,6 +1848,16 @@ export class SyncEngine {
       const bytes = await this.downloadBlob(rec);
       if (bytes) {
         this.dlFails.delete(rec.file);
+        if (exists && (await this.blobEditedLocally(rec))) {
+          if ((await sha256Hex(await this.o.fs.readBinary(rec.path))) === (await sha256Hex(bytes))) {
+            this.markBlobPending(rec.file, false);
+            this.setBlobState(rec.file, { blob: rec.blob!, plain: await sha256Hex(bytes) });
+            const s = await this.o.fs.stat(rec.path);
+            if (s) this.setStat(rec.file, s);
+            return;
+          }
+          await this.keepBlobCopy(rec);
+        }
         await this.writeBlobLocal(rec, bytes);
       } else this.scheduleDownloadRetry(rec);
     });
@@ -1789,6 +1886,21 @@ export class SyncEngine {
         void this.onRemoteBlob(cur).catch((e) => this.log("blob download failed", cur.path, e));
       }, delay),
     );
+  }
+
+  /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `rec`. */
+  private async keepBlobCopy(rec: FileRec): Promise<void> {
+    const alt = this.uniquePath(rec.path);
+    const c = classify(alt, this.o.settings());
+    this.emit("conflict", { path: alt, message: `renamed from ${rec.path}`, pending: true });
+    this.audit("conflict", { path: alt, doc: rec.file, message: `attachment changed on both sides, renamed from ${rec.path}` });
+    await this.renameLocal(rec.path, alt);
+    this.markBlobPending(rec.file, false);
+    this.keptAfterDelete.add(alt);
+    await this.createLocal(alt, c?.type ?? "blob", c?.format ?? null);
+    this.keptAfterDelete.delete(alt);
+    const copy = this.recByPath(alt);
+    if (copy && !copy.deleted) await this.addConflict({ file: copy.file, other: rec.file, origPath: rec.path, kind: "blob" });
   }
 
   private async downloadMissingBlobs(alive: () => boolean): Promise<void> {

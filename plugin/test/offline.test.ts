@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { SodiumCodec } from "../src/crypto";
 import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
-import { oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
+import { type TestClient, oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
 import { fetchHttp, type Http } from "../src/http";
@@ -56,7 +56,7 @@ describe("long-offline device", () => {
     expect(c.fs.text("stale.md")).toContain("two, newer");
   });
 
-  it("removes a file on A that B deleted while A edited it offline, and keeps A's edits only in IndexedDB", async () => {
+  it("keeps A's offline edit when B deleted the file, and B gets it as a new file", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("del.md", "base");
     await waitFor(() => b.fs.text("del.md") === "base" && indexed(b, "del.md"), "base on B");
@@ -67,14 +67,12 @@ describe("long-offline device", () => {
     await settle(300);
     expect((a.engine as any).dirty.has(id)).toBe(true);
     a.engine.resume();
-    await waitFor(() => !a.fs.files.has("del.md"), "file removed on A");
-    await settle(400);
-    expect(a.fs.files.has("del.md")).toBe(false);
-    expect(b.fs.files.has("del.md")).toBe(false);
-    expect(await idbBody(a.vaultId, id)).toContain("offline edit of A");
+    await waitFor(() => b.fs.text("del.md") === "base plus offline edit of A", "edit on B as new file");
+    expect(a.fs.text("del.md")).toBe("base plus offline edit of A");
+    expect(fileId(a, "del.md")).not.toBe(id);
   });
 
-  it("loses B's offline edits when A deletes the file", async () => {
+  it("keeps B's offline edit when A deletes the file, and A gets it as a new file", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("rev.md", "base");
     await waitFor(() => b.fs.text("rev.md") === "base" && indexed(b, "rev.md"), "base on B");
@@ -85,14 +83,23 @@ describe("long-offline device", () => {
     b.fs.userWrite("rev.md", "base plus offline edit of B");
     await settle(300);
     b.engine.resume();
-    await waitFor(() => !b.fs.files.has("rev.md"), "file removed on B");
-    await settle(400);
-    expect(a.fs.files.has("rev.md")).toBe(false);
-    expect(b.fs.files.has("rev.md")).toBe(false);
-    expect(await idbBody(b.vaultId, id)).toContain("offline edit of B");
+    await waitFor(() => a.fs.text("rev.md") === "base plus offline edit of B", "edit on A as new file");
+    expect(b.fs.text("rev.md")).toBe("base plus offline edit of B");
+    expect(fileId(b, "rev.md")).not.toBe(id);
   });
 
-  it("overwrites an attachment that was edited offline with the remote one and makes no conflict copy", async () => {
+  it("keeps_unedited_note_on_remote_delete: removes an unedited note", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("plain.md", "base");
+    await waitFor(() => b.fs.text("plain.md") === "base" && indexed(b, "plain.md"), "base on B");
+    b.fs.userRemove("plain.md");
+    await waitFor(() => !a.fs.files.has("plain.md"), "file removed on A");
+    await settle(400);
+    expect(b.fs.files.has("plain.md")).toBe(false);
+    expect(a.fs.files.has("plain.md")).toBe(false);
+  });
+
+  it("keeps an attachment edited offline as a conflict copy and writes the remote one to the path", async () => {
     const gate = gatedHttp();
     const a = await makeClient(cl.server, "A", cl.master, { http: gate.http });
     const b = await makeClient(cl.server, "B", cl.master);
@@ -115,8 +122,13 @@ describe("long-offline device", () => {
     a.engine.resume();
     await waitFor(async () => [...(await a.fs.readBinary("att/pic.png"))].join() === [...theirs].join(), "A overwritten");
     await settle(500);
-    expect(a.fs.paths()).toEqual(["att/pic.png"]);
-    expect(b.fs.paths()).toEqual(["att/pic.png"]);
+    const copies = a.fs.paths().filter((p) => p !== "att/pic.png");
+    expect(copies).toHaveLength(1);
+    expect([...(await a.fs.readBinary(copies[0]))].join()).toBe([...mine].join());
+    const pending = a.engine.pendingConflicts();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].kind).toBe("blob");
+    expect(pending[0].path).toBe(copies[0]);
   });
 
   it("sends one message per update after a very old log without snapshot, and compacts later", async () => {
@@ -221,4 +233,96 @@ describe("auth expiry while offline", () => {
     await waitFor(() => b.fs.text("auth.md") === "one two" && b.fs.text("offline-new.md") === "created while logged out", "push complete on B");
     expect(a.engine.summary().unsynced).toBe(0);
   });
+});
+
+describe("write_skips_when_disk_changed", () => {
+  it("keeps a local edit made between read and write, then reconciles again", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("race.md", "top\n\nmiddle\n\nbottom\n");
+    await waitFor(() => b.fs.text("race.md") === "top\n\nmiddle\n\nbottom\n" && indexed(b, "race.md"), "base on B");
+    await settle(300);
+    const edited = "top\n\nmiddle\n\nbottom\n\nlocal edit\n";
+    let raced = false;
+    const before = a.fs.writes.length;
+    a.fs.beforeWrite = (p) => {
+      raced = true;
+      a.fs.userWrite(p, edited);
+    };
+    b.fs.userWrite("race.md", "remote edit\n\ntop\n\nmiddle\n\nbottom\n");
+    await waitFor(() => raced, "write raced on A");
+    await settle(1500);
+    expect(a.fs.text("race.md")).toContain("local edit");
+    expect(a.fs.writes.slice(before)).not.toContain("race.md");
+    await waitFor(() => b.fs.text("race.md") === a.fs.text("race.md"), "A and B converge");
+  });
+});
+
+describe("plugin mass-delete guard", () => {
+  const names = Array.from({ length: 25 }, (_, i) => `mass/n${i}.md`);
+
+  async function synced(): Promise<[TestClient, TestClient]> {
+    const [a, b] = await cl.pairOf();
+    for (const n of names) a.fs.userWrite(n, "body of " + n);
+    await waitFor(() => names.every((n) => b.fs.text(n) === "body of " + n && indexed(b, n) && indexed(a, n)), "files on both", 20000);
+    await settle(500);
+    return [a, b];
+  }
+
+  async function restartWith(c: TestClient, answer: boolean, calls: unknown[][]): Promise<TestClient> {
+    await c.stop();
+    const auth = (c.engine as any).o.auth;
+    const next = await makeClient(cl.server, c.name, cl.master, {
+      fs: c.fs,
+      vaultId: c.vaultId,
+      auth,
+      confirmMassDelete: async (...args) => {
+        calls.push(args);
+        return answer;
+      },
+    });
+    cl.track(next);
+    return next;
+  }
+
+  for (const answer of [false, true]) {
+    it(`local_mass_delete_asks: answer ${answer}`, async () => {
+      const [a, b] = await synced();
+      await a.stop();
+      for (const n of names) a.fs.files.delete(n);
+      const calls: unknown[][] = [];
+      const a2 = await restartWith(a, answer, calls);
+      await waitFor(() => calls.length > 0, "guard asked");
+      expect(calls[0][2]).toBe("local deletes");
+      expect(calls[0][0]).toBe(25);
+      if (answer) {
+        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "deletes on B", 20000);
+      } else {
+        await waitFor(() => a2.details.includes("error:stopped: mass delete"), "stopped status");
+        await settle(500);
+        expect(names.every((n) => b.fs.files.has(n))).toBe(true);
+        expect(a2.engine.summary().lastError?.message).toContain("local deletes");
+      }
+      expect(calls.length).toBe(1);
+    });
+
+    it(`remote_mass_delete_asks: answer ${answer}`, async () => {
+      const [a, b] = await synced();
+      await b.stop();
+      for (const n of names) a.fs.userRemove(n);
+      await waitFor(() => names.every((n) => !indexed(a, n)), "deletes indexed", 20000);
+      await settle(500);
+      const calls: unknown[][] = [];
+      const b2 = await restartWith(b, answer, calls);
+      await waitFor(() => calls.length > 0, "guard asked");
+      expect(calls[0][2]).toBe("remote deletes");
+      if (answer) {
+        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "files removed on B", 20000);
+      } else {
+        await waitFor(() => b2.details.includes("error:stopped: mass delete"), "stopped status");
+        await settle(500);
+        expect(names.every((n) => b.fs.files.has(n))).toBe(true);
+      }
+      expect(calls.length).toBe(1);
+    });
+  }
 });
