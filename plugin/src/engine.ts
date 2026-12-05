@@ -1167,7 +1167,7 @@ export class SyncEngine {
     const merged = mergeData(rec.format, renderFile(st.ydoc, rec.format, disk), disk);
     if (merged === null || merged === disk || contentEqual(rec.format, merged, disk)) return;
     this.tag(rec.path, merged);
-    await this.o.fs.write(rec.path, merged);
+    if (!(await this.o.fs.write(rec.path, merged, disk))) this.scheduleReconcile(rec.file);
   }
 
   private async applyEntry(e: any): Promise<void> {
@@ -1693,7 +1693,10 @@ export class SyncEngine {
     } else if (rendered !== disk) {
       if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return;
       this.tag(rec.path, rendered);
-      await this.o.fs.write(rec.path, rendered);
+      if (!(await this.o.fs.write(rec.path, rendered, disk ?? undefined))) {
+        this.scheduleReconcile(id);
+        return;
+      }
       this.setLastHash(id, fastHash(rendered));
       if (rec.type === "config") this.o.plugins?.configWritten(rec.path);
     } else {
