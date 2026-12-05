@@ -16,6 +16,10 @@ function isObj(v: unknown): v is Obj {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+export function jsonEqual(a: unknown, b: unknown): boolean {
+  return deepEqual(a, b);
+}
+
 export function syncObjectIntoMap(map: Y.Map<any>, obj: Obj): void {
   for (const k of [...map.keys()]) if (!(k in obj)) map.delete(k);
   for (const [k, v] of Object.entries(obj)) {
@@ -27,7 +31,7 @@ export function syncObjectIntoMap(map: Y.Map<any>, obj: Obj): void {
         map.set(k, m);
         syncObjectIntoMap(m, v);
       }
-    } else if (cur instanceof Y.Map || !deepEqual(cur, v)) {
+    } else if (cur instanceof Y.Map || !jsonEqual(cur, v)) {
       map.set(k, v);
     }
   }

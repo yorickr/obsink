@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { applyFile, contentEqual, mapToObject, renderFile, splitNote, REMOTE, type Format } from "../src/models";
+import { applyFile, contentEqual, jsonEqual, mapToObject, renderFile, splitNote, REMOTE, type Format } from "../src/models";
 import { normalizePath, foldPath } from "../src/paths";
 import { readFileSync } from "node:fs";
 
@@ -210,5 +210,29 @@ describe("path vectors", () => {
   });
   it("folds", () => {
     for (const c of v.fold) expect(foldPath(c.in)).toBe(c.out);
+  });
+});
+
+describe("same value", () => {
+  it("same_value_writes_nothing", () => {
+    const d = new Y.Doc();
+    applyFile(d, "json", '{"x":"y","n":{"a":[1]}}');
+    const before = Y.decodeStateVector(Y.encodeStateVector(d));
+    applyFile(d, "json", '{"n":{"a":[1]},"x":"y"}');
+    expect(Y.decodeStateVector(Y.encodeStateVector(d))).toEqual(before);
+  });
+  it("concurrent_same_value_is_noop", () => {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    applyFile(a, "json", '{"x":"y"}');
+    applyFile(b, "json", '{"x":"y"}');
+    sync(a, b);
+    expect(mapToObject(a.getMap("root"))).toEqual({ x: "y" });
+    expect(Y.decodeStateVector(Y.encodeStateVector(a))).toEqual(Y.decodeStateVector(Y.encodeStateVector(b)));
+    expect(renderFile(a, "json", null)).toBe(renderFile(b, "json", null));
+  });
+  it("jsonEqual ignores key order, not array order", () => {
+    expect(jsonEqual({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBe(true);
+    expect(jsonEqual([1, 2], [2, 1])).toBe(false);
   });
 });
