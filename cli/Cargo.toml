@@ -52,3 +52,6 @@ yrs = "0.28.2"
 [dev-dependencies]
 obsink-protocol = { path = "../protocol", features = ["testkit"] }
 tempfile = "3.27.0"
+
+[lints]
+workspace = true

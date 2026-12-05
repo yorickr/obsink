@@ -34,13 +34,13 @@ pub fn new_doc_for_client(client_id: u64) -> Doc {
 }
 
 /// Runs `f` and tells whether it changed the document.
-pub fn detect_change(doc: &Doc, f: impl FnOnce()) -> bool {
+pub fn detect_change(doc: &Doc, file: impl FnOnce()) -> bool {
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let f2 = flag.clone();
+    let file_two = flag.clone();
     let sub = doc.observe_update_v1("detect", move |_, _| {
-        f2.store(true, std::sync::atomic::Ordering::SeqCst)
+        file_two.store(true, std::sync::atomic::Ordering::SeqCst)
     });
-    f();
+    file();
     drop(sub);
     flag.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -52,10 +52,10 @@ pub fn doc_sv(doc: &Doc) -> StateVector {
 /// Client ids that have blocks in this update.
 pub fn update_clients(update: &[u8]) -> Vec<u64> {
     match Update::decode_v1(update) {
-        Ok(u) => u
+        Ok(url) => url
             .state_vector_lower()
             .iter()
-            .map(|(c, _)| c.get())
+            .map(|(client, _)| client.get())
             .collect(),
         Err(_) => Vec::new(),
     }
@@ -63,34 +63,34 @@ pub fn update_clients(update: &[u8]) -> Vec<u64> {
 
 /// Raises `acked` to the document state for the given remote clients.
 pub fn sv_advance_for(acked: &[u8], doc: &Doc, clients: &[u64], skip: u64) -> Vec<u8> {
-    let mut a = sv_decode(acked);
+    let mut first = sv_decode(acked);
     let cur = doc_sv(doc);
-    for c in clients {
-        if *c == skip {
+    for client in clients {
+        if *client == skip {
             continue;
         }
-        let id = yrs::block::ClientID::new(*c);
+        let id = yrs::block::ClientID::new(*client);
         let n = cur.get(&id);
-        if n > a.get(&id) {
-            a.set_max(id, n);
+        if n > first.get(&id) {
+            first.set_max(id, n);
         }
     }
-    a.encode_v1()
+    first.encode_v1()
 }
 
-pub fn utf16_len(s: &str) -> u32 {
-    s.encode_utf16().count() as u32
+pub fn utf16_len(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
 }
 
-pub fn cmp_utf16(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+pub fn cmp_utf16(first: &str, bytes: &str) -> std::cmp::Ordering {
+    first.encode_utf16().cmp(bytes.encode_utf16())
 }
 
-fn norm_f64(f: f64) -> Value {
-    if f.is_finite() && f.fract() == 0.0 && f.abs() <= 9007199254740991.0 {
-        Value::from(f as i64)
+fn norm_f64(file: f64) -> Value {
+    if file.is_finite() && file.fract() == 0.0 && file.abs() <= 9007199254740991.0 {
+        Value::from(file as i64)
     } else {
-        serde_json::Number::from_f64(f).map_or(Value::Null, Value::Number)
+        serde_json::Number::from_f64(file).map_or(Value::Null, Value::Number)
     }
 }
 
@@ -103,99 +103,99 @@ pub fn norm_number(n: &serde_json::Number) -> Value {
     }
 }
 
-fn is_array_index(k: &str) -> Option<u64> {
-    if k.is_empty()
-        || k.len() > 10
-        || (k.len() > 1 && k.starts_with('0'))
-        || !k.bytes().all(|b| b.is_ascii_digit())
+fn is_array_index(key: &str) -> Option<u64> {
+    if key.is_empty()
+        || key.len() > 10
+        || (key.len() > 1 && key.starts_with('0'))
+        || !key.bytes().all(|buf| buf.is_ascii_digit())
     {
         return None;
     }
-    let n: u64 = k.parse().ok()?;
+    let n: u64 = key.parse().ok()?;
     (n < 4_294_967_295).then_some(n)
 }
 
 /// Puts keys in the order JS gives an object: integer-like keys ascending, then the rest in insertion order.
-pub fn js_order(v: Value) -> Value {
-    match v {
-        Value::Object(o) => {
+pub fn js_order(val: Value) -> Value {
+    match val {
+        Value::Object(other2) => {
             let mut ints: Vec<(u64, String, Value)> = Vec::new();
             let mut rest: Vec<(String, Value)> = Vec::new();
-            for (k, v) in o {
-                let v = js_order(v);
-                match is_array_index(&k) {
-                    Some(n) => ints.push((n, k, v)),
-                    None => rest.push((k, v)),
+            for (key, val) in other2 {
+                let val = js_order(val);
+                match is_array_index(&key) {
+                    Some(n) => ints.push((n, key, val)),
+                    None => rest.push((key, val)),
                 }
             }
             ints.sort_by_key(|x| x.0);
             let mut out = Map::new();
-            for (_, k, v) in ints {
-                out.insert(k, v);
+            for (_, key, val) in ints {
+                out.insert(key, val);
             }
-            for (k, v) in rest {
-                out.insert(k, v);
+            for (key, val) in rest {
+                out.insert(key, val);
             }
             Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.into_iter().map(js_order).collect()),
+        Value::Array(first) => Value::Array(first.into_iter().map(js_order).collect()),
         Value::Number(n) => norm_number(&n),
         other => other,
     }
 }
 
-pub fn any_to_json(a: &Any) -> Value {
-    match a {
+pub fn any_to_json(first: &Any) -> Value {
+    match first {
         Any::Null | Any::Undefined => Value::Null,
-        Any::Bool(b) => Value::Bool(*b),
+        Any::Bool(bytes) => Value::Bool(*bytes),
         Any::Number(Number::Int(i)) => Value::from(*i),
-        Any::Number(Number::Float(f)) => norm_f64(*f),
-        Any::String(s) => Value::String(s.to_string()),
+        Any::Number(Number::Float(file)) => norm_f64(*file),
+        Any::String(text) => Value::String(text.to_string()),
         Any::Buffer(_) => Value::Null,
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
-        Any::Map(m) => {
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort_by(|a, b| cmp_utf16(a, b));
+        Any::Map(msg) => {
+            let mut keys: Vec<&String> = msg.keys().collect();
+            keys.sort_by(|first, bytes| cmp_utf16(first, bytes));
             Value::Object(
                 keys.into_iter()
-                    .map(|k| (k.clone(), any_to_json(&m[k])))
+                    .map(|key| (key.clone(), any_to_json(&msg[key])))
                     .collect(),
             )
         }
     }
 }
 
-pub fn json_to_any(v: &Value) -> Any {
-    match v {
+pub fn json_to_any(val: &Value) -> Any {
+    match val {
         Value::Null => Any::Null,
-        Value::Bool(b) => Any::Bool(*b),
+        Value::Bool(bytes) => Any::Bool(*bytes),
         Value::Number(n) => match norm_number(n) {
-            Value::Number(n2) if n2.is_i64() => Any::Number(Number::Int(n2.as_i64().unwrap())),
-            Value::Number(n2) => Any::Number(Number::Float(n2.as_f64().unwrap_or(0.0))),
+            Value::Number(other_num) if other_num.is_i64() => Any::Number(Number::Int(other_num.as_i64().unwrap())),
+            Value::Number(other_num) => Any::Number(Number::Float(other_num.as_f64().unwrap_or(0.0))),
             _ => Any::Null,
         },
-        Value::String(s) => Any::String(Arc::from(s.as_str())),
-        Value::Array(a) => Any::Array(a.iter().map(json_to_any).collect::<Vec<_>>().into()),
-        Value::Object(o) => {
-            let m: HashMap<String, Any> =
-                o.iter().map(|(k, v)| (k.clone(), json_to_any(v))).collect();
-            Any::Map(Arc::new(m))
+        Value::String(text) => Any::String(Arc::from(text.as_str())),
+        Value::Array(first) => Any::Array(first.iter().map(json_to_any).collect::<Vec<_>>().into()),
+        Value::Object(other) => {
+            let msg: HashMap<String, Any> =
+                other.iter().map(|(key, val)| (key.clone(), json_to_any(val))).collect();
+            Any::Map(Arc::new(msg))
         }
     }
 }
 
 pub fn out_to_json<T: ReadTxn>(txn: &T, out: &Out) -> Value {
     match out {
-        Out::Any(a) => any_to_json(a),
-        Out::YMap(m) => Value::Object(map_to_object(txn, m)),
+        Out::Any(first) => any_to_json(first),
+        Out::YMap(msg) => Value::Object(map_to_object(txn, msg)),
         _ => Value::Null,
     }
 }
 
 pub fn map_to_object<T: ReadTxn>(txn: &T, map: &MapRef) -> Obj {
     let mut out = Map::new();
-    for (k, v) in map.iter(txn) {
-        out.insert(k.to_string(), out_to_json(txn, &v));
+    for (key, val) in map.iter(txn) {
+        out.insert(key.to_string(), out_to_json(txn, &val));
     }
     out
 }
@@ -207,20 +207,20 @@ pub fn apply_text_diff(txn: &mut TransactionMut, text: &TextRef, next: &str) -> 
         return false;
     }
     if prev.len() + next.len() > DIFF_LIMIT {
-        let p: Vec<char> = prev.chars().collect();
-        let n: Vec<char> = next.chars().collect();
-        let max = p.len().min(n.len());
-        let mut s = 0;
-        while s < max && p[s] == n[s] {
-            s += 1;
+        let old_chars: Vec<char> = prev.chars().collect();
+        let new_chars: Vec<char> = next.chars().collect();
+        let max = old_chars.len().min(new_chars.len());
+        let mut prefix = 0;
+        while prefix < max && old_chars[prefix] == new_chars[prefix] {
+            prefix += 1;
         }
-        let mut e = 0;
-        while e < max - s && p[p.len() - 1 - e] == n[n.len() - 1 - e] {
-            e += 1;
+        let mut suffix = 0;
+        while suffix < max - prefix && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix] {
+            suffix += 1;
         }
-        let del: String = p[s..p.len() - e].iter().collect();
-        let ins: String = n[s..n.len() - e].iter().collect();
-        let start: u32 = p[..s].iter().map(|c| c.len_utf16() as u32).sum();
+        let del: String = old_chars[prefix..old_chars.len() - suffix].iter().collect();
+        let ins: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
+        let start: u32 = old_chars[..prefix].iter().map(|chr| chr.len_utf16() as u32).sum();
         if !del.is_empty() {
             text.remove_range(txn, start, utf16_len(&del));
         }
@@ -232,11 +232,11 @@ pub fn apply_text_diff(txn: &mut TransactionMut, text: &TextRef, next: &str) -> 
     let mut pos = 0u32;
     for chunk in dissimilar::diff(&prev, next) {
         match chunk {
-            dissimilar::Chunk::Equal(t) => pos += utf16_len(t),
-            dissimilar::Chunk::Delete(t) => text.remove_range(txn, pos, utf16_len(t)),
-            dissimilar::Chunk::Insert(t) => {
-                text.insert(txn, pos, t);
-                pos += utf16_len(t);
+            dissimilar::Chunk::Equal(time) => pos += utf16_len(time),
+            dissimilar::Chunk::Delete(time) => text.remove_range(txn, pos, utf16_len(time)),
+            dissimilar::Chunk::Insert(time) => {
+                text.insert(txn, pos, time);
+                pos += utf16_len(time);
             }
         }
     }
@@ -251,26 +251,26 @@ pub fn empty_sv() -> Vec<u8> {
     StateVector::default().encode_v1()
 }
 
-pub fn sv_decode(b: &[u8]) -> StateVector {
-    StateVector::decode_v1(b).unwrap_or_default()
+pub fn sv_decode(bytes: &[u8]) -> StateVector {
+    StateVector::decode_v1(bytes).unwrap_or_default()
 }
 
-pub fn sv_merge(a: &[u8], b: &StateVector) -> Vec<u8> {
-    let mut m = sv_decode(a);
-    m.merge(b.clone());
-    m.encode_v1()
+pub fn sv_merge(bytes: &[u8], data: &StateVector) -> Vec<u8> {
+    let mut msg = sv_decode(bytes);
+    msg.merge(data.clone());
+    msg.encode_v1()
 }
 
 pub fn update_sv(update: &[u8]) -> StateVector {
     Update::decode_v1(update)
-        .map(|u| u.state_vector())
+        .map(|url| url.state_vector())
         .unwrap_or_default()
 }
 
 pub fn apply_update(doc: &Doc, update: &[u8], origin: &str) -> Result<(), String> {
-    let u = Update::decode_v1(update).map_err(|e| e.to_string())?;
+    let url = Update::decode_v1(update).map_err(|err| err.to_string())?;
     let mut txn = doc.transact_mut_with(origin);
-    txn.apply_update(u).map_err(|e| e.to_string())
+    txn.apply_update(url).map_err(|err| err.to_string())
 }
 
 pub fn encode_full(doc: &Doc) -> Vec<u8> {

@@ -51,7 +51,7 @@ pub fn os_name_problem(name: &str, windows: bool) -> Option<&'static str> {
     }
     if name
         .chars()
-        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 32)
+        .any(|client| matches!(client, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (client as u32) < 32)
     {
         return Some("invalid character");
     }
@@ -65,22 +65,22 @@ pub fn os_name_problem(name: &str, windows: bool) -> Option<&'static str> {
 impl Root {
     pub fn open(path: &Path) -> std::io::Result<Root> {
         let path = std::fs::canonicalize(path)?;
-        let mut b = GitignoreBuilder::new(&path);
-        let f = path.join(IGNORE_FILE);
-        if f.is_file() {
-            let _ = b.add(&f);
+        let mut bytes = GitignoreBuilder::new(&path);
+        let file = path.join(IGNORE_FILE);
+        if file.is_file() {
+            let _ = bytes.add(&file);
         }
-        let ignore = b.build().unwrap_or_else(|_| Gitignore::empty());
+        let ignore = bytes.build().unwrap_or_else(|_| Gitignore::empty());
         Ok(Root { path, ignore })
     }
 
     pub fn reload_ignore(&mut self) {
-        let mut b = GitignoreBuilder::new(&self.path);
-        let f = self.path.join(IGNORE_FILE);
-        if f.is_file() {
-            let _ = b.add(&f);
+        let mut bytes = GitignoreBuilder::new(&self.path);
+        let file = self.path.join(IGNORE_FILE);
+        if file.is_file() {
+            let _ = bytes.add(&file);
         }
-        self.ignore = b.build().unwrap_or_else(|_| Gitignore::empty());
+        self.ignore = bytes.build().unwrap_or_else(|_| Gitignore::empty());
     }
 
     pub fn is_ignored(&self, rel: &str, is_dir: bool) -> bool {
@@ -105,14 +105,14 @@ impl Root {
         let mut cur = self.path.clone();
         for comp in Path::new(&n).components() {
             match comp {
-                Component::Normal(c) => {
-                    let name = c.to_string_lossy();
+                Component::Normal(client) => {
+                    let name = client.to_string_lossy();
                     if let Some(why) = os_name_problem(&name, cfg!(windows)) {
                         return Err(PathError(format!("name not allowed on this OS: {why}")));
                     }
-                    cur.push(c);
-                    if let Ok(m) = std::fs::symlink_metadata(&cur)
-                        && m.file_type().is_symlink()
+                    cur.push(client);
+                    if let Ok(msg) = std::fs::symlink_metadata(&cur)
+                        && msg.file_type().is_symlink()
                     {
                         return Err(PathError("path goes through a symlink".into()));
                     }
@@ -125,37 +125,37 @@ impl Root {
 
     /// Relative path with `/` separators for an absolute path inside the root.
     pub fn rel(&self, abs: &Path) -> Option<String> {
-        let r = abs.strip_prefix(&self.path).ok()?;
-        let s: Vec<String> = r
+        let res = abs.strip_prefix(&self.path).ok()?;
+        let text: Vec<String> = res
             .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .map(|client| client.as_os_str().to_string_lossy().into_owned())
             .collect();
-        if s.is_empty() {
+        if text.is_empty() {
             None
         } else {
-            normalize_path(&s.join("/")).ok()
+            normalize_path(&text.join("/")).ok()
         }
     }
 
     pub fn stat(&self, rel: &str) -> Option<Stat> {
-        let p = self.resolve(rel).ok()?;
-        let m = std::fs::symlink_metadata(&p).ok()?;
-        if !m.is_file() {
+        let path = self.resolve(rel).ok()?;
+        let msg = std::fs::symlink_metadata(&path).ok()?;
+        if !msg.is_file() {
             return None;
         }
-        Some(stat_of(&m))
+        Some(stat_of(&msg))
     }
 
     pub fn read(&self, rel: &str) -> std::io::Result<Vec<u8>> {
-        let p = self
+        let path = self
             .resolve(rel)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        std::fs::read(p)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        std::fs::read(path)
     }
 
     pub fn read_string(&self, rel: &str) -> std::io::Result<String> {
-        let b = self.read(rel)?;
-        Ok(String::from_utf8_lossy(&b).into_owned())
+        let bytes = self.read(rel)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// All files under the root that are not ignored. Symlinks are skipped.
@@ -167,23 +167,23 @@ impl Root {
     }
 
     fn walk(&self, dir: &Path, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Ok(reader) = std::fs::read_dir(dir) else {
             return;
         };
-        for e in rd.flatten() {
-            let Ok(ft) = e.file_type() else { continue };
-            let path = e.path();
+        for err in reader.flatten() {
+            let Ok(file_type2) = err.file_type() else { continue };
+            let path = err.path();
             let Some(rel) = self.rel(&path) else { continue };
-            if ft.is_symlink() {
+            if file_type2.is_symlink() {
                 tracing::debug!(path = %rel, "skipping symlink");
                 continue;
             }
-            if ft.is_dir() {
+            if file_type2.is_dir() {
                 if rel == ".git" || rel == ".trash" || self.is_ignored(&rel, true) {
                     continue;
                 }
                 self.walk(&path, out);
-            } else if ft.is_file() && !self.is_ignored(&rel, false) {
+            } else if file_type2.is_file() && !self.is_ignored(&rel, false) {
                 out.push(rel);
             }
         }
@@ -193,12 +193,12 @@ impl Root {
     /// Returns the list of directories that this call created.
     pub fn write_atomic(&self, rel: &str, data: &[u8]) -> std::io::Result<Vec<String>> {
         let (target, dir, created) = self.prepare(rel)?;
-        let mode = std::fs::metadata(&target).ok().map(|m| m.permissions());
+        let mode = std::fs::metadata(&target).ok().map(|msg| msg.permissions());
         let tmp = tmp_name(&dir);
         let res = (|| {
             write_synced(&tmp, data)?;
-            if let Some(p) = mode {
-                std::fs::set_permissions(&tmp, p)?;
+            if let Some(path) = mode {
+                std::fs::set_permissions(&tmp, path)?;
             }
             std::fs::rename(&tmp, &target)
         })();
@@ -226,7 +226,7 @@ impl Root {
     fn prepare(&self, rel: &str) -> std::io::Result<(PathBuf, PathBuf, Vec<String>)> {
         let target = self
             .resolve(rel)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
         let dir = target
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?
@@ -246,37 +246,37 @@ impl Root {
             }
         }
         std::fs::create_dir_all(dir)?;
-        for d in missing.iter().rev() {
-            if let Some(r) = self.rel(d) {
-                created.push(r);
+        for data in missing.iter().rev() {
+            if let Some(res) = self.rel(data) {
+                created.push(res);
             }
         }
         Ok(created)
     }
 
     pub fn remove_file(&self, rel: &str) -> std::io::Result<()> {
-        let p = self
+        let path = self
             .resolve(rel)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        match std::fs::remove_file(p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        match std::fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
             _ => Ok(()),
         }
     }
 
     pub fn rename(&self, from: &str, to: &str) -> std::io::Result<Vec<String>> {
-        let a = self
+        let first = self
             .resolve(from)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let b = self
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        let bytes = self
             .resolve(to)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let dir = b
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        let dir = bytes
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?
             .to_path_buf();
         let created = self.mkdirs(&dir)?;
-        std::fs::rename(a, b)?;
+        std::fs::rename(first, bytes)?;
         Ok(created)
     }
 
@@ -289,8 +289,8 @@ impl Root {
             if !ours(&cur) {
                 break;
             }
-            let Ok(p) = self.resolve(&cur) else { break };
-            if p == self.path || std::fs::remove_dir(&p).is_err() {
+            let Ok(pth) = self.resolve(&cur) else { break };
+            if pth == self.path || std::fs::remove_dir(&pth).is_err() {
                 break;
             }
             removed.push(cur.clone());
@@ -305,36 +305,36 @@ fn tmp_name(dir: &Path) -> PathBuf {
 
 /// Creates the file, writes `data`, then calls `sync_all`.
 pub fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::create(path)?;
-    f.write_all(data)?;
-    f.sync_all()
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(data)?;
+    file.sync_all()
 }
 
-pub fn stat_of(m: &std::fs::Metadata) -> Stat {
-    let mtime_ms = m
+pub fn stat_of(msg: &std::fs::Metadata) -> Stat {
+    let mtime_ms = msg
         .modified()
         .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as i64);
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |dir| dir.as_millis() as i64);
     Stat {
         mtime_ms,
-        size: m.len(),
+        size: msg.len(),
     }
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        h.update(&buf[..n]);
+        hash.update(&buf[..n]);
     }
-    Ok(hex::encode(h.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 #[cfg(test)]
