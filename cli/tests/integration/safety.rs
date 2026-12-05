@@ -313,3 +313,57 @@ fn epoch_change_resets_index() {
         assert_eq!(b.read(&format!("c{i}.md")), Some(format!("c{i}\n")));
     }
 }
+
+fn find_state_db(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = find_state_db(&p) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == "state.db") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn bad_update_keeps_seq_and_blocks_snapshot() {
+    let s = Server::start_with(&[]);
+    let a = Dev::new(&s, "A");
+    a.write("n.md", "first\n");
+    a.once();
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    let (doc, good): (String, i64) = db
+        .query_row("SELECT doc_id, seq FROM docseq", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let bad = good + 1;
+    db.execute(
+        "INSERT INTO updates(doc_id, seq, data, created) VALUES(?1, ?2, ?3, 0)",
+        rusqlite::params![doc, bad, vec![7u8; 64]],
+    )
+    .unwrap();
+    db.execute("UPDATE docseq SET seq=?1 WHERE doc_id=?2", rusqlite::params![bad, doc])
+        .unwrap();
+    a.write("n.md", "first\nsecond\n");
+    a.once();
+    let top: i64 = db
+        .query_row("SELECT max(seq) FROM updates WHERE doc_id=?1", [&doc], |r| r.get(0))
+        .unwrap();
+    assert!(top > bad, "a valid update follows the bad one");
+
+    let b = Dev::new(&s, "B");
+    b.once();
+    let st = rusqlite::Connection::open(find_state_db(b.cfg.path()).expect("state.db")).unwrap();
+    let seq: i64 = st
+        .query_row("SELECT seq FROM docs WHERE doc=?1", [&doc], |r| r.get(0))
+        .unwrap();
+    assert!(seq < bad, "cursor {seq} must stay before the bad update {bad}");
+    let snaps: i64 = db
+        .query_row("SELECT count(*) FROM snapshots WHERE doc_id=?1", [&doc], |r| r.get(0))
+        .unwrap();
+    assert_eq!(snaps, 0, "no snapshot for a broken doc");
+}
