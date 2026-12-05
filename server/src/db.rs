@@ -54,7 +54,7 @@ impl Db {
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
         c.pragma_update(None, "journal_mode", "WAL")?;
-        c.pragma_update(None, "synchronous", "NORMAL")?;
+        c.pragma_update(None, "synchronous", "FULL")?;
         c.execute_batch(SCHEMA)?;
         Ok(Db(Mutex::new(c)))
     }
@@ -541,6 +541,16 @@ mod tests {
             deleted,
             rev: None,
         }
+    }
+
+    #[test]
+    fn open_uses_full_synchronous() {
+        let d = db();
+        let v: i64 = d
+            .c()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
     }
 
     #[test]
