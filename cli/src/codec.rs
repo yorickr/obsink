@@ -34,13 +34,13 @@ pub fn new_doc_for_client(client_id: u64) -> Doc {
 }
 
 /// Runs `f` and tells whether it changed the document.
-pub fn detect_change(doc: &Doc, file: impl FnOnce()) -> bool {
+pub fn detect_change(doc: &Doc, edit: impl FnOnce()) -> bool {
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let file_two = flag.clone();
     let sub = doc.observe_update_v1("detect", move |_, _| {
         file_two.store(true, std::sync::atomic::Ordering::SeqCst)
     });
-    file();
+    edit();
     drop(sub);
     flag.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -63,43 +63,43 @@ pub fn update_clients(update: &[u8]) -> Vec<u64> {
 
 /// Raises `acked` to the document state for the given remote clients.
 pub fn sv_advance_for(acked: &[u8], doc: &Doc, clients: &[u64], skip: u64) -> Vec<u8> {
-    let mut first = sv_decode(acked);
+    let mut merged = sv_decode(acked);
     let cur = doc_sv(doc);
     for client in clients {
         if *client == skip {
             continue;
         }
         let id = yrs::block::ClientID::new(*client);
-        let n = cur.get(&id);
-        if n > first.get(&id) {
-            first.set_max(id, n);
+        let clock = cur.get(&id);
+        if clock > merged.get(&id) {
+            merged.set_max(id, clock);
         }
     }
-    first.encode_v1()
+    merged.encode_v1()
 }
 
 pub fn utf16_len(text: &str) -> u32 {
     text.encode_utf16().count() as u32
 }
 
-pub fn cmp_utf16(first: &str, bytes: &str) -> std::cmp::Ordering {
-    first.encode_utf16().cmp(bytes.encode_utf16())
+pub fn cmp_utf16(first: &str, second: &str) -> std::cmp::Ordering {
+    first.encode_utf16().cmp(second.encode_utf16())
 }
 
-fn norm_f64(file: f64) -> Value {
-    if file.is_finite() && file.fract() == 0.0 && file.abs() <= 9007199254740991.0 {
-        Value::from(file as i64)
+fn norm_f64(value: f64) -> Value {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() <= 9007199254740991.0 {
+        Value::from(value as i64)
     } else {
-        serde_json::Number::from_f64(file).map_or(Value::Null, Value::Number)
+        serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
     }
 }
 
 /// Makes numbers look like JS numbers: integral floats become integers.
-pub fn norm_number(n: &serde_json::Number) -> Value {
-    if n.is_i64() || n.is_u64() {
-        Value::Number(n.clone())
+pub fn norm_number(number: &serde_json::Number) -> Value {
+    if number.is_i64() || number.is_u64() {
+        Value::Number(number.clone())
     } else {
-        norm_f64(n.as_f64().unwrap_or(0.0))
+        norm_f64(number.as_f64().unwrap_or(0.0))
     }
 }
 
@@ -111,17 +111,17 @@ fn is_array_index(key: &str) -> Option<u64> {
     {
         return None;
     }
-    let n: u64 = key.parse().ok()?;
-    (n < 4_294_967_295).then_some(n)
+    let index: u64 = key.parse().ok()?;
+    (index < 4_294_967_295).then_some(index)
 }
 
 /// Puts keys in the order JS gives an object: integer-like keys ascending, then the rest in insertion order.
 pub fn js_order(val: Value) -> Value {
     match val {
-        Value::Object(other2) => {
+        Value::Object(fields) => {
             let mut ints: Vec<(u64, String, Value)> = Vec::new();
             let mut rest: Vec<(String, Value)> = Vec::new();
-            for (key, val) in other2 {
+            for (key, val) in fields {
                 let val = js_order(val);
                 match is_array_index(&key) {
                     Some(n) => ints.push((n, key, val)),
@@ -144,21 +144,21 @@ pub fn js_order(val: Value) -> Value {
     }
 }
 
-pub fn any_to_json(first: &Any) -> Value {
-    match first {
+pub fn any_to_json(any: &Any) -> Value {
+    match any {
         Any::Null | Any::Undefined => Value::Null,
-        Any::Bool(bytes) => Value::Bool(*bytes),
+        Any::Bool(second) => Value::Bool(*second),
         Any::Number(Number::Int(i)) => Value::from(*i),
         Any::Number(Number::Float(file)) => norm_f64(*file),
         Any::String(text) => Value::String(text.to_string()),
         Any::Buffer(_) => Value::Null,
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
-        Any::Map(msg) => {
-            let mut keys: Vec<&String> = msg.keys().collect();
-            keys.sort_by(|first, bytes| cmp_utf16(first, bytes));
+        Any::Map(fields) => {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort_by(|any, second| cmp_utf16(any, second));
             Value::Object(
                 keys.into_iter()
-                    .map(|key| (key.clone(), any_to_json(&msg[key])))
+                    .map(|key| (key.clone(), any_to_json(&fields[key])))
                     .collect(),
             )
         }
@@ -177,9 +177,9 @@ pub fn json_to_any(val: &Value) -> Any {
         Value::String(text) => Any::String(Arc::from(text.as_str())),
         Value::Array(first) => Any::Array(first.iter().map(json_to_any).collect::<Vec<_>>().into()),
         Value::Object(other) => {
-            let msg: HashMap<String, Any> =
+            let fields: HashMap<String, Any> =
                 other.iter().map(|(key, val)| (key.clone(), json_to_any(val))).collect();
-            Any::Map(Arc::new(msg))
+            Any::Map(Arc::new(fields))
         }
     }
 }
@@ -187,7 +187,7 @@ pub fn json_to_any(val: &Value) -> Any {
 pub fn out_to_json<T: ReadTxn>(txn: &T, out: &Out) -> Value {
     match out {
         Out::Any(first) => any_to_json(first),
-        Out::YMap(msg) => Value::Object(map_to_object(txn, msg)),
+        Out::YMap(inner) => Value::Object(map_to_object(txn, inner)),
         _ => Value::Null,
     }
 }
@@ -232,11 +232,11 @@ pub fn apply_text_diff(txn: &mut TransactionMut, text: &TextRef, next: &str) -> 
     let mut pos = 0u32;
     for chunk in dissimilar::diff(&prev, next) {
         match chunk {
-            dissimilar::Chunk::Equal(time) => pos += utf16_len(time),
-            dissimilar::Chunk::Delete(time) => text.remove_range(txn, pos, utf16_len(time)),
-            dissimilar::Chunk::Insert(time) => {
-                text.insert(txn, pos, time);
-                pos += utf16_len(time);
+            dissimilar::Chunk::Equal(removed) => pos += utf16_len(removed),
+            dissimilar::Chunk::Delete(removed) => text.remove_range(txn, pos, utf16_len(removed)),
+            dissimilar::Chunk::Insert(removed) => {
+                text.insert(txn, pos, removed);
+                pos += utf16_len(removed);
             }
         }
     }
@@ -256,9 +256,9 @@ pub fn sv_decode(bytes: &[u8]) -> StateVector {
 }
 
 pub fn sv_merge(bytes: &[u8], data: &StateVector) -> Vec<u8> {
-    let mut msg = sv_decode(bytes);
-    msg.merge(data.clone());
-    msg.encode_v1()
+    let mut vector = sv_decode(bytes);
+    vector.merge(data.clone());
+    vector.encode_v1()
 }
 
 pub fn update_sv(update: &[u8]) -> StateVector {

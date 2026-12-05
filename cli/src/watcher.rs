@@ -64,15 +64,15 @@ pub fn start(root: Arc<Root>, sender: UnboundedSender<FsEvent>) -> Result<Handle
     let mut deb = new_debouncer(
         Duration::from_millis(300),
         None,
-        move |res: DebounceEventResult| match res {
+        move |outcome: DebounceEventResult| match outcome {
             Ok(events) => {
-                for err in map_events(&res_two, events) {
-                    let _ = sender.send(err);
+                for event in map_events(&res_two, events) {
+                    let _ = sender.send(event);
                 }
             }
             Err(errs) => {
-                for err in errs {
-                    tracing::warn!("watch error: {err}");
+                for event in errs {
+                    tracing::warn!("watch error: {event}");
                 }
                 let _ = sender.send(FsEvent::Rescan);
             }

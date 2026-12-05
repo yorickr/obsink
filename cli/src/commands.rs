@@ -193,14 +193,14 @@ pub async fn login(cfg: &Config, server: &str, name: Option<String>) -> Result<(
             code: 4,
             msg: format!("server unreachable: {err:#}"),
         })?;
-    let Some(other) = conf.oidc else {
+    let Some(oidc_conf) = conf.oidc else {
         return fatal(
             1,
             "this server has no OpenID Connect login. Use `obsink pair`.",
         );
     };
     let http = crate::auth::http_client();
-    let (oidc, tokens) = idp_login(&http, &other.issuer, &other.client_id, &other.scopes)
+    let (oidc, tokens) = idp_login(&http, &oidc_conf.issuer, &oidc_conf.client_id, &oidc_conf.scopes)
         .await
         .map_err(|err| Fatal {
             code: 1,
@@ -400,15 +400,15 @@ async fn shutdown_signal(sender: watch::Sender<bool>) {
     let _ = sender.send(true);
 }
 
-pub async fn sync(cfg: &Config, first: SyncArgs) -> Result<()> {
+pub async fn sync(cfg: &Config, args: SyncArgs) -> Result<()> {
     let opts = SyncOpts {
-        once: first.once,
-        yes: first.yes,
-        allow_mass_delete: first.allow_mass_delete,
-        parallel: first.parallel,
+        once: args.once,
+        yes: args.yes,
+        allow_mass_delete: args.allow_mass_delete,
+        parallel: args.parallel,
         action: None,
     };
-    run_sync(cfg, &first.folder, opts).await
+    run_sync(cfg, &args.folder, opts).await
 }
 
 async fn run_sync(cfg: &Config, folder: &Path, opts: SyncOpts) -> Result<()> {
@@ -442,8 +442,8 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
         return Ok(());
     }
     let running = try_lock(dir)?.is_none();
-    let text = Store::open(&db)?;
-    let state = text
+    let store = Store::open(&db)?;
+    let state = store
         .meta_get("conn_state")?
         .unwrap_or_else(|| "unknown".into());
     println!(
@@ -454,7 +454,7 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
             "not running".to_string()
         }
     );
-    let last = text.meta_int("last_sync_ms")?;
+    let last = store.meta_int("last_sync_ms")?;
     println!(
         "  last sync:   {}",
         if last > 0 {
@@ -463,13 +463,13 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
             "never".to_string()
         }
     );
-    let files = text.files()?.iter().filter(|file| !file.deleted).count();
+    let files = store.files()?.iter().filter(|file| !file.deleted).count();
     println!("  files:       {files}");
     println!(
         "  pending:     {}",
-        text.count_pending()? + text.count_dirty_docs()?
+        store.count_pending()? + store.count_dirty_docs()?
     );
-    let old: Vec<String> = text
+    let old: Vec<String> = store
         .old_copies()?
         .into_iter()
         .filter(|path| folder.join(path).exists())
@@ -496,7 +496,7 @@ pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
     println!("server:  {}", pairing.server);
     println!("device:  {}", pairing.device_name);
     match &pairing.oidc {
-        Some(other) => println!("login:   oidc ({})", other.issuer),
+        Some(oidc_conf) => println!("login:   oidc ({})", oidc_conf.issuer),
         None => println!("login:   {}", pairing.method),
     }
     match cfg.master_key() {
@@ -525,7 +525,7 @@ fn locate(cfg: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
         while !cur.exists() {
             tail.push(cur.file_name().ok_or_else(|| anyhow!("bad path"))?);
             cur = match cur.parent() {
-                Some(pth) if !pth.as_os_str().is_empty() => pth,
+                Some(found) if !found.as_os_str().is_empty() => found,
                 _ => Path::new("."),
             };
             if cur == Path::new(".") {
@@ -533,8 +533,8 @@ fn locate(cfg: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
             }
         }
         let mut abs = std::fs::canonicalize(cur)?;
-        for time in tail.iter().rev() {
-            abs.push(time);
+        for part in tail.iter().rev() {
+            abs.push(part);
         }
         abs
     };
@@ -562,7 +562,7 @@ async fn open_session(cfg: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>)> 
     let res = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(event) = receiver.recv().await {
             match event {
-                Event::Connected(client, ..) => return Some(client),
+                Event::Connected(conn, ..) => return Some(conn),
                 Event::ConnectFailed(_) => return None,
                 _ => {}
             }
@@ -571,9 +571,9 @@ async fn open_session(cfg: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>)> 
     })
     .await;
     match res {
-        Ok(Some(client)) => {
+        Ok(Some(conn)) => {
             tokio::spawn(async move { while receiver.recv().await.is_some() {} });
-            Ok((client, stop_tx))
+            Ok((conn, stop_tx))
         }
         _ => {
             let _ = stop_tx.send(true);
@@ -590,7 +590,7 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
     let rec = store
         .files()?
         .into_iter()
-        .find(|func| !func.deleted && paths::fold_path(&func.path) == paths::fold_path(&n))
+        .find(|candidate| !candidate.deleted && paths::fold_path(&candidate.path) == paths::fold_path(&n))
         .ok_or_else(|| Fatal {
             code: 1,
             msg: "file is not synced".into(),
@@ -606,13 +606,13 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
             println!("no older versions");
         }
         println!("{:>8}  {:<24} {:>10}  device", "rev", "time", "size");
-        for val in list {
+        for version in list {
             println!(
                 "{:>8}  {:<24} {:>10}  {}",
-                val.rev,
-                fmt_utc(val.created),
-                val.size,
-                val.device.unwrap_or_default()
+                version.rev,
+                fmt_utc(version.created),
+                version.size,
+                version.device.unwrap_or_default()
             );
         }
         return Ok(());
@@ -620,13 +620,13 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
     let list = list_versions(&conn, &rec.file).await;
     let _ = stop.send(true);
     let mut list = list?;
-    list.sort_by_key(|val| val.upto);
+    list.sort_by_key(|version| version.upto);
     if list.is_empty() {
         println!("no saved versions yet");
     }
     println!("{:>8}  {:<24} {:>10}", "version", "time", "size");
-    for val in list {
-        println!("{:>8}  {:<24} {:>10}", val.upto, fmt_utc(val.created), val.size);
+    for version in list {
+        println!("{:>8}  {:<24} {:>10}", version.upto, fmt_utc(version.created), version.size);
     }
     Ok(())
 }
@@ -704,12 +704,12 @@ fn pending_conflicts(dir: &Path) -> Result<Vec<(crate::store::ConflictRow, Optio
     Ok(store
         .conflicts()?
         .into_iter()
-        .map(|client| {
+        .map(|row| {
             let mine = files
                 .iter()
-                .find(|func| func.file == client.file && !func.deleted)
-                .map(|func| func.path.clone());
-            (client, mine)
+                .find(|rec| rec.file == row.file && !rec.deleted)
+                .map(|rec| rec.path.clone());
+            (row, mine)
         })
         .collect())
 }
@@ -721,10 +721,10 @@ pub async fn conflicts_list(cfg: &Config, folder: Option<PathBuf>) -> Result<()>
     if list.is_empty() {
         println!("no pending conflicts");
     }
-    for (client, mine) in list {
+    for (row, mine) in list {
         match mine {
-            Some(msg) => println!("{}  (conflict copy: {msg})", client.orig_path),
-            None => println!("{}  (conflict copy is gone)", client.orig_path),
+            Some(copy) => println!("{}  (conflict copy: {copy})", row.orig_path),
+            None => println!("{}  (conflict copy is gone)", row.orig_path),
         }
     }
     Ok(())
@@ -733,10 +733,10 @@ pub async fn conflicts_list(cfg: &Config, folder: Option<PathBuf>) -> Result<()>
 pub async fn conflicts_diff(cfg: &Config, path: &Path) -> Result<()> {
     let (folder, dir, rel) = locate(cfg, path)?;
     let key = paths::fold_path(&paths::normalize_path(&rel).map_err(|_| anyhow!("bad path"))?);
-    let (client, mine) = pending_conflicts(&dir)?
+    let (row, mine) = pending_conflicts(&dir)?
         .into_iter()
-        .find(|(client, mine)| {
-            paths::fold_path(&client.orig_path) == key
+        .find(|(row, mine)| {
+            paths::fold_path(&row.orig_path) == key
                 || mine.as_ref().is_some_and(|meta| paths::fold_path(meta) == key)
         })
         .ok_or_else(|| Fatal {
@@ -747,25 +747,25 @@ pub async fn conflicts_diff(cfg: &Config, path: &Path) -> Result<()> {
         code: 1,
         msg: "the conflict copy is gone".into(),
     })?;
-    let theirs = std::fs::read(folder.join(&client.orig_path))?;
+    let theirs = std::fs::read(folder.join(&row.orig_path))?;
     let ours = std::fs::read(folder.join(&mine))?;
     let (Ok(theirs), Ok(ours)) = (
         String::from_utf8(theirs.clone()),
         String::from_utf8(ours.clone()),
     ) else {
-        println!("--- {} (theirs, {} bytes)", client.orig_path, theirs.len());
+        println!("--- {} (theirs, {} bytes)", row.orig_path, theirs.len());
         println!("+++ {mine} (mine, {} bytes)", ours.len());
         println!("binary files differ");
         return Ok(());
     };
-    println!("--- {} (theirs)", client.orig_path);
+    println!("--- {} (theirs)", row.orig_path);
     println!("+++ {mine} (mine)");
     print!("{}", line_diff(&theirs, &ours));
     Ok(())
 }
 
 /// Line diff as ` `, `-` and `+` lines. Each distinct line becomes one private-use character.
-fn line_diff(first: &str, bytes: &str) -> String {
+fn line_diff(first: &str, second: &str) -> String {
     const BASE: u32 = 0xF0000;
     fn enc(time: &str, ids: &mut HashMap<String, char>, lines: &mut Vec<String>) -> String {
         time.split_inclusive('\n')
@@ -780,7 +780,7 @@ fn line_diff(first: &str, bytes: &str) -> String {
     let mut ids = HashMap::new();
     let mut lines = Vec::new();
     let entry_a = enc(first, &mut ids, &mut lines);
-    let entry_b = enc(bytes, &mut ids, &mut lines);
+    let entry_b = enc(second, &mut ids, &mut lines);
     let mut out = String::new();
     for chunk in dissimilar::diff(&entry_a, &entry_b) {
         let (mark, text) = match chunk {
@@ -788,8 +788,8 @@ fn line_diff(first: &str, bytes: &str) -> String {
             dissimilar::Chunk::Delete(time2) => ('-', time2),
             dissimilar::Chunk::Insert(time2) => ('+', time2),
         };
-        for client in text.chars() {
-            let line = &lines[(client as u32 - BASE) as usize];
+        for chr in text.chars() {
+            let line = &lines[(chr as u32 - BASE) as usize];
             out.push(mark);
             out.push_str(line);
             if !line.ends_with('\n') {
@@ -824,7 +824,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Cmd::Pair { server, code, name } => pair(&cfg, &server, &code, name).await,
         Cmd::Login { server, name } => login(&cfg, &server, name).await,
         Cmd::Unlock { passphrase_stdin } => unlock(&cfg, passphrase_stdin).await,
-        Cmd::Sync(first) => sync(&cfg, first).await,
+        Cmd::Sync(args) => sync(&cfg, args).await,
         Cmd::Status { folder } => status(&cfg, folder).await,
         Cmd::History { path } => history(&cfg, &path).await,
         Cmd::Log {

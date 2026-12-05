@@ -26,8 +26,8 @@ fn is_obj(val: &Value) -> bool {
 
 // ---------- map <-> object ----------
 
-pub fn json_equal(first: &Value, bytes: &Value) -> bool {
-    first == bytes
+pub fn json_equal(first: &Value, second: &Value) -> bool {
+    first == second
 }
 
 pub fn sync_object_into_map(txn: &mut TransactionMut, map: &MapRef, obj: &Obj) {
@@ -39,15 +39,15 @@ pub fn sync_object_into_map(txn: &mut TransactionMut, map: &MapRef, obj: &Obj) {
     }
     for (key, val) in obj {
         let cur = map.get(txn, key);
-        if let Value::Object(other) = val {
-            if let Some(Out::YMap(msg)) = cur {
-                sync_object_into_map(txn, &msg, other);
+        if let Value::Object(fields) = val {
+            if let Some(Out::YMap(inner)) = cur {
+                sync_object_into_map(txn, &inner, fields);
             } else {
-                let msg = map.insert(txn, key.as_str(), MapPrelim::default());
-                sync_object_into_map(txn, &msg, other);
+                let inner = map.insert(txn, key.as_str(), MapPrelim::default());
+                sync_object_into_map(txn, &inner, fields);
             }
         } else {
-            let same = matches!(&cur, Some(Out::Any(first)) if json_equal(&any_to_json(first), val));
+            let same = matches!(&cur, Some(Out::Any(any)) if json_equal(&any_to_json(any), val));
             if !same {
                 map.insert(txn, key.as_str(), json_to_any(val));
             }
@@ -60,14 +60,14 @@ pub fn order_like(value: &Value, hint: Option<&Value>, top_order: &[String]) -> 
         return value.clone();
     };
     let empty = Obj::new();
-    let hash = match hint {
-        Some(Value::Object(hash)) => hash,
+    let hint_value = match hint {
+        Some(Value::Object(hint_value)) => hint_value,
         _ => &empty,
     };
     let mut out = Obj::new();
-    for key in hash.keys() {
+    for key in hint_value.keys() {
         if let Some(val) = obj.get(key) {
-            out.insert(key.clone(), order_like(val, hash.get(key), &[]));
+            out.insert(key.clone(), order_like(val, hint_value.get(key), &[]));
         }
     }
     for key in top_order {
@@ -78,7 +78,7 @@ pub fn order_like(value: &Value, hint: Option<&Value>, top_order: &[String]) -> 
         }
     }
     let mut rest: Vec<&String> = obj.keys().filter(|key| !out.contains_key(*key)).collect();
-    rest.sort_by(|first, bytes| cmp_utf16(first, bytes));
+    rest.sort_by(|first, second| cmp_utf16(first, second));
     for key in rest {
         out.insert(key.clone(), order_like(&obj[key], None, &[]));
     }
@@ -117,12 +117,12 @@ fn sync_order(txn: &mut TransactionMut, arr: &ArrayRef, keys: &[String]) {
 
 fn set_root(txn: &mut TransactionMut, map: &MapRef, val: &Value) {
     match val {
-        Value::Object(other) => {
+        Value::Object(fields) => {
             map.remove(txn, "$set");
             map.remove(txn, "$root");
-            sync_object_into_map(txn, map, other);
+            sync_object_into_map(txn, map, fields);
         }
-        Value::Array(first) if first.iter().all(|x| x.is_string()) => {
+        Value::Array(items) if items.iter().all(|x| x.is_string()) => {
             let others: Vec<String> = map
                 .keys(txn)
                 .filter(|key| *key != "$set")
@@ -135,7 +135,7 @@ fn set_root(txn: &mut TransactionMut, map: &MapRef, val: &Value) {
                 Some(Out::YMap(msg)) => msg,
                 _ => map.insert(txn, "$set", MapPrelim::default()),
             };
-            let want: Vec<&str> = first.iter().filter_map(|x| x.as_str()).collect();
+            let want: Vec<&str> = items.iter().filter_map(|x| x.as_str()).collect();
             let have: Vec<String> = set.keys(txn).map(|key| key.to_string()).collect();
             for key in have {
                 if !want.contains(&key.as_str()) {
@@ -157,7 +157,7 @@ fn set_root(txn: &mut TransactionMut, map: &MapRef, val: &Value) {
             for key in others {
                 map.remove(txn, &key);
             }
-            let same = matches!(map.get(txn, "$root"), Some(Out::Any(first)) if any_to_json(&first) == *val);
+            let same = matches!(map.get(txn, "$root"), Some(Out::Any(items)) if any_to_json(&items) == *val);
             if !same {
                 map.insert(txn, "$root", json_to_any(val));
             }
@@ -173,21 +173,21 @@ fn get_root<T: ReadTxn>(
 ) -> Value {
     if let Some(Out::YMap(set)) = map.get(txn, "$set") {
         let keys: Vec<String> = set.keys(txn).map(|key| key.to_string()).collect();
-        let hash: Vec<String> = match hint {
-            Some(Value::Array(first)) => first
+        let hint_keys: Vec<String> = match hint {
+            Some(Value::Array(any)) => any
                 .iter()
                 .filter_map(|x| x.as_str().map(String::from))
                 .collect(),
             _ => Vec::new(),
         };
-        let mut out: Vec<String> = hash.iter().filter(|key| keys.contains(key)).cloned().collect();
-        let mut rest: Vec<String> = keys.into_iter().filter(|key| !hash.contains(key)).collect();
-        rest.sort_by(|first, bytes| cmp_utf16(first, bytes));
+        let mut out: Vec<String> = hint_keys.iter().filter(|key| keys.contains(key)).cloned().collect();
+        let mut rest: Vec<String> = keys.into_iter().filter(|key| !hint_keys.contains(key)).collect();
+        rest.sort_by(|any, second| cmp_utf16(any, second));
         out.extend(rest);
         return Value::Array(out.into_iter().map(Value::String).collect());
     }
-    if let Some(Out::Any(first)) = map.get(txn, "$root") {
-        return any_to_json(&first);
+    if let Some(Out::Any(any)) = map.get(txn, "$root") {
+        return any_to_json(&any);
     }
     order_like(&Value::Object(map_to_object(txn, map)), hint, top_order)
 }
@@ -213,7 +213,7 @@ pub fn parse_yaml(text: &str) -> Result<Value, ParseError> {
             Yaml::String(text) => Value::String(text.clone()),
             Yaml::Array(first) => Value::Array(first.iter().map(conv).collect::<Result<_, _>>()?),
             Yaml::Hash(hash) => {
-                let mut msg = Obj::new();
+                let mut out = Obj::new();
                 for (kid, val) in hash {
                     let key = match kid {
                         Yaml::String(text) => text.clone(),
@@ -223,9 +223,9 @@ pub fn parse_yaml(text: &str) -> Result<Value, ParseError> {
                         Yaml::Null => "null".into(),
                         _ => return Err(ParseError),
                     };
-                    msg.insert(key, conv(val)?);
+                    out.insert(key, conv(val)?);
                 }
-                Value::Object(msg)
+                Value::Object(out)
             }
             Yaml::BadValue => return Err(ParseError),
         })
@@ -249,11 +249,11 @@ fn to_ys(val: &Value) -> yaml_splice::Value {
         Value::String(text) => yaml_splice::Value::Str(text.clone()),
         Value::Array(first) => yaml_splice::Value::Seq(first.iter().map(to_ys).collect()),
         Value::Object(other) => {
-            let mut msg = Mapping::new();
+            let mut mapping = Mapping::new();
             for (key, val) in other {
-                msg.insert(key.clone(), to_ys(val));
+                mapping.insert(key.clone(), to_ys(val));
             }
-            yaml_splice::Value::Map(msg)
+            yaml_splice::Value::Map(mapping)
         }
     }
 }
@@ -298,8 +298,8 @@ pub fn patch_yaml(inner_hint: Option<&str>, obj: &Obj) -> String {
         &edits,
         &EditOptions::default().case_sensitive(true),
     ) {
-        Ok(other) => {
-            let out = String::from_utf8(other.bytes).unwrap_or_default();
+        Ok(fields) => {
+            let out = String::from_utf8(fields.bytes).unwrap_or_default();
             if out.ends_with('\n') || out.is_empty() {
                 out
             } else {
@@ -330,11 +330,11 @@ pub fn split_note(text: &str) -> NoteSplit {
         inner: String::new(),
         body: text.to_string(),
     };
-    let Some(msg) = FM_RE.captures(text) else {
+    let Some(caps) = FM_RE.captures(text) else {
         return plain();
     };
-    let whole = msg.get(0).unwrap();
-    let inner = msg.get(1).map_or("", |x| x.as_str()).to_string();
+    let whole = caps.get(0).unwrap();
+    let inner = caps.get(1).map_or("", |x| x.as_str()).to_string();
     let rest = text[whole.end()..].to_string();
     if inner.trim().is_empty() {
         return NoteSplit {
@@ -375,29 +375,29 @@ pub fn note_fm_block(doc: &Doc, current_block: &str) -> String {
     } else {
         Some(split_note(current_block))
     };
-    if let Some(hash) = &hint
-        && hash.front_matter.as_ref() == Some(&obj)
+    if let Some(hint_split) = &hint
+        && hint_split.front_matter.as_ref() == Some(&obj)
     {
         return current_block.to_string();
     }
     if obj.is_empty() {
         return String::new();
     }
-    let hint_fm = hint.as_ref().and_then(|hash| hash.front_matter.clone()).map(Value::Object);
+    let hint_fm = hint.as_ref().and_then(|hint_split| hint_split.front_matter.clone()).map(Value::Object);
     let ordered = order_like(&Value::Object(obj), hint_fm.as_ref(), &order);
     let Value::Object(ordered) = ordered else {
         unreachable!()
     };
     let inner_hint = hint
         .as_ref()
-        .filter(|hash| hash.front_matter.is_some())
-        .map(|hash| hash.inner.as_str());
+        .filter(|hint_split| hint_split.front_matter.is_some())
+        .map(|hint_split| hint_split.inner.as_str());
     format!("---\n{}---\n", patch_yaml(inner_hint, &ordered))
 }
 
 fn apply_note(doc: &Doc, text: &str, origin: &str) -> bool {
-    let string = split_note(text);
-    let fm_obj = string.front_matter.clone().unwrap_or_default();
+    let split = split_note(text);
+    let fm_obj = split.front_matter.clone().unwrap_or_default();
     let keys: Vec<String> = fm_obj.keys().cloned().collect();
     let (fm_map, fm_order, body) = (
         doc.get_or_insert_map("fm"),
@@ -407,12 +407,12 @@ fn apply_note(doc: &Doc, text: &str, origin: &str) -> bool {
     let mut txn = doc.transact_mut_with(origin);
     sync_object_into_map(&mut txn, &fm_map, &fm_obj);
     sync_order(&mut txn, &fm_order, &keys);
-    apply_text_diff(&mut txn, &body, &string.body);
+    apply_text_diff(&mut txn, &body, &split.body);
     true
 }
 
 fn render_note(doc: &Doc, hint: Option<&str>) -> String {
-    let cur = hint.map_or(String::new(), |hash| hash[..split_note(hash).fm_len].to_string());
+    let cur = hint.map_or(String::new(), |block| block[..split_note(block).fm_len].to_string());
     let body_ref = doc.get_or_insert_text("body");
     let body = body_ref.get_string(&doc.transact());
     note_fm_block(doc, &cur) + &body
@@ -437,16 +437,16 @@ fn apply_canvas(doc: &Doc, raw: &str, origin: &str) -> bool {
         let mut ids = std::collections::HashSet::new();
         if let Some(Value::Array(items)) = list {
             for item in items {
-                let Value::Object(other) = &item else { continue };
-                let Some(Value::String(id)) = other.get("id") else {
+                let Value::Object(fields) = &item else { continue };
+                let Some(Value::String(id)) = fields.get("id") else {
                     continue;
                 };
                 ids.insert(id.clone());
-                let msg = match map.get(&txn, id) {
-                    Some(Out::YMap(msg)) => msg,
+                let inner = match map.get(&txn, id) {
+                    Some(Out::YMap(inner)) => inner,
                     _ => map.insert(&mut txn, id.as_str(), MapPrelim::default()),
                 };
-                sync_object_into_map(&mut txn, &msg, other);
+                sync_object_into_map(&mut txn, &inner, fields);
             }
         }
         let have: Vec<String> = map.keys(&txn).map(|key| key.to_string()).collect();
@@ -597,9 +597,9 @@ fn indent_of(hint: Option<&str>) -> Vec<u8> {
     static INDENT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\[{]\r?\n([ \t]+)\S").unwrap());
     match hint {
         None | Some("") => b"  ".to_vec(),
-        Some(hash) => match INDENT_RE.captures(hash) {
-            Some(msg) => msg[1].as_bytes().iter().take(10).copied().collect(),
-            None if hash.contains('\n') => b"  ".to_vec(),
+        Some(hint_text) => match INDENT_RE.captures(hint_text) {
+            Some(caps) => caps[1].as_bytes().iter().take(10).copied().collect(),
+            None if hint_text.contains('\n') => b"  ".to_vec(),
             None => Vec::new(),
         },
     }
@@ -652,19 +652,19 @@ pub fn js_float(file: f64) -> String {
     yaml_splice::value::js_float_to_string(file)
 }
 
-pub fn json_stringify(bytes: &Value, indent: &[u8]) -> String {
+pub fn json_stringify(value: &Value, indent: &[u8]) -> String {
     if indent.is_empty() {
-        return serde_json::to_string(bytes).unwrap();
+        return serde_json::to_string(value).unwrap();
     }
     let mut buf = Vec::new();
     let fmt = JsFormatter(serde_json::ser::PrettyFormatter::with_indent(indent));
     let mut ser = serde_json::Serializer::with_formatter(&mut buf, fmt);
-    serde::Serialize::serialize(bytes, &mut ser).unwrap();
+    serde::Serialize::serialize(value, &mut ser).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
 fn render_data(doc: &Doc, format: Format, hint: Option<&str>) -> String {
-    let hash_value = hint.and_then(|hash| parse_data_hint(format, hash));
+    let hash_value = hint.and_then(|text| parse_data_hint(format, text));
     let (root, root_order) = (
         doc.get_or_insert_map("root"),
         doc.get_or_insert_array("rootOrder"),
@@ -675,14 +675,14 @@ fn render_data(doc: &Doc, format: Format, hint: Option<&str>) -> String {
     drop(txn);
     if format == Format::Json {
         let out = json_stringify(&val, &indent_of(hint));
-        return if hint.is_some_and(|hash| hash.ends_with('\n')) {
+        return if hint.is_some_and(|text| text.ends_with('\n')) {
             out + "\n"
         } else {
             out
         };
     }
-    if let (Value::Object(other), Some(Value::Object(_))) = (&val, &hash_value) {
-        return patch_yaml(hint, other);
+    if let (Value::Object(fields), Some(Value::Object(_))) = (&val, &hash_value) {
+        return patch_yaml(hint, fields);
     }
     yaml_fresh(&val)
 }
@@ -744,14 +744,14 @@ pub fn merge_data(format: Format, remote: &str, local: &str) -> Option<String> {
     if !matches!(format, Format::Json | Format::Yaml) {
         return None;
     }
-    let (res, line) = (
+    let (remote_value, line) = (
         parse_data(format, remote).ok()?,
         parse_data(format, local).ok()?,
     );
-    if !res.is_object() || !line.is_object() {
+    if !remote_value.is_object() || !line.is_object() {
         return None;
     }
-    let val = merge_values(res, line);
+    let val = merge_values(remote_value, line);
     if format == Format::Json {
         let out = json_stringify(&val, &indent_of(Some(local)));
         return Some(if local.ends_with('\n') {
@@ -774,21 +774,21 @@ pub fn device_local_keys(path: &str) -> &'static [&'static str] {
 
 fn json_object(raw: &str) -> Option<Obj> {
     match serde_json::from_str::<Value>(raw).ok()? {
-        Value::Object(other) => Some(other),
+        Value::Object(fields) => Some(fields),
         _ => None,
     }
 }
 
 fn strip_local_keys(path: &str, raw: &str) -> Option<String> {
     let keys = device_local_keys(path);
-    let mut other = json_object(raw)?;
-    if !keys.iter().any(|key| other.contains_key(*key)) {
+    let mut fields = json_object(raw)?;
+    if !keys.iter().any(|key| fields.contains_key(*key)) {
         return None;
     }
     for key in keys {
-        other.shift_remove(*key);
+        fields.shift_remove(*key);
     }
-    let out = json_stringify(&Value::Object(other), &indent_of(Some(raw)));
+    let out = json_stringify(&Value::Object(fields), &indent_of(Some(raw)));
     Some(if raw.ends_with('\n') { out + "\n" } else { out })
 }
 
@@ -797,20 +797,20 @@ fn keep_local_keys(path: &str, rendered: String, disk: Option<&str>) -> String {
     if keys.is_empty() {
         return rendered;
     }
-    let Some(mut other) = json_object(&rendered) else {
+    let Some(mut fields) = json_object(&rendered) else {
         return rendered;
     };
     let mine = disk.and_then(json_object).unwrap_or_default();
     let mut changed = false;
     for key in keys {
-        match (mine.get(*key), other.get(*key)) {
+        match (mine.get(*key), fields.get(*key)) {
             (Some(val), Some(w)) if val == w => {}
             (Some(val), _) => {
-                other.insert((*key).to_string(), val.clone());
+                fields.insert((*key).to_string(), val.clone());
                 changed = true;
             }
             (None, Some(_)) => {
-                other.shift_remove(*key);
+                fields.shift_remove(*key);
                 changed = true;
             }
             (None, None) => {}
@@ -819,8 +819,8 @@ fn keep_local_keys(path: &str, rendered: String, disk: Option<&str>) -> String {
     if !changed {
         return rendered;
     }
-    let out = json_stringify(&Value::Object(other), &indent_of(disk.or(Some(&rendered))));
-    if disk.or(Some(&rendered)).is_some_and(|hash| hash.ends_with('\n')) {
+    let out = json_stringify(&Value::Object(fields), &indent_of(disk.or(Some(&rendered))));
+    if disk.or(Some(&rendered)).is_some_and(|text| text.ends_with('\n')) {
         out + "\n"
     } else {
         out
@@ -840,24 +840,24 @@ pub fn render_file_at(doc: &Doc, path: &str, format: Format, hint: Option<&str>)
     keep_local_keys(path, render_file(doc, format, hint), hint)
 }
 
-pub fn content_equal(format: Format, first: &str, bytes: &str) -> bool {
-    if first == bytes {
+pub fn content_equal(format: Format, first: &str, second: &str) -> bool {
+    if first == second {
         return true;
     }
     match format {
         Format::Md => {
-            let (x, y) = (split_note(first), split_note(bytes));
-            x.body == y.body && x.front_matter.unwrap_or_default() == y.front_matter.unwrap_or_default()
+            let (left, right) = (split_note(first), split_note(second));
+            left.body == right.body && left.front_matter.unwrap_or_default() == right.front_matter.unwrap_or_default()
         }
         Format::Canvas | Format::Json => match (
             serde_json::from_str::<Value>(first),
-            serde_json::from_str::<Value>(bytes),
+            serde_json::from_str::<Value>(second),
         ) {
-            (Ok(x), Ok(y)) => js_order(x) == js_order(y),
+            (Ok(left), Ok(right)) => js_order(left) == js_order(right),
             _ => false,
         },
-        Format::Yaml => match (parse_yaml(first), parse_yaml(bytes)) {
-            (Ok(x), Ok(y)) => non_null(x) == non_null(y),
+        Format::Yaml => match (parse_yaml(first), parse_yaml(second)) {
+            (Ok(left), Ok(right)) => non_null(left) == non_null(right),
             _ => false,
         },
         Format::Text => false,

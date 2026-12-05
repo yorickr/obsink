@@ -97,8 +97,8 @@ impl Codec {
         }
     }
 
-    pub fn with_fixed_nonce(mut self, n: [u8; NONCE_LEN]) -> Self {
-        self.fixed_nonce = Some(n);
+    pub fn with_fixed_nonce(mut self, nonce: [u8; NONCE_LEN]) -> Self {
+        self.fixed_nonce = Some(nonce);
         self
     }
 
@@ -212,7 +212,7 @@ impl Codec {
         let Ok(raw) = B64.decode(check) else {
             return false;
         };
-        matches!(self.open(Kind::Meta, "key_check", &raw), Ok(time) if time == KEY_CHECK_TEXT.as_bytes())
+        matches!(self.open(Kind::Meta, "key_check", &raw), Ok(plain) if plain == KEY_CHECK_TEXT.as_bytes())
     }
 }
 
