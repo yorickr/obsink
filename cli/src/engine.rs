@@ -708,10 +708,10 @@ impl Engine {
                 continue;
             }
             self.load_doc(&id)?;
-            let st = self.docs.get_mut(&id).unwrap();
-            if st.has_cursor {
-                st.acked = empty_sv();
-                st.dirty = true;
+            let doc_state = self.docs.get_mut(&id).unwrap();
+            if doc_state.has_cursor {
+                doc_state.acked = empty_sv();
+                doc_state.dirty = true;
                 self.persist_doc(&id)?;
             }
             self.mark_index_pending(&id)?;
@@ -1136,16 +1136,7 @@ impl Engine {
             self.first_run = false;
         }
         self.root_guard()?;
-        let unpushed = self.pending_idx.len() + self.store.dirty_docs()?.len();
-        if unpushed > 0 {
-            self.audit(
-                "resync",
-                Fields {
-                    message: Some(format!("{unpushed} unpushed files after reconnect")),
-                    ..Fields::default()
-                },
-            );
-        }
+        self.audit_unpushed()?;
         self.queue_unknown_files().await?;
         self.send_pending_index().await?;
         self.flush_blob_uploads().await?;
@@ -1158,6 +1149,20 @@ impl Engine {
         {
             self.run_action(todo).await?;
             self.action_done = true;
+        }
+        Ok(())
+    }
+
+    fn audit_unpushed(&mut self) -> Result<()> {
+        let unpushed = self.pending_idx.len() + self.store.dirty_docs()?.len();
+        if unpushed > 0 {
+            self.audit(
+                "resync",
+                Fields {
+                    message: Some(format!("{unpushed} unpushed files after reconnect")),
+                    ..Fields::default()
+                },
+            );
         }
         Ok(())
     }
