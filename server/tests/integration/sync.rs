@@ -264,3 +264,29 @@ async fn two_devices_compacting_at_once_leave_one_consistent_history() {
     assert_eq!(synced["seq"], 5);
     assert_eq!(text(&dc), "01234");
 }
+
+#[tokio::test]
+async fn blob_file_matches_upload() {
+    let s = start();
+    let token = s.pair("a").await;
+    let body = b"durable attachment".to_vec();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&body))
+    };
+    let r = s
+        .client
+        .put(s.http(&routes::blob(&hash)))
+        .bearer_auth(&token)
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let dir = s.data.path().join("blobs");
+    assert_eq!(std::fs::read(dir.join(&hash)).unwrap(), body);
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let n = e.unwrap().file_name().to_string_lossy().to_string();
+        assert!(!n.contains(".tmp"), "leftover {n}");
+    }
+}
