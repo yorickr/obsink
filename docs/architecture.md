@@ -22,7 +22,7 @@ flowchart LR
   EB <-->|"HTTP /blob"| S
 ```
 
-- The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode.
+- The server stores opaque bytes: per-doc update log `(doc_id, seq, update)`, snapshots, a file index, devices, and blobs on the filesystem. SQLite runs in WAL mode. The server writes each blob to a temp file, syncs it, renames it, and syncs the blob folder before it answers `PUT`.
 - The server cannot merge encrypted updates. A client compacts the log (see Sync protocol).
 
 ## Server
