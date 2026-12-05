@@ -170,20 +170,20 @@ impl Root {
         let Ok(reader) = std::fs::read_dir(dir) else {
             return;
         };
-        for error in reader.flatten() {
-            let Ok(file_type2) = error.file_type() else { continue };
-            let path = error.path();
+        for dir_entry in reader.flatten() {
+            let Ok(entry_type) = dir_entry.file_type() else { continue };
+            let path = dir_entry.path();
             let Some(rel) = self.rel(&path) else { continue };
-            if file_type2.is_symlink() {
+            if entry_type.is_symlink() {
                 tracing::debug!(path = %rel, "skipping symlink");
                 continue;
             }
-            if file_type2.is_dir() {
+            if entry_type.is_dir() {
                 if rel == ".git" || rel == ".trash" || self.is_ignored(&rel, true) {
                     continue;
                 }
                 self.walk(&path, out);
-            } else if file_type2.is_file() && !self.is_ignored(&rel, false) {
+            } else if entry_type.is_file() && !self.is_ignored(&rel, false) {
                 out.push(rel);
             }
         }
