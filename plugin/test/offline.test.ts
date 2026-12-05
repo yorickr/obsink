@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { SodiumCodec } from "../src/crypto";
 import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
-import { oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
+import { type TestClient, oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
 
@@ -228,4 +228,74 @@ describe("write_skips_when_disk_changed", () => {
     expect(a.fs.writes.slice(before)).not.toContain("race.md");
     await waitFor(() => b.fs.text("race.md") === a.fs.text("race.md"), "A and B converge");
   });
+});
+
+describe("plugin mass-delete guard", () => {
+  const names = Array.from({ length: 25 }, (_, i) => `mass/n${i}.md`);
+
+  async function synced(): Promise<[TestClient, TestClient]> {
+    const [a, b] = await cl.pairOf();
+    for (const n of names) a.fs.userWrite(n, "body of " + n);
+    await waitFor(() => names.every((n) => b.fs.text(n) === "body of " + n && indexed(b, n) && indexed(a, n)), "files on both", 20000);
+    await settle(500);
+    return [a, b];
+  }
+
+  async function restartWith(c: TestClient, answer: boolean, calls: unknown[][]): Promise<TestClient> {
+    await c.stop();
+    const auth = (c.engine as any).o.auth;
+    const next = await makeClient(cl.server, c.name, cl.master, {
+      fs: c.fs,
+      vaultId: c.vaultId,
+      auth,
+      confirmMassDelete: async (...args) => {
+        calls.push(args);
+        return answer;
+      },
+    });
+    cl.track(next);
+    return next;
+  }
+
+  for (const answer of [false, true]) {
+    it(`local_mass_delete_asks: answer ${answer}`, async () => {
+      const [a, b] = await synced();
+      await a.stop();
+      for (const n of names) a.fs.files.delete(n);
+      const calls: unknown[][] = [];
+      const a2 = await restartWith(a, answer, calls);
+      await waitFor(() => calls.length > 0, "guard asked");
+      expect(calls[0][2]).toBe("local deletes");
+      expect(calls[0][0]).toBe(25);
+      if (answer) {
+        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "deletes on B", 20000);
+      } else {
+        await waitFor(() => a2.details.includes("error:stopped: mass delete"), "stopped status");
+        await settle(500);
+        expect(names.every((n) => b.fs.files.has(n))).toBe(true);
+        expect(a2.engine.summary().lastError?.message).toContain("local deletes");
+      }
+      expect(calls.length).toBe(1);
+    });
+
+    it(`remote_mass_delete_asks: answer ${answer}`, async () => {
+      const [a, b] = await synced();
+      await b.stop();
+      for (const n of names) a.fs.userRemove(n);
+      await waitFor(() => names.every((n) => !indexed(a, n)), "deletes indexed", 20000);
+      await settle(500);
+      const calls: unknown[][] = [];
+      const b2 = await restartWith(b, answer, calls);
+      await waitFor(() => calls.length > 0, "guard asked");
+      expect(calls[0][2]).toBe("remote deletes");
+      if (answer) {
+        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "files removed on B", 20000);
+      } else {
+        await waitFor(() => b2.details.includes("error:stopped: mass delete"), "stopped status");
+        await settle(500);
+        expect(names.every((n) => b.fs.files.has(n))).toBe(true);
+      }
+      expect(calls.length).toBe(1);
+    });
+  }
 });
