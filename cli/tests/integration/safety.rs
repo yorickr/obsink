@@ -161,17 +161,86 @@ fn deleted_on_server(a: &Dev, path: &str, content: &[u8]) {
     a.once();
 }
 
+/// Runs `sync --once` in a pseudo terminal and answers the prompt with `answer`. Returns the output.
+fn once_on_terminal(d: &Dev, answer: &str) -> String {
+    use std::io::Write;
+    let mut c = d.cmd();
+    c.args(["sync", d.folder.path().to_str().unwrap(), "--once", "--yes"]);
+    let line = std::iter::once(c.get_program())
+        .chain(c.get_args())
+        .map(|a| format!("'{}'", a.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut s = std::process::Command::new("script");
+    s.args(["-qec", &line, "/dev/null"]);
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => s.env(k, v),
+            None => s.env_remove(k),
+        };
+    }
+    let mut child = s
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let _ = stdin.write_all(format!("{answer}\n").as_bytes());
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
-fn first_sync_removes_old_copy_of_deleted_note() {
+fn old_copy_of_deleted_file_asks() {
     let (_s, a, b) = pair();
     deleted_on_server(&a, "gone.md", b"old text\n");
     b.write("gone.md", "old text\n");
-    b.once();
-    assert!(!b.exists("gone.md"));
-    b.once();
+    let st = b.once_status(&[]);
+    assert!(st.success());
+    assert_eq!(b.read("gone.md").as_deref(), Some("old text\n"), "stays");
     a.once();
-    assert!(!a.exists("gone.md") && !b.exists("gone.md"));
-    assert_eq!(b.files(), ["keep.md"]);
+    assert!(!a.exists("gone.md"), "not uploaded");
+    let out = b.cmd().arg("status").output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(out.contains("gone.md"), "status lists it: {out}");
+}
+
+#[test]
+fn old_copy_of_deleted_file_answer_no_syncs_as_new_file() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "gone.md", b"old text\n");
+    b.write("gone.md", "old text\n");
+    let out = once_on_terminal(&b, "n");
+    assert!(out.contains("old copy"), "prompt shown: {out}");
+    assert_eq!(b.read("gone.md").as_deref(), Some("old text\n"));
+    a.once();
+    assert_eq!(a.read("gone.md").as_deref(), Some("old text\n"));
+}
+
+#[test]
+fn old_copy_of_deleted_file_answer_yes_removes_it() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "gone.md", b"old text\n");
+    b.write("gone.md", "old text\n");
+    let out = once_on_terminal(&b, "y");
+    assert!(out.contains("old copy"), "prompt shown: {out}");
+    assert!(!b.exists("gone.md"));
+    a.once();
+    assert!(!a.exists("gone.md"));
+}
+
+#[test]
+fn old_copy_of_moved_file_is_removed() {
+    let (_s, a, b) = pair();
+    a.write("old.md", "moved text\n");
+    a.once();
+    std::fs::rename(a.path("old.md"), a.path("new.md")).unwrap();
+    a.once();
+    b.write("old.md", "moved text\n");
+    b.once();
+    assert_eq!(b.files(), ["new.md"]);
 }
 
 #[test]
@@ -205,12 +274,12 @@ fn first_sync_uploads_changed_copy_of_deleted_note() {
 }
 
 #[test]
-fn first_sync_removes_old_copy_of_deleted_blob() {
+fn old_copy_of_deleted_blob_asks() {
     let (_s, a, b) = pair();
     deleted_on_server(&a, "pic.png", b"\x89PNG old picture");
     b.write("pic.png", b"\x89PNG old picture");
     b.once();
-    assert!(!b.exists("pic.png"));
+    assert!(b.exists("pic.png"));
     a.once();
     assert!(!a.exists("pic.png"));
 }
@@ -312,4 +381,112 @@ fn epoch_change_resets_index() {
     for i in 1..=4 {
         assert_eq!(b.read(&format!("c{i}.md")), Some(format!("c{i}\n")));
     }
+}
+
+fn find_state_db(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = find_state_db(&p) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == "state.db") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn bad_update_keeps_seq_and_blocks_snapshot() {
+    let s = Server::start_with(&[]);
+    let a = Dev::new(&s, "A");
+    a.write("n.md", "first\n");
+    a.once();
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    let (doc, good): (String, i64) = db
+        .query_row("SELECT doc_id, seq FROM docseq", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let bad = good + 1;
+    db.execute(
+        "INSERT INTO updates(doc_id, seq, data, created) VALUES(?1, ?2, ?3, 0)",
+        rusqlite::params![doc, bad, vec![7u8; 64]],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE docseq SET seq=?1 WHERE doc_id=?2",
+        rusqlite::params![bad, doc],
+    )
+    .unwrap();
+    a.write("n.md", "first\nsecond\n");
+    a.once();
+    let top: i64 = db
+        .query_row(
+            "SELECT max(seq) FROM updates WHERE doc_id=?1",
+            [&doc],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(top > bad, "a valid update follows the bad one");
+
+    let b = Dev::new(&s, "B");
+    b.once();
+    let st = rusqlite::Connection::open(find_state_db(b.cfg.path()).expect("state.db")).unwrap();
+    let seq: i64 = st
+        .query_row("SELECT seq FROM docs WHERE doc=?1", [&doc], |r| r.get(0))
+        .unwrap();
+    assert!(
+        seq < bad,
+        "cursor {seq} must stay before the bad update {bad}"
+    );
+    let snaps: i64 = db
+        .query_row(
+            "SELECT count(*) FROM snapshots WHERE doc_id=?1",
+            [&doc],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(snaps, 0, "no snapshot for a broken doc");
+}
+
+fn remote_delete_after_local_edit(path: &str, old: &[u8], new: &[u8], keep: bool) {
+    let (_s, a, b) = pair();
+    a.write("keep.md", "keep\n");
+    a.write(path, old);
+    a.once();
+    b.once();
+    if keep {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        b.write(path, new);
+    }
+    std::fs::remove_file(a.path(path)).unwrap();
+    a.once();
+    b.once();
+    if keep {
+        assert_eq!(b.read_bytes(path).as_deref(), Some(new));
+        b.once();
+        a.once();
+        assert_eq!(a.read_bytes(path).as_deref(), Some(new));
+    } else {
+        assert!(!b.exists(path));
+        a.once();
+        assert!(!a.exists(path));
+    }
+}
+
+#[test]
+fn remote_delete_keeps_edited_note() {
+    remote_delete_after_local_edit("n.md", b"old text\n", b"edited text\n", true);
+}
+
+#[test]
+fn remote_delete_keeps_edited_blob() {
+    remote_delete_after_local_edit("pic.png", b"\x89PNG old", b"\x89PNG edited", true);
+}
+
+#[test]
+fn remote_delete_removes_unedited_file() {
+    remote_delete_after_local_edit("n.md", b"old text\n", b"", false);
 }

@@ -350,7 +350,7 @@ export class ConflictModal extends Modal {
 
   constructor(
     app: App,
-    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "resolveConflict">,
+    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "conflictInfo" | "resolveConflict">,
   ) {
     super(app);
   }
@@ -387,6 +387,13 @@ export class ConflictModal extends Modal {
       row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(c, choice));
     }
     try {
+      if (c.kind === "blob") {
+        const i = await this.engine.conflictInfo(c.file);
+        if (token !== this.token) return;
+        diffEl.createDiv({ text: `Mine: ${i.mine.device}, ${new Date(i.mine.mtime).toLocaleString()}, ${i.mine.size} bytes` });
+        diffEl.createDiv({ text: `Theirs: ${i.theirs.device ?? "another device"}, ${i.theirs.size} bytes` });
+        return;
+      }
       const t = await this.engine.conflictTexts(c.file);
       if (token !== this.token) return;
       this.showDiff(diffEl, t.theirs, t.mine);
@@ -413,6 +420,48 @@ export class ConflictModal extends Modal {
       new Notice("Resolve failed: " + (e as Error).message);
     }
     await this.render();
+  }
+}
+
+export class OldCopyModal extends Modal {
+  constructor(
+    app: App,
+    private engine: Pick<SyncEngine, "pendingOldCopies" | "resolveOldCopy">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Possible old copies");
+    this.render();
+  }
+
+  private render(): void {
+    const el = this.contentEl;
+    el.empty();
+    const list = this.engine.pendingOldCopies();
+    if (!list.length) {
+      el.createDiv({ text: "No pending files" });
+      return;
+    }
+    el.createEl("p", { text: "These files have the same content as files deleted on the server. They are not synced until you choose." });
+    for (const f of list) {
+      const row = el.createDiv({ cls: "modal-button-container" });
+      row.createSpan({ text: f.path });
+      const choices: [string, "remove" | "keep"][] = [["Remove local copy", "remove"], ["Keep and sync as new file", "keep"]];
+      for (const [label, choice] of choices) {
+        row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(f.path, choice));
+      }
+    }
+  }
+
+  private async resolve(path: string, choice: "remove" | "keep"): Promise<void> {
+    try {
+      await this.engine.resolveOldCopy(path, choice);
+    } catch (e) {
+      new Notice("Resolve failed: " + (e as Error).message);
+    }
+    this.render();
   }
 }
 

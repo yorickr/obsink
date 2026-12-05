@@ -6,6 +6,7 @@ import { makeClient, waitFor, settle, indexed, fileId, type TestClient } from ".
 import { FakeFS } from "./support/fs";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
+import * as Y from "yjs";
 import { KV } from "../src/store";
 import { fastHash } from "../src/util";
 
@@ -114,7 +115,7 @@ describe("server restored with a new epoch", () => {
 });
 
 describe("undecryptable update on the server", () => {
-  it("is skipped by applyRemote, passed over by the cursor, left out of the snapshot, and deleted by compaction", async () => {
+  it("is skipped by applyRemote, keeps the cursor before it, and blocks compaction", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("bad.md", "good text");
     await waitFor(() => b.fs.text("bad.md") === "good text" && indexed(a, "bad.md"), "base on B");
@@ -137,19 +138,50 @@ describe("undecryptable update on the server", () => {
     await cl.offline(b);
     b.engine.resume();
     await waitFor(() => b.engine.connected, "B reconnected");
-    const server_seq = Number(sql(cl.server, `select seq from docseq where doc_id = '${id}'`));
-    await waitFor(() => (b.engine as any).cursors.get(id) === server_seq, "cursor moved past the bad update");
+    await settle(500);
+    expect((b.engine as any).cursors.get(id)).toBe(1);
     expect(b.fs.text("bad.md")).toBe("good text plus more");
 
-    expect(await a.engine.compactNow("bad.md")).toBe(true);
-    const versions = await a.engine.listVersions("bad.md");
-    expect(versions.length).toBe(1);
-    expect(await a.engine.versionText("bad.md", versions[0].upto)).toBe("good text plus more");
-    expect(sql(cl.server, `select count(*) from updates where doc_id = '${id}' and seq <= ${versions[0].upto}`)).toBe("0");
+    await b.engine.compactNow("bad.md");
+    expect(sql(cl.server, `select count(*) from snapshots where doc_id = '${id}'`)).toBe("0");
+  });
+});
 
-    const c = await makeClient(cl.server, "C", cl.master);
-    cl.track(c);
-    await waitFor(() => c.fs.text("bad.md") === "good text plus more", "new device converges");
+describe("cursor persistence", () => {
+  it("cursor_is_written_after_doc_state", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("order.md", "first");
+    await waitFor(() => b.fs.text("order.md") === "first" && indexed(a, "order.md"), "base on B");
+    const id = fileId(a, "order.md");
+    await settle(300);
+
+    const readStored = (): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open(`${b.vaultId}:doc:${id}`);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const g = db.transaction("updates", "readonly").objectStore("updates").getAll();
+          g.onsuccess = () => {
+            const d = new Y.Doc();
+            for (const u of g.result as Uint8Array[]) Y.applyUpdate(d, u);
+            db.close();
+            resolve(d.getText("body").toString());
+          };
+          g.onerror = () => reject(g.error);
+        };
+      });
+
+    const seen: boolean[] = [];
+    const orig = b.kv.set.bind(b.kv);
+    b.kv.set = async (key: string, value: unknown) => {
+      if (key === "cur:" + id) seen.push((await readStored()) === "first second");
+      return orig(key, value);
+    };
+    a.fs.userWrite("order.md", "first second");
+    await waitFor(() => b.fs.text("order.md") === "first second", "remote edit on B");
+    await waitFor(() => seen.length > 0, "cursor written");
+    expect(seen.every((x) => x)).toBe(true);
   });
 });
 
@@ -271,13 +303,47 @@ describe("old copies after a reset of the sync state", () => {
     return b;
   }
 
-  it("removes an old copy of a deleted note", async () => {
+  it("resolve_remove_removes_file", async () => {
     const a = await cl.client("A");
     await deletedOnServer(a, "gone.md", "old text");
     const b = await reset({ "gone.md": "old text" });
+    expect(b.fs.files.has("gone.md")).toBe(true);
+    expect(b.engine.pendingOldCopies().map((p) => p.path)).toEqual(["gone.md"]);
+    await b.engine.resolveOldCopy("gone.md", "remove");
     expect(b.fs.files.has("gone.md")).toBe(false);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
     expect(a.fs.files.has("gone.md")).toBe(false);
+  });
+
+  it("deleted_copy_with_old_mtime_is_asked", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const b = await reset({ "gone.md": "old text" });
+    await settle(400);
+    expect(b.fs.text("gone.md")).toBe("old text");
+    expect(b.engine.pendingOldCopies().map((p) => p.path)).toEqual(["gone.md"]);
+    expect(sql(cl.server, "select count(*) from files where deleted = 0")).toBe("0");
+    expect(a.fs.files.has("gone.md")).toBe(false);
+  });
+
+  it("resolve_keep_creates_new_file", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const b = await reset({ "gone.md": "old text" });
+    await b.engine.resolveOldCopy("gone.md", "keep");
+    expect(b.engine.pendingOldCopies()).toEqual([]);
+    await waitFor(() => a.fs.text("gone.md") === "old text", "kept file on A");
+  });
+
+  it("deleted_copy_with_new_mtime_is_created", async () => {
+    const a = await cl.client("A");
+    await deletedOnServer(a, "gone.md", "old text");
+    const fs = new FakeFS();
+    fs.userWrite("gone.md", "old text");
+    fs.files.get("gone.md")!.mtime = Date.now() + 3_600_000;
+    const b = await cl.client("B", { fs });
+    expect(b.engine.pendingOldCopies()).toEqual([]);
+    await waitFor(() => a.fs.text("gone.md") === "old text", "new file on A");
   });
 
   it("syncs a recreated note with the same content as a new file", async () => {
@@ -302,6 +368,7 @@ describe("old copies after a reset of the sync state", () => {
     const a = await cl.client("A");
     await deletedOnServer(a, "pic.png", Uint8Array.from([1, 2, 3, 4]));
     const b = await reset({ "pic.png": Uint8Array.from([1, 2, 3, 4]) });
+    await b.engine.resolveOldCopy("pic.png", "remove");
     expect(b.fs.files.has("pic.png")).toBe(false);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
   });
@@ -314,7 +381,7 @@ describe("old copies after a reset of the sync state", () => {
     await waitFor(() => a.fs.files.get("pic.png")?.data.length === 4, "new file on A");
   });
 
-  it("removes an old copy of a moved note and downloads the new path", async () => {
+  it("moved_copy_is_removed", async () => {
     const a = await cl.client("A");
     a.fs.userWrite("old.md", "moved text");
     await waitFor(() => indexed(a, "old.md"), "indexed");
@@ -325,6 +392,7 @@ describe("old copies after a reset of the sync state", () => {
     const b = await reset({ "old.md": "moved text" });
     await waitFor(() => b.fs.text("new.md") === "moved text", "new path on B");
     expect(b.fs.paths()).toEqual(["new.md"]);
+    expect(b.engine.pendingOldCopies()).toEqual([]);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
   });
 

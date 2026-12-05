@@ -723,4 +723,57 @@ fn retries_failed_blob_download() {
     });
     assert_eq!(failed.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(b.log_text().contains("blob download failed"));
+
+fn blob_conflict() -> (Server, Dev, Dev) {
+    let (s, a, b) = pair();
+    a.write("pic.png", b"\x89PNG base");
+    a.once();
+    b.once();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    a.write("pic.png", b"\x89PNG from A");
+    b.write("pic.png", b"\x89PNG from B");
+    a.once();
+    b.once();
+    b.once();
+    (s, a, b)
+}
+
+#[test]
+fn blob_conflict_is_listed_and_resolvable() {
+    let (_s, a, b) = blob_conflict();
+    let list = conflicts_listing(&b);
+    assert!(
+        list.contains("pic.png") && list.contains("pic (conflict B).png"),
+        "{list}"
+    );
+    assert_eq!(
+        b.read_bytes("pic.png").as_deref(),
+        Some(&b"\x89PNG from A"[..])
+    );
+    let (ok, out) = conflicts_on(&b, "keep-mine", "pic.png");
+    assert!(ok, "{out}");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["pic.png"], "{}", d.name);
+        assert_eq!(
+            d.read_bytes("pic.png").as_deref(),
+            Some(&b"\x89PNG from B"[..])
+        );
+    }
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
+
+    let (_s, a, b) = blob_conflict();
+    let (ok, out) = conflicts_on(&b, "keep-theirs", "pic (conflict B).png");
+    assert!(ok, "{out}");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["pic.png"], "{}", d.name);
+        assert_eq!(
+            d.read_bytes("pic.png").as_deref(),
+            Some(&b"\x89PNG from A"[..])
+        );
+    }
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
 }

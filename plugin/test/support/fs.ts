@@ -37,9 +37,17 @@ export class FakeFS implements VaultFS {
     return f.data.slice();
   }
 
-  async write(p: string, c: string): Promise<void> {
+  beforeWrite: ((p: string) => void) | null = null;
+
+  async write(p: string, c: string, base?: string): Promise<boolean> {
+    const hook = this.beforeWrite;
+    this.beforeWrite = null;
+    hook?.(p);
+    const cur = this.files.get(p);
+    if (base !== undefined && cur && new TextDecoder().decode(cur.data) !== base) return false;
     this.writes.push(p);
     this.put(p, new TextEncoder().encode(c));
+    return true;
   }
 
   async writeBinary(p: string, d: Uint8Array): Promise<void> {
@@ -128,8 +136,8 @@ export class FoldingFS extends FakeFS {
     return super.readBinary(this.fold.get(this.key(p)) ?? p);
   }
 
-  async write(p: string, c: string): Promise<void> {
-    return super.write(this.fold.get(this.key(p)) ?? this.track(p), c);
+  async write(p: string, c: string, base?: string): Promise<boolean> {
+    return super.write(this.fold.get(this.key(p)) ?? this.track(p), c, base);
   }
 
   async writeBinary(p: string, d: Uint8Array): Promise<void> {

@@ -146,6 +146,7 @@ struct DocState {
     ver: u64,
     dirty: bool,
     seq: i64,
+    broken: bool,
     has_cursor: bool,
     snap_upto: i64,
     snap_at: Option<Instant>,
@@ -196,7 +197,7 @@ struct DlFail {
 const BLOB_RETRY: [u64; 4] = [5, 30, 120, 300];
 
 enum OldCopy {
-    Deleted { file: String },
+    Ask { file: String },
     Moved { file: String, to: String },
 }
 
@@ -250,6 +251,7 @@ pub struct Engine {
     parked: Vec<Parked>,
     blob_inflight: HashSet<String>,
     collision_hold: HashSet<String>,
+    kept_after_delete: HashSet<String>,
     collision_since: HashMap<String, Instant>,
     blob_tx: mpsc::UnboundedSender<BlobDone>,
     blob_rx: Option<mpsc::UnboundedReceiver<BlobDone>>,
@@ -323,6 +325,7 @@ impl Engine {
             parked: Vec::new(),
             blob_inflight: HashSet::new(),
             collision_hold: HashSet::new(),
+            kept_after_delete: HashSet::new(),
             collision_since: HashMap::new(),
             blob_tx,
             blob_rx: Some(blob_rx),
@@ -466,11 +469,22 @@ impl Engine {
             ServerMsg::Update { doc, seq, data } => self.on_update(&doc, seq, &data).await?,
             ServerMsg::Snapshot { doc, upto, data } => {
                 if self.files.contains_key(&doc) {
-                    let _ = self.apply_remote_bytes(&doc, Kind::Snapshot, &data);
+                    let ok = match self.apply_remote_bytes(&doc, Kind::Snapshot, &data) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            tracing::warn!("{e:#}");
+                            false
+                        }
+                    };
                     if let Some(st) = self.docs.get_mut(&doc) {
-                        st.seq = st.seq.max(upto);
-                        st.has_cursor = true;
-                        st.snap_upto = upto;
+                        if ok {
+                            st.broken = false;
+                            st.seq = st.seq.max(upto);
+                            st.has_cursor = true;
+                            st.snap_upto = upto;
+                        } else {
+                            st.broken = true;
+                        }
                     }
                     self.persist_doc(&doc)?;
                     self.sched_reconcile(&doc, Duration::from_millis(60));
@@ -595,6 +609,7 @@ impl Engine {
             ver: 0,
             dirty: false,
             seq: 0,
+            broken: false,
             has_cursor: false,
             snap_upto: 0,
             snap_at: None,
@@ -715,6 +730,7 @@ impl Engine {
         self.load_doc(doc)?;
         if let Err(e) = self.apply_remote_bytes(doc, Kind::Update, data) {
             tracing::warn!("{e:#}");
+            self.docs.get_mut(doc).unwrap().broken = true;
             return Ok(());
         }
         let gap = {
@@ -757,10 +773,14 @@ impl Engine {
                 Ok(()) => {
                     changed = true;
                     let st = self.docs.get_mut(id).unwrap();
+                    st.broken = false;
                     st.snap_upto = *upto;
                     st.snap_at = Some(Instant::now());
                 }
-                Err(e) => tracing::warn!("{e:#}"),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    self.docs.get_mut(id).unwrap().broken = true;
+                }
             }
         }
         let mut ups = r.updates;
@@ -768,7 +788,10 @@ impl Engine {
         for (_, data) in &ups {
             match self.apply_remote_bytes(id, Kind::Update, data) {
                 Ok(()) => changed = true,
-                Err(e) => tracing::warn!("{e:#}"),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    self.docs.get_mut(id).unwrap().broken = true;
+                }
             }
         }
         let st = self.docs.get_mut(id).unwrap();
@@ -777,7 +800,9 @@ impl Engine {
             st.dirty = true;
             st.ver += 1;
         }
-        st.seq = r.synced_seq;
+        if !st.broken {
+            st.seq = r.synced_seq;
+        }
         st.has_cursor = true;
         self.persist_doc(id)?;
         let rec = &self.files[id];
@@ -796,7 +821,7 @@ impl Engine {
             return;
         };
         let Some(st) = self.docs.get(id) else { return };
-        if !st.has_cursor || st.dirty {
+        if !st.has_cursor || st.dirty || st.broken {
             return;
         }
         let since = st.seq - st.snap_upto;
@@ -1045,13 +1070,15 @@ impl Engine {
                 },
             );
         }
-        let (mut upload, mut old, mut different) = (0, 0, 0);
+        let (mut upload, mut old, mut ask, mut different) = (0, 0, 0, 0);
         for p in local.iter().filter(|p| !remote.contains_key(&fold_path(p))) {
             let c = classify(p).unwrap();
             let found = self.old_copy(p, &c).await;
             let key = self.path_key(p);
-            if matches!(found, Ok(Some(_))) {
+            if matches!(found, Ok(Some(OldCopy::Moved { .. }))) {
                 old += 1;
+            } else if matches!(found, Ok(Some(OldCopy::Ask { .. }))) {
+                ask += 1;
             } else if self.files.values().any(|r| r.deleted && r.path_key == key) {
                 different += 1;
             } else {
@@ -1071,7 +1098,8 @@ impl Engine {
         eprintln!("  to upload:      {upload}");
         eprintln!("  to download:    {download}");
         eprintln!("  same path on both sides: {both}");
-        eprintln!("  old copies (deleted or moved on the server), removed here: {old}");
+        eprintln!("  old copies (moved on the server), removed here: {old}");
+        eprintln!("  maybe old copies (deleted on the server), kept until you decide: {ask}");
         eprintln!("  deleted on the server, different here, uploaded as new: {different}");
         eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
         if self.cfg.yes {
@@ -1162,7 +1190,20 @@ impl Engine {
             && !o.deleted
         {
             if rec.deleted {
-                self.remove_local(o)?;
+                if self.edited_locally(o) {
+                    self.kept_after_delete.insert(o.path.clone());
+                    if let Some(st) = self.docs.get_mut(&o.file) {
+                        st.dirty = false;
+                    }
+                    if let Some(mut d) = self.store.doc(&o.file)?
+                        && d.dirty
+                    {
+                        d.dirty = false;
+                        self.store.put_doc(&o.file, &d)?;
+                    }
+                } else {
+                    self.remove_local(o)?;
+                }
                 rec.last_hash = None;
                 rec.synced_blob = None;
             } else if o.path != rec.path {
@@ -1206,6 +1247,31 @@ impl Engine {
             self.on_remote_blob(&rec.file).await?;
         }
         Ok(None)
+    }
+
+    fn edited_locally(&self, rec: &Rec) -> bool {
+        if self.root.stat(&rec.path).is_none() {
+            return false;
+        }
+        if rec.ftype.is_doc() {
+            self.docs.get(&rec.file).is_some_and(|d| d.dirty)
+                || self
+                    .store
+                    .dirty_docs()
+                    .is_ok_and(|ids| ids.contains(&rec.file))
+                || self
+                    .root
+                    .read(&rec.path)
+                    .is_ok_and(|b| Some(sha256_hex(&b)) != rec.last_hash)
+        } else {
+            rec.blob_pending
+                || self
+                    .root
+                    .resolve(&rec.path)
+                    .ok()
+                    .and_then(|abs| sha256_file(&abs).ok())
+                    .is_some_and(|h| Some(h) != rec.last_hash)
+        }
     }
 
     fn remove_local(&mut self, rec: &Rec) -> Result<()> {
@@ -1815,15 +1881,13 @@ impl Engine {
             .values()
             .filter(|r| r.ftype == c.ftype)
             .filter(|r| {
-                if r.mtime_ms > 0 {
-                    stat.mtime_ms <= r.mtime_ms
-                } else {
-                    enrolled_ms.is_some_and(|e| stat.mtime_ms <= e)
-                }
-            })
-            .filter(|r| {
                 if r.deleted {
-                    r.path_key == key
+                    let since = if r.mtime_ms > 0 {
+                        Some(r.mtime_ms)
+                    } else {
+                        enrolled_ms
+                    };
+                    since.is_none_or(|t| stat.mtime_ms <= t) && r.path_key == key
                 } else {
                     r.path != path
                         && (r.ftype.is_doc() || base_of(&r.path) == name)
@@ -1835,7 +1899,7 @@ impl Engine {
         if cands.is_empty() {
             return Ok(None);
         }
-        cands.sort_by_key(|r| !r.deleted);
+        cands.sort_by_key(|r| r.deleted);
         let format = c.format.unwrap_or(Format::Text);
         let (disk, plain) = if c.ftype.is_doc() {
             match String::from_utf8(self.root.read(path)?) {
@@ -1863,7 +1927,7 @@ impl Engine {
             };
             if same {
                 return Ok(Some(if r.deleted {
-                    OldCopy::Deleted { file: r.file }
+                    OldCopy::Ask { file: r.file }
                 } else {
                     OldCopy::Moved {
                         file: r.file,
@@ -1875,18 +1939,48 @@ impl Engine {
         Ok(None)
     }
 
+    /// Asks whether a local file that may be an old copy of a deleted file is removed. Returns None when the file stays and is not uploaded yet (no terminal), Some(false) when the user keeps it as a new file.
+    fn ask_remove_old_copy(&mut self, path: &str) -> Option<bool> {
+        if !self.cfg.interactive {
+            if !self.store.has_old_copy(path).unwrap_or(false) {
+                tracing::warn!(
+                    "file may be an old copy of a file deleted on the server, left alone and not uploaded"
+                );
+                tracing::debug!(%path, "old copy pending");
+            }
+            let _ = self.store.add_old_copy(path);
+            return None;
+        }
+        Some(confirm(
+            &format!(
+                "{path} may be an old copy of a file deleted on the server. Remove the local copy? (N keeps it and syncs it as a new file)"
+            ),
+            true,
+        ))
+    }
+
     async fn create_local(&mut self, path: &str, c: Classified, stat: Stat) -> Result<()> {
-        if let Some(old) = self.old_copy(path, &c).await? {
-            let (file, message) = match old {
-                OldCopy::Deleted { file } => {
-                    (file, "old copy of a file deleted on the server".to_string())
-                }
-                OldCopy::Moved { file, to } => (file, format!("old copy of {to}")),
-            };
+        let kept = self.kept_after_delete.remove(path);
+        let old = if kept {
+            None
+        } else {
+            self.old_copy(path, &c).await?
+        };
+        let remove = match old {
+            Some(OldCopy::Ask { file }) => match self.ask_remove_old_copy(path) {
+                None => return Ok(()),
+                Some(true) => Some((file, "old copy of a file deleted on the server".to_string())),
+                Some(false) => None,
+            },
+            Some(OldCopy::Moved { file, to }) => Some((file, format!("old copy of {to}"))),
+            None => None,
+        };
+        if let Some((file, message)) = remove {
             tracing::info!("old copy of a file deleted or moved on the server, removed here");
             tracing::debug!(%path, "{message}");
             self.root.remove_file(path)?;
             self.tags.remove(path);
+            self.store.del_old_copy(path)?;
             self.audit(
                 "delete",
                 Fields {
@@ -1898,6 +1992,7 @@ impl Engine {
             );
             return Ok(());
         }
+        self.store.del_old_copy(path)?;
         let id = new_file_id();
         let key = self.path_key(path);
         let mut rec = Rec {
@@ -1939,6 +2034,7 @@ impl Engine {
                     ver: 1,
                     dirty: true,
                     seq: 0,
+                    broken: false,
                     has_cursor: true,
                     snap_upto: 0,
                     snap_at: None,
@@ -2413,7 +2509,7 @@ impl Engine {
             }
             .await;
             let msg = match res {
-                Ok((plain_hash, plain)) => match std::fs::write(&tmp, &plain) {
+                Ok((plain_hash, plain)) => match crate::fs::write_synced(&tmp, &plain) {
                     Ok(()) => BlobDone::Downloaded {
                         file,
                         blob,
@@ -2473,10 +2569,31 @@ impl Engine {
                     ..Fields::default()
                 },
             );
-            self.root.rename(&rec.path, &alt)?;
+            self.keep_blob_copy(&rec, &alt).await?;
             return self.spawn_download(id, None);
         }
         self.spawn_download(id, Some(local))
+    }
+
+    /// Moves the local blob of `rec` to `alt`, syncs it as a new file and registers the conflict.
+    async fn keep_blob_copy(&mut self, rec: &Rec, alt: &str) -> Result<()> {
+        self.root.rename(&rec.path, alt)?;
+        if let Some(r) = self.files.get_mut(&rec.file) {
+            r.last_hash = None;
+            r.synced_blob = None;
+        }
+        self.persist_rec(&rec.file)?;
+        let Some(stat) = self.root.stat(alt) else {
+            return Ok(());
+        };
+        let Some(c) = classify_sized(alt, stat.size) else {
+            return Ok(());
+        };
+        self.create_local(alt, c, stat).await?;
+        if let Some(copy) = self.id_by_path(alt) {
+            self.store.add_conflict(&copy, &rec.file, &rec.path)?;
+        }
+        Ok(())
     }
 
     async fn reconcile_blob(&mut self, id: &str) -> Result<()> {
@@ -2529,7 +2646,7 @@ impl Engine {
                             ..Fields::default()
                         },
                     );
-                    self.root.rename(&rec.path, &alt)?;
+                    self.keep_blob_copy(&rec, &alt).await?;
                     self.spawn_download(id, None)?;
                     return Ok(());
                 }
