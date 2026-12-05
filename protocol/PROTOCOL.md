@@ -94,12 +94,15 @@ Client to server:
 | `snapshot` | `id`, `doc`, `upto`, `data` | `ack {id, doc, seq: upto}` |
 | `versions` | `id`, `doc` | `versions {id, doc, list: [{upto, created, size}]}` |
 | `get_snapshot` | `id`, `doc`, `upto` | `snapshot_data {id, doc, upto, data}` or `error` |
+| `blob_versions` | `id`, `file` | `blob_versions {id, file, list: [{rev, blob, meta, created, size}]}`, newest first |
 | `index_pull` | `after` | `index {entries, rev}` |
 | `index_put` | `id`, `entry` | `ack {id, rev}` or `reject {id, reason, file}` |
 | `audit_put` | `id`, `kind`, `payload` | `ack {id}` or `error` |
 | `audit_pull` | `id`, `after`, `limit` | `audit {id, rows, devices}` |
 | `awareness` | `data` | none |
 | `ping` | none | `pong` |
+
+`blob_versions` lists the older and current blobs of one file, also when the file is deleted. Only blobs that the server still holds are listed. The client downloads a listed blob with `GET` on the blob route.
 
 `epoch` is 16 random hex characters in the `vault` table. The server creates it on first start. `obsink-server restore <backup-dir>` replaces the database and blobs with the backup and sets a new `epoch`. A database file copied back by hand does not change the `epoch`. A client stores the last `epoch` it saw. If the stored `epoch` differs from the received one, the client sets its index rev to 0 and pulls the whole index again.
 
