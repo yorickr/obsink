@@ -67,15 +67,15 @@ fn env(name: &str) -> Option<String> {
 }
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
-    let res = http
+    let response = http
         .get(url)
         .send()
         .await
         .map_err(|err| format!("{url}: {err}"))?;
-    if !res.status().is_success() {
-        return Err(format!("{url}: status {}", res.status()));
+    if !response.status().is_success() {
+        return Err(format!("{url}: status {}", response.status()));
     }
-    res.json().await.map_err(|err| format!("{url}: {err}"))
+    response.json().await.map_err(|err| format!("{url}: {err}"))
 }
 
 async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, String> {
@@ -148,13 +148,13 @@ impl Oidc {
             }
         };
         let key = DecodingKey::from_jwk(&jwk).ok()?;
-        let mut val = Validation::new(header.alg);
-        val.leeway = 60;
-        val.validate_nbf = true;
-        val.set_issuer(&[&self.cfg.issuer]);
-        val.set_audience(&[&self.cfg.audience]);
-        val.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        let data = jsonwebtoken::decode::<Claims>(token, &key, &val).ok()?;
+        let mut validation = Validation::new(header.alg);
+        validation.leeway = 60;
+        validation.validate_nbf = true;
+        validation.set_issuer(&[&self.cfg.issuer]);
+        validation.set_audience(&[&self.cfg.audience]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        let data = jsonwebtoken::decode::<Claims>(token, &key, &validation).ok()?;
         self.cfg
             .allowed_subs
             .contains(&data.claims.sub)
@@ -214,9 +214,9 @@ impl Auth {
         let token = hex::encode(random::<[u8; 32]>());
         let expires = now_secs() + self.ttl.as_secs() as i64;
         let now = Instant::now();
-        let mut msg = self.sessions.lock().unwrap();
-        msg.retain(|_, text| text.deadline > now);
-        msg.insert(
+        let mut guard = self.sessions.lock().unwrap();
+        guard.retain(|_, session| session.deadline > now);
+        guard.insert(
             token.clone(),
             Session {
                 device,
@@ -230,29 +230,29 @@ impl Auth {
 
     /// Returns a live session. Drops it when it expired or its device was revoked.
     pub fn session(&self, db: &Db, token: &str) -> Option<Session> {
-        let text = self.sessions.lock().unwrap().get(token).cloned()?;
-        if text.deadline <= Instant::now() || !db.device_exists(&text.device) {
+        let stored = self.sessions.lock().unwrap().get(token).cloned()?;
+        if stored.deadline <= Instant::now() || !db.device_exists(&stored.device) {
             self.sessions.lock().unwrap().remove(token);
             return None;
         }
-        Some(text)
+        Some(stored)
     }
 
     pub fn new_challenge(&self, device_id: String) -> String {
         let nonce = B64.encode(random::<[u8; 32]>());
         let now = Instant::now();
-        let mut msg = self.challenges.lock().unwrap();
+        let mut guard = self.challenges.lock().unwrap();
         // ponytail: O(n) scan per challenge, n <= 10 000. Use an ordered queue if this shows up in profiles.
-        msg.retain(|_, (_, exp)| *exp > now);
-        if msg.len() >= MAX_CHALLENGES
-            && let Some(oldest) = msg
+        guard.retain(|_, (_, exp)| *exp > now);
+        if guard.len() >= MAX_CHALLENGES
+            && let Some(oldest) = guard
                 .iter()
                 .min_by_key(|(_, (_, exp))| *exp)
                 .map(|(key, _)| key.clone())
         {
-            msg.remove(&oldest);
+            guard.remove(&oldest);
         }
-        msg.insert(nonce.clone(), (device_id, now + CHALLENGE_TTL));
+        guard.insert(nonce.clone(), (device_id, now + CHALLENGE_TTL));
         nonce
     }
 
@@ -299,18 +299,18 @@ pub fn authed(state: &AppState, headers: &HeaderMap) -> Result<Session, StatusCo
 type Shared = State<Arc<AppState>>;
 
 pub async fn config(State(state): Shared) -> Json<AuthConfig> {
-    let first = &state.auth;
+    let provider = &state.auth;
     let mut methods = vec![];
-    if first.device_key {
+    if provider.device_key {
         methods.push("device_key".to_string());
     }
-    if first.oidc.is_some() {
+    if provider.oidc.is_some() {
         methods.push("oidc".to_string());
     }
-    let oidc = first.oidc.as_ref().map(|other| OidcInfo {
-        client_id: other.cfg.client_id.clone(),
-        issuer: other.cfg.issuer.clone(),
-        scopes: other.cfg.scopes.clone(),
+    let oidc = provider.oidc.as_ref().map(|oidc_conf| OidcInfo {
+        client_id: oidc_conf.cfg.client_id.clone(),
+        issuer: oidc_conf.cfg.issuer.clone(),
+        scopes: oidc_conf.cfg.scopes.clone(),
     });
     Json(AuthConfig { methods, oidc })
 }
@@ -326,19 +326,19 @@ pub async fn challenge(State(state): Shared, Json(req): Json<ChallengeReq>) -> R
 }
 
 pub async fn login(State(state): Shared, Json(req): Json<LoginReq>) -> Response {
-    let first = &state.auth;
+    let provider = &state.auth;
     let ok = match req {
         LoginReq::DeviceKey {
             device_id,
             nonce,
             sig,
         } => {
-            let res = if first.device_key {
-                first.check_device_key(&state.db, &device_id, &nonce, &sig)
+            let verdict = if provider.device_key {
+                provider.check_device_key(&state.db, &device_id, &nonce, &sig)
             } else {
                 Err("auth_fail")
             };
-            match res {
+            match verdict {
                 Ok(()) => Some((device_id, "device_key")),
                 Err(kind) => {
                     if state.db.device_exists(&device_id) {
@@ -352,8 +352,8 @@ pub async fn login(State(state): Shared, Json(req): Json<LoginReq>) -> Response 
             access_token,
             device_id,
             name,
-        } => match &first.oidc {
-            Some(other) if is_hex(&device_id, 32) && other.verify(&access_token).await.is_some() => {
+        } => match &provider.oidc {
+            Some(oidc_auth) if is_hex(&device_id, 32) && oidc_auth.verify(&access_token).await.is_some() => {
                 let id = format!("oidc:{device_id}");
                 state.db.upsert_oidc_device(&id, &name, now_secs());
                 Some((id, "oidc"))
@@ -364,7 +364,7 @@ pub async fn login(State(state): Shared, Json(req): Json<LoginReq>) -> Response 
     match ok {
         Some((device, method)) => {
             state.audit(&device, "auth_ok", None, None, None);
-            let (session, expires) = first.issue(device, method);
+            let (session, expires) = provider.issue(device, method);
             Json(LoginResp { expires, session }).into_response()
         }
         None => StatusCode::UNAUTHORIZED.into_response(),

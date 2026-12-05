@@ -13,7 +13,7 @@ fn doc_seq(conn: &Connection, doc: &str) -> i64 {
     conn.query_row(
         "SELECT seq FROM docseq WHERE doc_id = ?",
         params![doc],
-        |res| res.get(0),
+        |row| row.get(0),
     )
     .optional()
     .unwrap()
@@ -69,19 +69,19 @@ fn random_epoch() -> String {
 impl Db {
     pub fn epoch(&self) -> String {
         self.c()
-            .query_row("SELECT v FROM vault WHERE k = 'epoch'", [], |res| res.get(0))
+            .query_row("SELECT v FROM vault WHERE k = 'epoch'", [], |row| row.get(0))
             .unwrap()
     }
 
     pub fn new_epoch(&self) -> String {
-        let err = random_epoch();
+        let epoch = random_epoch();
         self.c()
             .execute(
                 "INSERT INTO vault VALUES('epoch', ?1) ON CONFLICT(k) DO UPDATE SET v = ?1",
-                params![err],
+                params![epoch],
             )
             .unwrap();
-        err
+        epoch
     }
 
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
@@ -104,7 +104,7 @@ impl Db {
         self.c()
             .execute("VACUUM INTO ?", params![file.to_string_lossy()])?;
         std::fs::File::open(&file)
-            .and_then(|func| func.sync_all())
+            .and_then(|handle| handle.sync_all())
             .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))
     }
 
@@ -161,7 +161,7 @@ impl Db {
             .query_row(
                 "SELECT pubkey FROM devices WHERE id = ?",
                 params![id],
-                |res| res.get(0),
+                |row| row.get(0),
             )
             .optional()
             .unwrap()
@@ -183,12 +183,12 @@ impl Db {
     /// Returns (id, name, created, method) for each device.
     pub fn list_devices(&self) -> Vec<(String, String, i64, String)> {
         let conn = self.c();
-        let mut state = conn
+        let mut stmt = conn
             .prepare("SELECT id, name, created, method FROM devices ORDER BY created, id")
             .unwrap();
-        state.query_map([], |res| Ok((res.get(0)?, res.get(1)?, res.get(2)?, res.get(3)?)))
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
             .unwrap()
-            .map(|res| res.unwrap())
+            .map(|row| row.unwrap())
             .collect()
     }
 
@@ -201,8 +201,8 @@ impl Db {
 
     pub fn device_name(&self, id: &str) -> Option<String> {
         self.c()
-            .query_row("SELECT name FROM devices WHERE id = ?", params![id], |res| {
-                res.get(0)
+            .query_row("SELECT name FROM devices WHERE id = ?", params![id], |row| {
+                row.get(0)
             })
             .optional()
             .unwrap()
@@ -248,26 +248,26 @@ impl Db {
     /// Returns the newest `limit` rows with `id > after`, oldest first.
     pub fn audit_since(&self, after: i64, since_time: i64, limit: i64) -> Vec<AuditRow> {
         let conn = self.c();
-        let mut state = conn
+        let mut stmt = conn
             .prepare(
                 "SELECT id, time, device, kind, doc, seq, size, payload FROM (SELECT * FROM audit WHERE id > ? AND time >= ? ORDER BY id DESC LIMIT ?) ORDER BY id",
             )
             .unwrap();
-        state.query_map(params![after, since_time, limit], |res| {
-            let payload: Option<Vec<u8>> = res.get(7)?;
+        stmt.query_map(params![after, since_time, limit], |row| {
+            let payload: Option<Vec<u8>> = row.get(7)?;
             Ok(AuditRow {
-                id: res.get(0)?,
-                time: res.get(1)?,
-                device: res.get(2)?,
-                kind: res.get(3)?,
-                doc: res.get(4)?,
-                seq: res.get(5)?,
-                size: res.get(6)?,
+                id: row.get(0)?,
+                time: row.get(1)?,
+                device: row.get(2)?,
+                kind: row.get(3)?,
+                doc: row.get(4)?,
+                seq: row.get(5)?,
+                size: row.get(6)?,
                 payload: payload.map(|path| B64.encode(path)),
             })
         })
         .unwrap()
-        .map(|res| res.unwrap())
+        .map(|row| row.unwrap())
         .collect()
     }
 
@@ -281,7 +281,7 @@ impl Db {
     pub fn vault_get(&self) -> Option<Vault> {
         let conn = self.c();
         let get = |key: &str| -> Option<String> {
-            conn.query_row("SELECT v FROM vault WHERE k = ?", params![key], |res| res.get(0))
+            conn.query_row("SELECT v FROM vault WHERE k = ?", params![key], |row| row.get(0))
                 .optional()
                 .unwrap()
         };
@@ -296,8 +296,8 @@ impl Db {
         let mut conn = self.c();
         let txn = conn.transaction().unwrap();
         let exists: i64 = txn
-            .query_row("SELECT COUNT(*) FROM vault WHERE k = 'salt'", [], |res| {
-                res.get(0)
+            .query_row("SELECT COUNT(*) FROM vault WHERE k = 'salt'", [], |row| {
+                row.get(0)
             })
             .unwrap();
         if exists > 0 {
@@ -341,21 +341,21 @@ impl Db {
             .query_row(
                 "SELECT upto, data FROM snapshots WHERE doc_id = ? ORDER BY upto DESC LIMIT 1",
                 params![doc],
-                |res| Ok((res.get(0)?, res.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .unwrap();
         let snapshot = snap.filter(|(upto, _)| after < *upto);
-        let from = snapshot.as_ref().map(|text| text.0).unwrap_or(after).max(after);
-        let mut state = txn
+        let from = snapshot.as_ref().map(|chosen| chosen.0).unwrap_or(after).max(after);
+        let mut stmt = txn
             .prepare("SELECT seq, data FROM updates WHERE doc_id = ? AND seq > ? ORDER BY seq")
             .unwrap();
-        let updates = state
-            .query_map(params![doc, from], |res| Ok((res.get(0)?, res.get(1)?)))
+        let updates = stmt
+            .query_map(params![doc, from], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
-            .map(|res| res.unwrap())
+            .map(|row| row.unwrap())
             .collect();
-        drop(state);
+        drop(stmt);
         PullResult {
             snapshot,
             updates,
@@ -381,7 +381,7 @@ impl Db {
             .query_row(
                 "SELECT COALESCE(MAX(upto), 0) FROM snapshots WHERE doc_id = ?",
                 params![doc],
-                |res| res.get(0),
+                |row| row.get(0),
             )
             .unwrap();
         if upto <= latest {
@@ -408,20 +408,20 @@ impl Db {
 
     pub fn list_versions(&self, doc: &str) -> Vec<VersionInfo> {
         let conn = self.c();
-        let mut state = conn
+        let mut stmt = conn
             .prepare(
                 "SELECT upto, created, length(data) FROM snapshots WHERE doc_id = ? ORDER BY upto",
             )
             .unwrap();
-        state.query_map(params![doc], |res| {
+        stmt.query_map(params![doc], |row| {
             Ok(VersionInfo {
-                upto: res.get(0)?,
-                created: res.get(1)?,
-                size: res.get(2)?,
+                upto: row.get(0)?,
+                created: row.get(1)?,
+                size: row.get(2)?,
             })
         })
         .unwrap()
-        .map(|res| res.unwrap())
+        .map(|row| row.unwrap())
         .collect()
     }
 
@@ -430,7 +430,7 @@ impl Db {
             .query_row(
                 "SELECT data FROM snapshots WHERE doc_id = ? AND upto = ?",
                 params![doc, upto],
-                |res| res.get(0),
+                |row| row.get(0),
             )
             .optional()
             .unwrap()
@@ -438,7 +438,7 @@ impl Db {
 
     pub fn index_rev(&self) -> i64 {
         self.c()
-            .query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |res| res.get(0))
+            .query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |row| row.get(0))
             .unwrap()
     }
 
@@ -449,14 +449,14 @@ impl Db {
             .query_row(
                 "SELECT type, blob FROM files WHERE file = ?",
                 params![entry.file],
-                |res| Ok((res.get(0)?, res.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .unwrap();
         check_index_entry(&txn, entry, existing.as_ref().map(|(kind, _)| kind.as_str()))?;
         let rev: i64 = txn
-            .query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |res| {
-                res.get(0)
+            .query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |row| {
+                row.get(0)
             })
             .unwrap();
         txn.execute(
@@ -482,26 +482,26 @@ impl Db {
 
     pub fn index_since(&self, after: i64) -> (i64, Vec<Entry>) {
         let conn = self.c();
-        let mut state = conn
+        let mut stmt = conn
             .prepare("SELECT file, type, path_key, meta, blob, deleted, rev FROM files WHERE rev > ? ORDER BY rev")
             .unwrap();
-        let entries: Vec<Entry> = state
-            .query_map(params![after], |res| {
+        let entries: Vec<Entry> = stmt
+            .query_map(params![after], |row| {
                 Ok(Entry {
-                    file: res.get(0)?,
-                    kind: res.get(1)?,
-                    path_key: res.get(2)?,
-                    meta: res.get(3)?,
-                    blob: res.get(4)?,
-                    deleted: res.get::<_, i64>(5)? != 0,
-                    rev: Some(res.get(6)?),
+                    file: row.get(0)?,
+                    kind: row.get(1)?,
+                    path_key: row.get(2)?,
+                    meta: row.get(3)?,
+                    blob: row.get(4)?,
+                    deleted: row.get::<_, i64>(5)? != 0,
+                    rev: Some(row.get(6)?),
                 })
             })
             .unwrap()
-            .map(|res| res.unwrap())
+            .map(|row| row.unwrap())
             .collect();
-        let rev = entries.last().and_then(|err| err.rev).unwrap_or_else(|| {
-            conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |res| res.get(0))
+        let rev = entries.last().and_then(|entry| entry.rev).unwrap_or_else(|| {
+            conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |row| row.get(0))
                 .unwrap()
         });
         (rev, entries)
@@ -521,27 +521,27 @@ impl Db {
             .query_row(
                 "SELECT size FROM blobs WHERE hash = ?",
                 params![hash],
-                |res| res.get(0),
+                |row| row.get(0),
             )
             .ok()
     }
 
     pub fn blob_versions(&self, file: &str) -> Vec<BlobVersion> {
         let conn = self.c();
-        let mut state = conn
+        let mut stmt = conn
             .prepare("SELECT h.rev, h.blob, h.meta, h.created, b.size FROM blob_history h JOIN blobs b ON b.hash = h.blob WHERE h.file = ? ORDER BY h.rev DESC")
             .unwrap();
-        state.query_map(params![file], |res| {
+        stmt.query_map(params![file], |row| {
             Ok(BlobVersion {
-                rev: res.get(0)?,
-                blob: res.get(1)?,
-                meta: res.get(2)?,
-                created: res.get(3)?,
-                size: res.get(4)?,
+                rev: row.get(0)?,
+                blob: row.get(1)?,
+                meta: row.get(2)?,
+                created: row.get(3)?,
+                size: row.get(4)?,
             })
         })
         .unwrap()
-        .map(|res| res.unwrap())
+        .map(|row| row.unwrap())
         .collect()
     }
 
@@ -560,16 +560,16 @@ impl Db {
         let referenced: HashSet<String> = conn
             .prepare("SELECT blob FROM files WHERE deleted = 0 AND blob IS NOT NULL")
             .unwrap()
-            .query_map([], |res| res.get(0))
+            .query_map([], |row| row.get(0))
             .unwrap()
-            .map(|res| res.unwrap())
+            .map(|row| row.unwrap())
             .collect();
         let all: Vec<(String, Option<i64>, i64)> = conn
             .prepare("SELECT hash, unref_since, created FROM blobs")
             .unwrap()
-            .query_map([], |res| Ok((res.get(0)?, res.get(1)?, res.get(2)?)))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap()
-            .map(|res| res.unwrap())
+            .map(|row| row.unwrap())
             .collect();
         let mut dead = Vec::new();
         for (hash, since, created) in all {
@@ -595,7 +595,7 @@ impl Db {
                         dead.push(hash);
                     }
                 }
-                Some(text) if now - text >= retention_secs && !young => dead.push(hash),
+                Some(unref_since) if now - unref_since >= retention_secs && !young => dead.push(hash),
                 _ => {}
             }
         }
@@ -614,8 +614,8 @@ fn check_index_entry(
     }
     if let Some(hash) = &entry.blob {
         let known: Option<i64> = txn
-            .query_row("SELECT size FROM blobs WHERE hash = ?", params![hash], |res| {
-                res.get(0)
+            .query_row("SELECT size FROM blobs WHERE hash = ?", params![hash], |row| {
+                row.get(0)
             })
             .optional()
             .unwrap();
@@ -633,7 +633,7 @@ fn check_index_entry(
             .query_row(
                 "SELECT file FROM files WHERE path_key = ? AND deleted = 0 AND file != ?",
                 params![entry.path_key, entry.file],
-                |res| res.get(0),
+                |row| row.get(0),
             )
             .optional()
             .unwrap();

@@ -44,15 +44,15 @@ pub async fn pair(State(state): Shared, Json(req): Json<PairReq>) -> Response {
 }
 
 pub async fn vault_get(State(state): Shared, headers: HeaderMap) -> Response {
-    if let Err(client) = authed(&state, &headers) {
-        return client.into_response();
+    if let Err(denied) = authed(&state, &headers) {
+        return denied.into_response();
     }
     let info = match state.db.vault_get() {
-        Some(val) => VaultInfo {
+        Some(vault) => VaultInfo {
             initialized: true,
-            kdf: serde_json::from_str(&val.kdf).ok(),
-            key_check: Some(val.key_check),
-            salt: Some(val.salt),
+            kdf: serde_json::from_str(&vault.kdf).ok(),
+            key_check: Some(vault.key_check),
+            salt: Some(vault.salt),
         },
         None => VaultInfo {
             initialized: false,
@@ -69,15 +69,15 @@ pub async fn vault_put(
     headers: HeaderMap,
     Json(req): Json<VaultInit>,
 ) -> StatusCode {
-    if let Err(client) = authed(&state, &headers) {
-        return client;
+    if let Err(denied) = authed(&state, &headers) {
+        return denied;
     }
-    let val = crate::db::Vault {
+    let vault = crate::db::Vault {
         salt: req.salt,
         kdf: serde_json::to_string(&req.kdf).expect("serializable"),
         key_check: req.key_check,
     };
-    if state.db.vault_init(&val) {
+    if state.db.vault_init(&vault) {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::CONFLICT
@@ -91,8 +91,8 @@ pub struct IndexQ {
 }
 
 pub async fn index_get(State(state): Shared, headers: HeaderMap, Query(query): Query<IndexQ>) -> Response {
-    if let Err(client) = authed(&state, &headers) {
-        return client.into_response();
+    if let Err(denied) = authed(&state, &headers) {
+        return denied.into_response();
     }
     let (rev, entries) = state.db.index_since(query.after);
     Json(json!({"rev": rev, "entries": entries})).into_response()
@@ -107,7 +107,7 @@ fn blob_path(state: &AppState, hash: &str) -> Option<std::path::PathBuf> {
 pub async fn write_blob_durable(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let tmp = path.with_extension(format!("tmp{}", hex::encode(random::<[u8; 4]>())));
-    let res = async {
+    let written = async {
         let mut file = tokio::fs::File::create(&tmp).await?;
         file.write_all(body).await?;
         file.sync_all().await?;
@@ -119,10 +119,10 @@ pub async fn write_blob_durable(path: &std::path::Path, body: &[u8]) -> std::io:
         Ok(())
     }
     .await;
-    if res.is_err() {
+    if written.is_err() {
         let _ = tokio::fs::remove_file(&tmp).await;
     }
-    res
+    written
 }
 
 /// Writes the blob file when it is missing or truncated and records it, under `blob_lock`.
@@ -135,7 +135,7 @@ pub async fn store_blob(
     let _guard = state.blob_lock.lock().await;
     let intact = tokio::fs::metadata(path)
         .await
-        .map(|msg| msg.len() == body.len() as u64)
+        .map(|meta| meta.len() == body.len() as u64)
         .unwrap_or(false);
     if !intact {
         write_blob_durable(path, body).await?;
@@ -152,7 +152,7 @@ pub async fn blob_put(
 ) -> StatusCode {
     let sess = match authed(&state, &headers) {
         Ok(text) => text,
-        Err(client) => return client,
+        Err(denied) => return denied,
     };
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST;
@@ -174,8 +174,8 @@ pub async fn blob_put(
 }
 
 pub async fn blob_get(State(state): Shared, headers: HeaderMap, Path(hash): Path<String>) -> Response {
-    if let Err(client) = authed(&state, &headers) {
-        return client.into_response();
+    if let Err(denied) = authed(&state, &headers) {
+        return denied.into_response();
     }
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -198,13 +198,13 @@ pub async fn blob_head(
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> StatusCode {
-    if let Err(client) = authed(&state, &headers) {
-        return client;
+    if let Err(denied) = authed(&state, &headers) {
+        return denied;
     }
     let Some(path) = blob_path(&state, &hash) else {
         return StatusCode::BAD_REQUEST;
     };
-    let on_disk = tokio::fs::metadata(&path).await.ok().map(|msg| msg.len() as i64);
+    let on_disk = tokio::fs::metadata(&path).await.ok().map(|meta| meta.len() as i64);
     if on_disk.is_some() && on_disk == state.db.blob_size(&hash) {
         StatusCode::OK
     } else {
