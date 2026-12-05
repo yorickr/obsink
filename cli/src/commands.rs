@@ -680,8 +680,17 @@ pub async fn conflicts_diff(cfg: &Config, path: &Path) -> Result<()> {
         code: 1,
         msg: "the conflict copy is gone".into(),
     })?;
-    let theirs = std::fs::read_to_string(folder.join(&c.orig_path))?;
-    let ours = std::fs::read_to_string(folder.join(&mine))?;
+    let theirs = std::fs::read(folder.join(&c.orig_path))?;
+    let ours = std::fs::read(folder.join(&mine))?;
+    let (Ok(theirs), Ok(ours)) = (
+        String::from_utf8(theirs.clone()),
+        String::from_utf8(ours.clone()),
+    ) else {
+        println!("--- {} (theirs, {} bytes)", c.orig_path, theirs.len());
+        println!("+++ {mine} (mine, {} bytes)", ours.len());
+        println!("binary files differ");
+        return Ok(());
+    };
     println!("--- {} (theirs)", c.orig_path);
     println!("+++ {mine} (mine)");
     print!("{}", line_diff(&theirs, &ours));
