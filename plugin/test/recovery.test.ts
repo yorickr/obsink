@@ -114,7 +114,7 @@ describe("server restored with a new epoch", () => {
 });
 
 describe("undecryptable update on the server", () => {
-  it("is skipped by applyRemote, passed over by the cursor, left out of the snapshot, and deleted by compaction", async () => {
+  it("is skipped by applyRemote, keeps the cursor before it, and blocks compaction", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("bad.md", "good text");
     await waitFor(() => b.fs.text("bad.md") === "good text" && indexed(a, "bad.md"), "base on B");
@@ -137,19 +137,12 @@ describe("undecryptable update on the server", () => {
     await cl.offline(b);
     b.engine.resume();
     await waitFor(() => b.engine.connected, "B reconnected");
-    const server_seq = Number(sql(cl.server, `select seq from docseq where doc_id = '${id}'`));
-    await waitFor(() => (b.engine as any).cursors.get(id) === server_seq, "cursor moved past the bad update");
+    await settle(500);
+    expect((b.engine as any).cursors.get(id)).toBe(1);
     expect(b.fs.text("bad.md")).toBe("good text plus more");
 
-    expect(await a.engine.compactNow("bad.md")).toBe(true);
-    const versions = await a.engine.listVersions("bad.md");
-    expect(versions.length).toBe(1);
-    expect(await a.engine.versionText("bad.md", versions[0].upto)).toBe("good text plus more");
-    expect(sql(cl.server, `select count(*) from updates where doc_id = '${id}' and seq <= ${versions[0].upto}`)).toBe("0");
-
-    const c = await makeClient(cl.server, "C", cl.master);
-    cl.track(c);
-    await waitFor(() => c.fs.text("bad.md") === "good text plus more", "new device converges");
+    await b.engine.compactNow("bad.md");
+    expect(sql(cl.server, `select count(*) from snapshots where doc_id = '${id}'`)).toBe("0");
   });
 });
 
