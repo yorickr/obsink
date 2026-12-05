@@ -23,16 +23,16 @@ export class KV {
     });
   }
 
-  get<T>(key: string): Promise<T | undefined> {
-    return this.txn("readonly", (store) => store.get(key));
+  get<T>(storeKey: string): Promise<T | undefined> {
+    return this.txn("readonly", (store) => store.get(storeKey));
   }
 
-  async set(key: string, value: unknown): Promise<void> {
-    await this.txn("readwrite", (store) => store.put(value, key));
+  async set(storeKey: string, value: unknown): Promise<void> {
+    await this.txn("readwrite", (store) => store.put(value, storeKey));
   }
 
-  async del(key: string): Promise<void> {
-    await this.txn("readwrite", (store) => store.delete(key));
+  async del(storeKey: string): Promise<void> {
+    await this.txn("readwrite", (store) => store.delete(storeKey));
   }
 
   async entries<T>(prefix: string): Promise<[string, T][]> {

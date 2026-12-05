@@ -52,28 +52,28 @@ export class PluginReloader implements PluginHooks {
     return !!this.pluginManager?.plugins?.[id];
   }
 
-  private schedule(key: string, func: () => Promise<void>, millis = SETTLE_MS): void {
-    const timeout = this.timers.get(key);
+  private schedule(taskKey: string, func: () => Promise<void>, millis = SETTLE_MS): void {
+    const timeout = this.timers.get(taskKey);
 
     if (timeout) clearTimeout(timeout);
 
     this.timers.set(
-      key,
+      taskKey,
       setTimeout(() => {
-        this.timers.delete(key);
-        func().catch((err) => {
-          console.error("obsink: plugin reload failed", key, err);
-          this.restartNeeded(key);
+        this.timers.delete(taskKey);
+        func().catch((error) => {
+          console.error("obsink: plugin reload failed", taskKey, error);
+          this.restartNeeded(taskKey);
         });
       }, millis),
     );
   }
 
-  private noticeOnce(key: string, text: string | DocumentFragment): void {
-    if (this.told.has(key)) return;
+  private noticeOnce(noticeKey: string, message: string | DocumentFragment): void {
+    if (this.told.has(noticeKey)) return;
 
-    this.told.add(key);
-    new Notice(text, 0);
+    this.told.add(noticeKey);
+    new Notice(message, 0);
   }
 
   private restartNeeded(what: string): void {

@@ -82,7 +82,7 @@ function classifyInner(path: string, opts: ClassifyOptions): Classified | null {
 
   if (segs[0] === ".obsidian") return classifyConfig(path, segs, opts);
 
-  if (segs.some((text) => text.startsWith("."))) return null;
+  if (segs.some((segment) => segment.startsWith("."))) return null;
 
   return BY_EXTENSION.get(extOf(path)) ?? { type: "blob", format: null };
 }
@@ -92,7 +92,7 @@ function classifyPlugin(segs: string[], opts: ClassifyOptions): Classified | nul
 
   if (!id || segs.length < 4 || id === PLUGIN_ID) return null;
 
-  if (segs.slice(3, -1).some((text) => PLUGIN_SKIP_DIRS.has(text))) return null;
+  if (segs.slice(3, -1).some((segment) => PLUGIN_SKIP_DIRS.has(segment))) return null;
 
   if (segs.slice(3).join("/") === "data.json") return { type: "config", format: "json" };
 

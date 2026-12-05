@@ -144,8 +144,8 @@ export class OidcAuth extends Auth {
   }
 }
 
-function b64url(bytes: Uint8Array): string {
-  return b64enc(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function b64url(rawBytes: Uint8Array): string {
+  return b64enc(rawBytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 export interface PkceRequest {
@@ -157,21 +157,21 @@ export interface PkceRequest {
 }
 
 /** Builds the authorization code request with PKCE S256 (RFC 7636, RFC 8252). */
-export async function startCodeLogin(http: Http, cfg: NonNullable<AuthConfig["oidc"]>, redirectUri: string): Promise<PkceRequest> {
-  const response = await http.request("GET", url(cfg.issuer, "/.well-known/openid-configuration"));
+export async function startCodeLogin(http: Http, oidcConfig: NonNullable<AuthConfig["oidc"]>, redirectUri: string): Promise<PkceRequest> {
+  const response = await http.request("GET", url(oidcConfig.issuer, "/.well-known/openid-configuration"));
 
   if (response.status !== 200) throw new Error(`IdP discovery failed (${response.status})`);
 
   const doc = response.json();
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  const state = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const oauthState = toHex(crypto.getRandomValues(new Uint8Array(16)));
   const params = new URLSearchParams({
     response_type: "code",
-    client_id: cfg.client_id,
+    client_id: oidcConfig.client_id,
     redirect_uri: redirectUri,
-    scope: cfg.scopes,
-    state,
+    scope: oidcConfig.scopes,
+    state: oauthState,
     code_challenge: challenge,
     code_challenge_method: "S256",
   });
@@ -179,10 +179,10 @@ export async function startCodeLogin(http: Http, cfg: NonNullable<AuthConfig["oi
 
   return {
     url: `${doc.authorization_endpoint}${sep}${params}`,
-    state,
+    state: oauthState,
     verifier,
     redirectUri,
-    client: { issuer: cfg.issuer, clientId: cfg.client_id, tokenEndpoint: doc.token_endpoint },
+    client: { issuer: oidcConfig.issuer, clientId: oidcConfig.client_id, tokenEndpoint: doc.token_endpoint },
   };
 }
 

@@ -27,11 +27,11 @@ const LocalStore = { deviceId: "obsink:device-id", method: "obsink:method", oidc
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
 
 function colorFor(name: string): string {
-  let hash = 0;
+  let hashValue = 0;
 
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  for (const char of name) hashValue = (hashValue * 31 + char.charCodeAt(0)) >>> 0;
 
-  return `hsl(${hash % 360}, 70%, 50%)`;
+  return `hsl(${hashValue % 360}, 70%, 50%)`;
 }
 
 export default class LiveVaultSync extends Plugin {
@@ -118,7 +118,7 @@ export default class LiveVaultSync extends Plugin {
     this.registerObsidianProtocolHandler("obsink/oauth", (params) => {
       this.finishOidcLogin(params as { code?: string; state?: string; error?: string })
         .then(() => new Notice("Logged in"))
-        .catch((err) => new Notice((err as Error).message))
+        .catch((error) => new Notice((error as Error).message))
         .finally(() => this.tab?.display());
     });
     this.addCommands();
@@ -160,8 +160,8 @@ export default class LiveVaultSync extends Plugin {
     await this.saveData(this.settings);
   }
 
-  private localGet(key: string): string | null {
-    return this.app.loadLocalStorage(key) ?? null;
+  private localGet(storageKey: string): string | null {
+    return this.app.loadLocalStorage(storageKey) ?? null;
   }
 
   get deviceId(): string | null {
@@ -199,7 +199,7 @@ export default class LiveVaultSync extends Plugin {
 
       if (!client) return null;
 
-      const tokens = { get: () => this.localGet(LocalStore.refresh), set: (val: string) => this.app.saveLocalStorage(LocalStore.refresh, val) };
+      const tokens = { get: () => this.localGet(LocalStore.refresh), set: (token: string) => this.app.saveLocalStorage(LocalStore.refresh, token) };
 
       return new OidcAuth(obsidianHttp, base, client, id, this.settings.deviceName, tokens);
     }
@@ -207,19 +207,19 @@ export default class LiveVaultSync extends Plugin {
     const keyStore = await this.keyStore();
 
     try {
-      const key = await keyStore.get<CryptoKey>("auth:key");
+      const signingKey = await keyStore.get<CryptoKey>("auth:key");
 
-      return key ? new DeviceKeyAuth(obsidianHttp, base, id, key) : null;
+      return signingKey ? new DeviceKeyAuth(obsidianHttp, base, id, signingKey) : null;
     } finally {
       keyStore.close();
     }
   }
 
   async pair(code: string): Promise<void> {
-    const { deviceId, key } = await pairDevice(obsidianHttp, this.settings.serverUrl, code.trim(), this.settings.deviceName);
+    const { deviceId, key: signingKey } = await pairDevice(obsidianHttp, this.settings.serverUrl, code.trim(), this.settings.deviceName);
     const keyStore = await this.keyStore();
 
-    await keyStore.set("auth:key", key);
+    await keyStore.set("auth:key", signingKey);
     keyStore.close();
     this.app.saveLocalStorage(LocalStore.deviceId, deviceId);
     this.app.saveLocalStorage(LocalStore.method, "device_key");
@@ -227,11 +227,11 @@ export default class LiveVaultSync extends Plugin {
   }
 
   async startOidcLogin(): Promise<void> {
-    const cfg = (this.authConfig ?? (await this.loadAuthConfig())).oidc;
+    const oidcConfig = (this.authConfig ?? (await this.loadAuthConfig())).oidc;
 
-    if (!cfg) throw new Error("this server has no OpenID Connect login");
+    if (!oidcConfig) throw new Error("this server has no OpenID Connect login");
 
-    this.pkce = await startCodeLogin(obsidianHttp, cfg, REDIRECT_URI);
+    this.pkce = await startCodeLogin(obsidianHttp, oidcConfig, REDIRECT_URI);
     window.open(this.pkce.url);
   }
 
@@ -270,7 +270,7 @@ export default class LiveVaultSync extends Plugin {
   async forget(): Promise<void> {
     await this.stopEngine();
 
-    for (const key of Object.values(LocalStore)) this.app.saveLocalStorage(key, null);
+    for (const storageKey of Object.values(LocalStore)) this.app.saveLocalStorage(storageKey, null);
 
     const keyStore = await this.keyStore();
 
@@ -293,16 +293,16 @@ export default class LiveVaultSync extends Plugin {
 
     const old = this.settings.vaultId;
     const oldKv = await this.keyStore();
-    const key = await oldKv.get<CryptoKey>("auth:key");
+    const oldSigningKey = await oldKv.get<CryptoKey>("auth:key");
 
     oldKv.close();
     this.settings.vaultId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     await this.saveSettings();
 
-    if (key) {
+    if (oldSigningKey) {
       const keyStore = await this.keyStore();
 
-      await keyStore.set("auth:key", key);
+      await keyStore.set("auth:key", oldSigningKey);
       keyStore.close();
     }
 
@@ -369,9 +369,9 @@ export default class LiveVaultSync extends Plugin {
       plugins: this.reloader ?? undefined,
       confirmMassDelete: (count, total, what) => ask(this.app, `${count} of ${total} files would be deleted (${what}). Continue?`, "Delete"),
       onStatus: (status, detail) => this.setStatus(status, detail),
-      onActivity: (err) => {
-        if (err.kind === "conflict" && err.oldCopy) this.oldCopyNotice(err.path ?? "");
-        else if (err.kind === "conflict" && err.pending) this.conflictNotice(err.path ?? "");
+      onActivity: (activityEvent) => {
+        if (activityEvent.kind === "conflict" && activityEvent.oldCopy) this.oldCopyNotice(activityEvent.path ?? "");
+        else if (activityEvent.kind === "conflict" && activityEvent.pending) this.conflictNotice(activityEvent.path ?? "");
 
         this.scheduleRender();
 
@@ -595,8 +595,8 @@ class SyncSettingTab extends PluginSettingTab {
 
     new Setting(element).setName("Server").setHeading();
     new Setting(element).setName("Server URL").setDesc("Address of the relay server, for example https://sync.example.com").addText((input) =>
-      input.setValue(plugin.settings.serverUrl).onChange(async (val) => {
-        plugin.settings.serverUrl = val.trim();
+      input.setValue(plugin.settings.serverUrl).onChange(async (serverUrl) => {
+        plugin.settings.serverUrl = serverUrl.trim();
         plugin.authConfig = null;
         await plugin.saveSettings();
 
@@ -606,8 +606,8 @@ class SyncSettingTab extends PluginSettingTab {
       }),
     );
     new Setting(element).setName("Device name").addText((input) =>
-      input.setValue(plugin.settings.deviceName).onChange(async (val) => {
-        plugin.settings.deviceName = val.trim();
+      input.setValue(plugin.settings.deviceName).onChange(async (deviceName) => {
+        plugin.settings.deviceName = deviceName.trim();
         await plugin.saveSettings();
       }),
     );
@@ -631,7 +631,7 @@ class SyncSettingTab extends PluginSettingTab {
 
     plugin.loadAuthConfig()
       .then(() => (this.authError = ""))
-      .catch((err) => (this.authError = `Cannot read the login methods: ${(err as Error).message}`))
+      .catch((error) => (this.authError = `Cannot read the login methods: ${(error as Error).message}`))
       .finally(() => this.renderAuth(authEl));
   }
 
@@ -662,7 +662,7 @@ class SyncSettingTab extends PluginSettingTab {
   private renderPairing(element: HTMLElement): void {
     const plugin = this.plugin;
 
-    new Setting(element).setName("Pairing code").setDesc("Printed by the server on start, or from `obsink-server pairing-code`").addText((input) => input.onChange((val) => (this.pairingCode = val)));
+    new Setting(element).setName("Pairing code").setDesc("Printed by the server on start, or from `obsink-server pairing-code`").addText((input) => input.onChange((code) => (this.pairingCode = code)));
     new Setting(element).addButton((button) =>
       button.setButtonText("Pair with code").setCta().onClick(async () => {
         try {
@@ -710,7 +710,7 @@ class SyncSettingTab extends PluginSettingTab {
       .setDesc("Encrypts your vault. The first device sets it. The server never receives it. Losing it means losing the data.")
       .addText((input) => {
         input.inputEl.type = "password";
-        input.onChange((val) => (this.passphrase = val));
+        input.onChange((enteredPassphrase) => (this.passphrase = enteredPassphrase));
       });
     new Setting(element).addButton((button) =>
       button.setButtonText("Unlock and start sync").setCta().onClick(async () => {
@@ -828,8 +828,8 @@ class SyncSettingTab extends PluginSettingTab {
         dropdown.selectEl.title = "On this device";
         dropdown.addOptions({ follow: "Follow shared", on: "Always on here", off: "Always off here" })
           .setValue(plugin.settings.pluginOverrides[id] ?? "follow")
-          .onChange(async (val) => {
-            if (val === "on" || val === "off") plugin.settings.pluginOverrides[id] = val;
+          .onChange(async (override) => {
+            if (override === "on" || override === "off") plugin.settings.pluginOverrides[id] = override;
             else delete plugin.settings.pluginOverrides[id];
 
             await plugin.saveSettings();
@@ -860,8 +860,8 @@ class SyncSettingTab extends PluginSettingTab {
       .setName("Install and update plugins from other devices")
       .setDesc("Off by default. When on, this device sends and receives the files of the community plugins that run on it. A device with the passphrase can then run code on this device.")
       .addToggle((toggle) =>
-        toggle.setValue(plugin.settings.syncPluginCode).onChange(async (val) => {
-          plugin.settings.syncPluginCode = val;
+        toggle.setValue(plugin.settings.syncPluginCode).onChange(async (enabled) => {
+          plugin.settings.syncPluginCode = enabled;
           await plugin.saveSettings();
           drawPlugins();
           await plugin.engine?.ensureSharedPlugins();
@@ -887,7 +887,7 @@ class SyncSettingTab extends PluginSettingTab {
       ids.delete(PLUGIN_ID);
       const name = (id: string) => manifests[id]?.name ?? id;
 
-      for (const id of [...ids].sort((first, right) => name(first).localeCompare(name(right)))) this.renderPluginRow(list, id, manifests[id], shared, changed);
+      for (const id of [...ids].sort((leftId, right) => name(leftId).localeCompare(name(right)))) this.renderPluginRow(list, id, manifests[id], shared, changed);
     };
 
     drawPlugins();
