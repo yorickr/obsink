@@ -777,3 +777,24 @@ fn blob_conflict_is_listed_and_resolvable() {
     }
     assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
 }
+
+#[test]
+fn invalid_json_warns_once_and_clears_when_valid() {
+    let (_s, mut a, _b) = pair();
+    a.write("bad.json", "{\"a\":1}");
+    a.once();
+    a.start();
+    let warn = "file is not valid";
+    let offset = a.log_text().len();
+    a.write("bad.json", "{\"a\":");
+    a.wait_log_after(warn, offset, Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.count_log(warn), 1);
+    assert!(a.log_text().contains("bad.json"));
+    a.write("bad.json", "{\"a\":2}");
+    std::thread::sleep(Duration::from_secs(2));
+    a.write("bad.json", "{\"a\":");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.count_log(warn), 2);
+    a.stop();
+}
