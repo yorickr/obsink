@@ -210,6 +210,7 @@ export class SyncEngine {
   private indexWaiter: ((ok: boolean) => void) | null = null;
   private conflicts = new Map<string, PendingConflict>();
   private collisionHold = new Set<string>();
+  private invalid = new Set<string>();
   private collisionSince = new Map<string, number>();
   private undecided = new Map<string, string>();
   private inbox: Promise<void> = Promise.resolve();
@@ -1806,7 +1807,14 @@ export class SyncEngine {
         disk = null;
       } else {
         this.log("apply disk", rec.path);
-        if (!applyFileAt(st.ydoc, rec.path, format, disk, LOCAL)) return;
+        if (!applyFileAt(st.ydoc, rec.path, format, disk, LOCAL)) {
+          if (!this.invalid.has(id)) {
+            this.invalid.add(id);
+            this.emit("error", { path: rec.path, message: "file is not valid, not synced until it is" });
+          }
+          return;
+        }
+        this.invalid.delete(id);
       }
     }
     const rendered = renderFileAt(st.ydoc, rec.path, format, disk);
