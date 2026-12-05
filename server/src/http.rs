@@ -17,37 +17,37 @@ use std::sync::atomic::Ordering;
 
 type Shared = State<Arc<AppState>>;
 
-pub async fn pair(State(state): Shared, Json(req): Json<PairReq>) -> Response {
-    if !state.auth.device_key {
+pub async fn pair(State(app_state): Shared, Json(req): Json<PairReq>) -> Response {
+    if !app_state.auth.device_key {
         return StatusCode::NOT_FOUND.into_response();
     }
     if parse_pubkey(&req.pubkey).is_none() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if state.pair_fails.load(Ordering::Relaxed) >= 10 {
-        state.db.clear_pairings();
-        state.pair_fails.store(0, Ordering::Relaxed);
+    if app_state.pair_fails.load(Ordering::Relaxed) >= 10 {
+        app_state.db.clear_pairings();
+        app_state.pair_fails.store(0, Ordering::Relaxed);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let code = req.code.trim().to_uppercase();
-    if !state
+    if !app_state
         .db
         .consume_pairing(&sha256_hex(code.as_bytes()), now_secs())
     {
-        state.pair_fails.fetch_add(1, Ordering::Relaxed);
+        app_state.pair_fails.fetch_add(1, Ordering::Relaxed);
         return StatusCode::FORBIDDEN.into_response();
     }
     let id = hex::encode(random::<[u8; 8]>());
-    state.db.add_device(&id, &req.name, &req.pubkey, now_secs());
-    state.audit(&id, "pair", None, None, None);
+    app_state.db.add_device(&id, &req.name, &req.pubkey, now_secs());
+    app_state.audit(&id, "pair", None, None, None);
     Json(PairResp { device_id: id }).into_response()
 }
 
-pub async fn vault_get(State(state): Shared, headers: HeaderMap) -> Response {
-    if let Err(denied) = authed(&state, &headers) {
+pub async fn vault_get(State(app_state): Shared, headers: HeaderMap) -> Response {
+    if let Err(denied) = authed(&app_state, &headers) {
         return denied.into_response();
     }
-    let info = match state.db.vault_get() {
+    let info = match app_state.db.vault_get() {
         Some(vault) => VaultInfo {
             initialized: true,
             kdf: serde_json::from_str(&vault.kdf).ok(),
@@ -65,11 +65,11 @@ pub async fn vault_get(State(state): Shared, headers: HeaderMap) -> Response {
 }
 
 pub async fn vault_put(
-    State(state): Shared,
+    State(app_state): Shared,
     headers: HeaderMap,
     Json(req): Json<VaultInit>,
 ) -> StatusCode {
-    if let Err(denied) = authed(&state, &headers) {
+    if let Err(denied) = authed(&app_state, &headers) {
         return denied;
     }
     let vault = crate::db::Vault {
@@ -77,7 +77,7 @@ pub async fn vault_put(
         kdf: serde_json::to_string(&req.kdf).expect("serializable"),
         key_check: req.key_check,
     };
-    if state.db.vault_init(&vault) {
+    if app_state.db.vault_init(&vault) {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::CONFLICT
@@ -90,16 +90,16 @@ pub struct IndexQ {
     after: i64,
 }
 
-pub async fn index_get(State(state): Shared, headers: HeaderMap, Query(query): Query<IndexQ>) -> Response {
-    if let Err(denied) = authed(&state, &headers) {
+pub async fn index_get(State(app_state): Shared, headers: HeaderMap, Query(query): Query<IndexQ>) -> Response {
+    if let Err(denied) = authed(&app_state, &headers) {
         return denied.into_response();
     }
-    let (rev, entries) = state.db.index_since(query.after);
+    let (rev, entries) = app_state.db.index_since(query.after);
     Json(json!({"rev": rev, "entries": entries})).into_response()
 }
 
-fn blob_path(state: &AppState, hash: &str) -> Option<std::path::PathBuf> {
-    is_hex(hash, HASH_HEX).then(|| state.cfg.data.join("blobs").join(hash))
+fn blob_path(app_state: &AppState, content_hash: &str) -> Option<std::path::PathBuf> {
+    is_hex(content_hash, HASH_HEX).then(|| app_state.cfg.data.join("blobs").join(content_hash))
 }
 
 /// Writes `body` to a temp file, syncs it, renames it to `path`, then syncs the parent directory.
@@ -129,7 +129,7 @@ pub async fn write_blob_durable(path: &std::path::Path, body: &[u8]) -> std::io:
 pub async fn store_blob(
     state: &AppState,
     path: &std::path::Path,
-    hash: &str,
+    content_hash: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
     let _guard = state.blob_lock.lock().await;
@@ -140,44 +140,44 @@ pub async fn store_blob(
     if !intact {
         write_blob_durable(path, body).await?;
     }
-    state.db.record_blob(hash, body.len() as i64, now_secs());
+    state.db.record_blob(content_hash, body.len() as i64, now_secs());
     Ok(())
 }
 
 pub async fn blob_put(
-    State(state): Shared,
+    State(app_state): Shared,
     headers: HeaderMap,
-    Path(hash): Path<String>,
+    Path(content_hash): Path<String>,
     body: Bytes,
 ) -> StatusCode {
-    let sess = match authed(&state, &headers) {
-        Ok(text) => text,
+    let sess = match authed(&app_state, &headers) {
+        Ok(session) => session,
         Err(denied) => return denied,
     };
-    let Some(path) = blob_path(&state, &hash) else {
+    let Some(path) = blob_path(&app_state, &content_hash) else {
         return StatusCode::BAD_REQUEST;
     };
-    if sha256_hex(&body) != hash {
+    if sha256_hex(&body) != content_hash {
         return StatusCode::BAD_REQUEST;
     }
-    if store_blob(&state, &path, &hash, &body).await.is_err() {
+    if store_blob(&app_state, &path, &content_hash, &body).await.is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
-    state.audit(
+    app_state.audit(
         &sess.device,
         "blob_put",
-        Some(&hash),
+        Some(&content_hash),
         None,
         Some(body.len() as i64),
     );
     StatusCode::NO_CONTENT
 }
 
-pub async fn blob_get(State(state): Shared, headers: HeaderMap, Path(hash): Path<String>) -> Response {
-    if let Err(denied) = authed(&state, &headers) {
+pub async fn blob_get(State(app_state): Shared, headers: HeaderMap, Path(content_hash): Path<String>) -> Response {
+    if let Err(denied) = authed(&app_state, &headers) {
         return denied.into_response();
     }
-    let Some(path) = blob_path(&state, &hash) else {
+    let Some(path) = blob_path(&app_state, &content_hash) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Ok(file) = tokio::fs::File::open(&path).await else {
@@ -194,18 +194,18 @@ pub async fn blob_get(State(state): Shared, headers: HeaderMap, Path(hash): Path
 }
 
 pub async fn blob_head(
-    State(state): Shared,
+    State(app_state): Shared,
     headers: HeaderMap,
-    Path(hash): Path<String>,
+    Path(content_hash): Path<String>,
 ) -> StatusCode {
-    if let Err(denied) = authed(&state, &headers) {
+    if let Err(denied) = authed(&app_state, &headers) {
         return denied;
     }
-    let Some(path) = blob_path(&state, &hash) else {
+    let Some(path) = blob_path(&app_state, &content_hash) else {
         return StatusCode::BAD_REQUEST;
     };
     let on_disk = tokio::fs::metadata(&path).await.ok().map(|meta| meta.len() as i64);
-    if on_disk.is_some() && on_disk == state.db.blob_size(&hash) {
+    if on_disk.is_some() && on_disk == app_state.db.blob_size(&content_hash) {
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND
