@@ -16,68 +16,65 @@ fn skip_dir(rel: &str) -> bool {
     rel == ".git" || rel.starts_with(".git/") || rel == ".trash" || rel.starts_with(".trash/")
 }
 
-fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -> Vec<FsEvent> {
-    let mut out = Vec::new();
-    for ev in events {
-        let rel = |p: &std::path::Path| root.rel(p).filter(|r| !skip_dir(r));
-        let is_dir = |p: &std::path::Path| {
-            std::fs::symlink_metadata(p)
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
-        };
-        let kind = ev.kind;
-        let paths = ev.paths.clone();
-        tracing::trace!(?kind, ?paths, "fs event");
-        match kind {
-            EventKind::Access(_) => {}
-            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if paths.len() == 2 => {
-                if let (Some(a), Some(b)) = (rel(&paths[0]), rel(&paths[1])) {
-                    out.push(FsEvent::Renamed(a, b));
-                } else if let Some(b) = rel(&paths[1]) {
-                    out.push(FsEvent::Changed(b));
-                } else if let Some(a) = rel(&paths[0]) {
-                    out.push(FsEvent::Removed(a));
-                }
+fn map_event(root: &Root, kind: EventKind, paths: &[std::path::PathBuf], out: &mut Vec<FsEvent>) {
+    let rel = |path: &std::path::Path| root.rel(path).filter(|found| !skip_dir(found));
+    let is_dir = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+    };
+    match kind {
+        EventKind::Access(_) => {}
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if paths.len() == 2 => {
+            match (rel(&paths[0]), rel(&paths[1])) {
+                (Some(from), Some(to)) => out.push(FsEvent::Renamed(from, to)),
+                (_, Some(to)) => out.push(FsEvent::Changed(to)),
+                (Some(from), None) => out.push(FsEvent::Removed(from)),
+                (None, None) => {}
             }
-            EventKind::Modify(ModifyKind::Name(RenameMode::From)) | EventKind::Remove(_) => {
-                for p in &paths {
-                    if let Some(r) = rel(p) {
-                        out.push(FsEvent::Removed(r));
-                    }
-                }
-            }
-            EventKind::Modify(ModifyKind::Metadata(_)) => {}
-            _ => {
-                for p in &paths {
-                    let Some(r) = rel(p) else { continue };
-                    if r == IGNORE_FILE || is_dir(p) {
-                        out.push(FsEvent::Rescan);
-                    } else {
-                        out.push(FsEvent::Changed(r));
-                    }
+        }
+        EventKind::Modify(ModifyKind::Name(RenameMode::From)) | EventKind::Remove(_) => {
+            out.extend(paths.iter().filter_map(|path| rel(path)).map(FsEvent::Removed));
+        }
+        EventKind::Modify(ModifyKind::Metadata(_)) => {}
+        _ => {
+            for path in paths {
+                let Some(found) = rel(path) else { continue };
+                if found == IGNORE_FILE || is_dir(path) {
+                    out.push(FsEvent::Rescan);
+                } else {
+                    out.push(FsEvent::Changed(found));
                 }
             }
         }
     }
+}
+
+fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -> Vec<FsEvent> {
+    let mut out = Vec::new();
+    for event in events {
+        tracing::trace!(kind = ?event.kind, paths = ?event.paths, "fs event");
+        map_event(root, event.kind, &event.paths, &mut out);
+    }
     out
 }
 
-pub fn start(root: Arc<Root>, tx: UnboundedSender<FsEvent>) -> Result<Handle> {
-    let r2 = root.clone();
+pub fn start(root: Arc<Root>, sender: UnboundedSender<FsEvent>) -> Result<Handle> {
+    let res_two = root.clone();
     let mut deb = new_debouncer(
         Duration::from_millis(300),
         None,
         move |res: DebounceEventResult| match res {
             Ok(events) => {
-                for e in map_events(&r2, events) {
-                    let _ = tx.send(e);
+                for err in map_events(&res_two, events) {
+                    let _ = sender.send(err);
                 }
             }
             Err(errs) => {
-                for e in errs {
-                    tracing::warn!("watch error: {e}");
+                for err in errs {
+                    tracing::warn!("watch error: {err}");
                 }
-                let _ = tx.send(FsEvent::Rescan);
+                let _ = sender.send(FsEvent::Rescan);
             }
         },
     )?;
