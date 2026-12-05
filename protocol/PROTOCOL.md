@@ -123,6 +123,8 @@ The server keeps one append-only `audit` table. Each row has `id`, `time` (Unix 
 
 The server cannot read state vectors. Each client keeps, per doc, the Yjs state vector it had when everything local was acknowledged by the server and everything from the server was applied (`ackedSV`). On reconnect it sends `Y.encodeStateAsUpdate(doc, ackedSV)` as one `push` and `pull`s from its cursor. Yjs updates are idempotent, so duplicates are harmless.
 
+A client writes a key of a JSON, YAML or config Y.Map only when the new value differs from the stored value (deep equality, key order ignored, an array is one value). Two clients that write the same value to the same key cause no update.
+
 ## Compaction
 
 A client that has applied all updates up to `seq = N` encodes the full doc state and sends `snapshot {upto: N}`. The server stores it, deletes updates with `seq <= N`, and keeps the newest `snapshot_retention` snapshots (default 20) for version history. A snapshot with `upto` lower than or equal to the current latest is ignored. An `upto` below 1 or above the doc `seq` gets `error`.
