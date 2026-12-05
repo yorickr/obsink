@@ -44,9 +44,9 @@ export class ObsidianFS implements VaultFS {
   }
 
   async stat(path: string) {
-    const stat = await this.vault.adapter.stat(path);
+    const fileStat = await this.vault.adapter.stat(path);
 
-    return stat && stat.type === "file" ? { mtime: stat.mtime, size: stat.size } : null;
+    return fileStat && fileStat.type === "file" ? { mtime: fileStat.mtime, size: fileStat.size } : null;
   }
 
   async read(path: string): Promise<string> {

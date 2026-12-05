@@ -546,8 +546,8 @@ export default class LiveVaultSync extends Plugin {
       if (blobs.length) return void new BlobVersionsModal(this.app, file.path, blobs, engine).open();
 
       versions = await engine.listVersions(file.path);
-    } catch (err) {
-      return void new Notice("Cannot list versions: " + (err as Error).message);
+    } catch (error) {
+      return void new Notice("Cannot list versions: " + (error as Error).message);
     }
 
     if (!versions.length) return void new Notice("No earlier versions yet");
@@ -644,17 +644,17 @@ class SyncSettingTab extends PluginSettingTab {
 
     if (this.authError) element.createEl("p", { text: this.authError });
 
-    const cfg = plugin.authConfig;
+    const authConfig = plugin.authConfig;
 
-    if (!cfg) return;
+    if (!authConfig) return;
 
-    this.renderMethods(element, cfg, paired);
+    this.renderMethods(element, authConfig, paired);
   }
 
-  private renderMethods(element: HTMLElement, cfg: AuthConfig, paired: boolean): void {
-    if (!paired && cfg.methods.includes("device_key")) this.renderPairing(element);
+  private renderMethods(element: HTMLElement, authConfig: AuthConfig, paired: boolean): void {
+    if (!paired && authConfig.methods.includes("device_key")) this.renderPairing(element);
 
-    if (cfg.oidc && (!paired || this.plugin.method === "oidc")) this.renderOidc(element, cfg.oidc.issuer);
+    if (authConfig.oidc && (!paired || this.plugin.method === "oidc")) this.renderOidc(element, authConfig.oidc.issuer);
 
     if (paired) this.renderForget(element);
   }
@@ -669,8 +669,8 @@ class SyncSettingTab extends PluginSettingTab {
           await plugin.pair(this.pairingCode);
           new Notice("Paired");
           this.display();
-        } catch (err) {
-          new Notice((err as Error).message);
+        } catch (error) {
+          new Notice((error as Error).message);
         }
       }),
     );
@@ -684,8 +684,8 @@ class SyncSettingTab extends PluginSettingTab {
       button.setButtonText(`Log in with ${new URL(issuer).host}`).setCta().onClick(async () => {
         try {
           await plugin.startOidcLogin();
-        } catch (err) {
-          new Notice((err as Error).message);
+        } catch (error) {
+          new Notice((error as Error).message);
         }
       }),
     );
@@ -719,8 +719,8 @@ class SyncSettingTab extends PluginSettingTab {
           await plugin.startEngine();
           new Notice("Sync started");
           this.display();
-        } catch (err) {
-          new Notice((err as Error).message);
+        } catch (error) {
+          new Notice((error as Error).message);
         }
       }),
     );
@@ -767,8 +767,8 @@ class SyncSettingTab extends PluginSettingTab {
           try {
             await plugin.resetSyncState();
             new Notice("Sync state reset");
-          } catch (err) {
-            new Notice((err as Error).message);
+          } catch (error) {
+            new Notice((error as Error).message);
           }
 
           this.display();
@@ -784,8 +784,8 @@ class SyncSettingTab extends PluginSettingTab {
           try {
             await plugin.resetSyncState(true);
             new Notice("Downloading vault from server");
-          } catch (err) {
-            new Notice((err as Error).message);
+          } catch (error) {
+            new Notice((error as Error).message);
           }
 
           this.display();

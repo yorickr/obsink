@@ -272,11 +272,11 @@ export class RestoreModal extends Modal {
       if (token !== this.token) return;
 
       this.showDiff(current, old);
-    } catch (err) {
+    } catch (error) {
       if (token !== this.token) return;
 
       this.diffEl?.empty();
-      const element = this.diffEl?.createDiv({ text: (err as Error).message });
+      const element = this.diffEl?.createDiv({ text: (error as Error).message });
 
       if (element) element.style.color = "var(--text-error)";
     }
@@ -319,8 +319,8 @@ export class RestoreModal extends Modal {
       await this.engine.restoreVersion(this.path, this.selected);
       new Notice("Restored " + this.path);
       this.close();
-    } catch (err) {
-      new Notice("Restore failed: " + (err as Error).message);
+    } catch (error) {
+      new Notice("Restore failed: " + (error as Error).message);
     }
   }
 }
@@ -488,10 +488,10 @@ export class ConflictModal extends Modal {
       if (token !== this.token) return;
 
       this.showDiff(diffEl, texts.theirs, texts.mine);
-    } catch (err) {
+    } catch (error) {
       if (token !== this.token) return;
 
-      diffEl.setText((err as Error).message);
+      diffEl.setText((error as Error).message);
     }
   }
 
@@ -511,8 +511,8 @@ export class ConflictModal extends Modal {
   private async resolve(conflict: PendingConflict, choice: ConflictChoice): Promise<void> {
     try {
       await this.engine.resolveConflict(conflict.file, choice);
-    } catch (err) {
-      new Notice("Resolve failed: " + (err as Error).message);
+    } catch (error) {
+      new Notice("Resolve failed: " + (error as Error).message);
     }
 
     await this.render();
@@ -561,8 +561,8 @@ export class OldCopyModal extends Modal {
   private async resolve(path: string, choice: "remove" | "keep"): Promise<void> {
     try {
       await this.engine.resolveOldCopy(path, choice);
-    } catch (err) {
-      new Notice("Resolve failed: " + (err as Error).message);
+    } catch (error) {
+      new Notice("Resolve failed: " + (error as Error).message);
     }
 
     this.render();
