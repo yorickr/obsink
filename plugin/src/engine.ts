@@ -2077,6 +2077,92 @@ export class SyncEngine {
     this.audit("restore", { path: rec.path, doc: rec.file, upto });
     if (!this.docs.get(rec.file)?.bound) await this.reconcile(rec.file);
   }
+  /** Files that a device deleted, as the index has them. */
+  listDeleted(): { file: string; path: string; type: FileType }[] {
+    const out: { file: string; path: string; type: FileType }[] = [];
+    for (const r of this.files.values()) if (r.deleted) out.push({ file: r.file, path: r.path, type: r.type });
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  private async blobVersionList(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
+    const r = await this.tr.request({ t: "blob_versions", file });
+    if (r.t !== "blob_versions") throw new Error(r.message ?? "blob versions failed");
+    return r.list.map((v: any) => {
+      let device: string | null = null;
+      try {
+        const meta = JSON.parse(dec.decode(this.o.codec.open("meta", file, b64dec(v.meta))));
+        if (typeof meta.dev === "string") device = meta.dev;
+      } catch {
+        device = null;
+      }
+      return { rev: v.rev, blob: v.blob, created: v.created, device, size: v.size };
+    });
+  }
+
+  async listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted || isDocType(rec.type)) return [];
+    return (await this.blobVersionList(rec.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
+  }
+
+  private async fetchBlobVersion(file: string, hash: string): Promise<Uint8Array> {
+    const sealed = await this.api.getBlob(hash);
+    if ((await sha256Hex(sealed)) !== hash) throw new Error("blob hash mismatch");
+    return this.o.codec.open("blob", file, sealed);
+  }
+
+  /** Brings a deleted file back. Returns the path it has now. */
+  async restoreDeleted(file: string): Promise<string> {
+    const rec = this.files.get(file);
+    if (!rec || !rec.deleted) throw new Error("file is not deleted");
+    let bytes: Uint8Array | null = null;
+    let blob: string | null = null;
+    if (isDocType(rec.type)) {
+      this.setCursor(file, 0);
+      if (!(await this.pull(file))) throw new Error("cannot load the file from the server");
+    } else {
+      const newest = (await this.blobVersionList(file))[0];
+      if (!newest) throw new Error("the server has no copy of this file any more");
+      bytes = await this.fetchBlobVersion(file, newest.blob);
+      blob = newest.blob;
+    }
+    await this.lock(file, async () => {
+      const cur = this.files.get(file)!;
+      if (!cur.deleted) return;
+      if (this.byPathKey.has(this.o.codec.pathKey(cur.path))) {
+        cur.path = this.uniquePath(cur.path);
+        cur.pathKey = this.o.codec.pathKey(cur.path);
+      }
+      cur.deleted = false;
+      cur.format = classify(cur.path, this.o.settings())?.format ?? null;
+      this.byPathKey.set(cur.pathKey, cur.file);
+      if (bytes) {
+        cur.blob = blob;
+        await this.writeBlobLocal(cur, bytes);
+      }
+      await this.putIndex(cur);
+    });
+    const cur = this.files.get(file)!;
+    this.emit("restore", { path: cur.path, message: "restored deleted file" });
+    this.audit("restore", { path: cur.path, doc: file, message: "restored deleted file" });
+    if (isDocType(cur.type)) await this.reconcile(file);
+    return cur.path;
+  }
+
+  async restoreBlobVersion(path: string, rev: number): Promise<void> {
+    const rec = this.recByPath(path);
+    if (!rec || rec.deleted || isDocType(rec.type)) throw new Error("unknown file");
+    const v = (await this.blobVersionList(rec.file)).find((x) => x.rev === rev);
+    if (!v) throw new Error("version is gone");
+    const bytes = await this.fetchBlobVersion(rec.file, v.blob);
+    await this.lock(rec.file, async () => {
+      rec.blob = v.blob;
+      await this.writeBlobLocal(rec, bytes);
+      if (await this.uploadBlob(rec)) await this.putIndex(rec);
+    });
+    this.emit("restore", { path: rec.path, size: bytes.length });
+    this.audit("restore", { path: rec.path, doc: rec.file, message: `restored version ${rev}` });
+  }
 }
 
 function hexToBytes(h: string): Uint8Array {

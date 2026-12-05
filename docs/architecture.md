@@ -35,12 +35,14 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 - Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days. It never removes a blob younger than 1 hour (`BLOB_GRACE_SECS`), also with retention 0.
 - Garbage collection and `PUT /blob` take the same lock (`blob_lock`). Garbage collection removes the file first, then the `blobs` row.
+- `index_put` with a new `blob` for a file adds a row to `blob_history` (`file`, `rev`, `blob`, `meta`, `created`). `Db::blob_versions` lists the older blobs of a file, newest first, for blobs that still have a `blobs` row. The message `blob_versions` (`{t, id, file}`) returns this list with `rev`, `blob`, `meta`, `created` and `size`. It also works for a deleted file. `Db::forget_blobs` deletes the history rows of the removed blobs, so history has the age limit of `OBSINK_BLOB_RETENTION_DAYS`.
 - `index_put` with a `blob` that has no `blobs` row gets `error` (`blob not uploaded`). A referencing `index_put` clears `unref_since`.
 
 ### Index epoch
 
 - The `vault` table key `epoch` holds 16 random hex characters. `Db::open` creates it when it is missing. The server sends it in `ready`.
 - `obsink-server restore <backup-dir>` copies `sync.db` and the files of `blobs` from the backup into `OBSINK_DATA` and sets a new epoch (`Db::new_epoch`). It refuses when a server runs on the data directory (lock file `server.lock`) or when the database cannot be opened. A database file that you copy back by hand does not change the epoch, so always use `restore`.
+- `obsink-server backup <dest>` writes `sync.db` (`Db::backup_to`, `VACUUM INTO`) and copies the files of `blobs` that are not yet in `<dest>/blobs`. It is safe while the server runs. `restore` reads this directory.
 - A client stores the last epoch (plugin kv key `meta:epoch`, CLI meta key `epoch`). A different epoch resets the index rev (`resetIndexRev` in `plugin/src/engine.ts`, `reset_index_rev` in `cli/src/engine.rs`), so the client pulls the whole index again.
 
 ## Client state
@@ -98,7 +100,7 @@ sequenceDiagram
 | `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
 | `.canvas` | Y.Map of nodes and edges, one Y.Map per node | per node, per field |
 | `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set. For the same key, the last write wins |
-| other files | immutable encrypted blob, SHA-256 of the ciphertext | last writer wins on the path |
+| other files | immutable encrypted blob, SHA-256 of the ciphertext | the server keeps the old blobs (`blob_history`). A change on both sides keeps both versions, the other one as a conflict copy |
 
 Device-local config, not synced:
 
@@ -134,6 +136,9 @@ Device-local config, not synced:
 - A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
 - The restore dialog shows a line diff of the chosen version against the current text of the open document before it restores. The diff module is `plugin/src/linediff.ts`.
+- Command "Restore file to an earlier version" on an attachment lists the older blobs of the file with time and device name (message `blob_versions`). The chosen blob is written to disk and uploaded as the new current blob. `SyncEngine.restoreBlobVersion` does this.
+- Command "Restore a deleted file" lists the deleted files of the index (`SyncEngine.listDeleted`). `restoreDeleted` pulls the doc of a note from cursor 0, or downloads the newest blob of an attachment, clears `deleted`, and sends the index entry. If a live file holds the path, the file comes back under a "(conflict <device>)" path.
+- The CLI does the same. `obsink history <path>` on an attachment lists the older blobs (rev, time, size, device). `obsink restore <path> --version <rev>` restores a blob version and sends the index entry with that blob. `obsink restore <path> --deleted` restores a deleted file by its old path (`Engine::restore_deleted` in `cli/src/engine.rs`) with the same rules as the plugin. If several deleted files had the path, it lists their IDs and stops.
 
 ## Plugin activity log
 

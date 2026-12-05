@@ -344,3 +344,69 @@ describe("old copies after a reset of the sync state", () => {
     await waitFor(() => a.fs.text("empty.md") === "", "empty file on A");
   });
 });
+
+describe("restore of deleted files and blob versions", () => {
+  it("restores_deleted_note", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("n.md", "first");
+    await waitFor(() => b.fs.text("n.md") === "first" && indexed(a, "n.md"), "synced");
+    await settle(300);
+    a.fs.userWrite("n.md", "first and the last edit");
+    await waitFor(() => b.fs.text("n.md") === "first and the last edit", "edit synced");
+    const id = fileId(a, "n.md");
+    a.fs.userRemove("n.md");
+    await waitFor(() => b.fs.text("n.md") === undefined && b.engine.listDeleted().some((d) => d.file === id), "deleted on B");
+    const path = await b.engine.restoreDeleted(id);
+    expect(path).toBe("n.md");
+    await waitFor(() => b.fs.text("n.md") === "first and the last edit" && a.fs.text("n.md") === "first and the last edit", "restored on both");
+  });
+
+  it("restores_deleted_blob", async () => {
+    const [a, b] = await cl.pairOf();
+    const bytes = Uint8Array.from([9, 8, 7, 6, 5]);
+    a.fs.userWrite("pic.png", bytes);
+    await waitFor(() => b.fs.files.get("pic.png")?.data.length === 5 && indexed(a, "pic.png"), "synced");
+    await settle(300);
+    const id = fileId(a, "pic.png");
+    a.fs.userRemove("pic.png");
+    await waitFor(() => !b.fs.files.has("pic.png") && b.engine.listDeleted().some((d) => d.file === id), "deleted on B");
+    expect(await b.engine.restoreDeleted(id)).toBe("pic.png");
+    expect([...b.fs.files.get("pic.png")!.data]).toEqual([...bytes]);
+    await waitFor(() => a.fs.files.get("pic.png")?.data.length === 5, "restored on A");
+  });
+
+  it("restore_uses_unique_path_when_taken", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("t.md", "old text");
+    await waitFor(() => b.fs.text("t.md") === "old text" && indexed(a, "t.md"), "synced");
+    await settle(300);
+    const id = fileId(a, "t.md");
+    a.fs.userRemove("t.md");
+    await waitFor(() => b.fs.text("t.md") === undefined, "deleted on B");
+    b.fs.userWrite("t.md", "new text");
+    await waitFor(() => a.fs.text("t.md") === "new text", "new file on A");
+    const path = await b.engine.restoreDeleted(id);
+    expect(path).not.toBe("t.md");
+    expect(path).toContain("t (conflict B");
+    await waitFor(() => b.fs.text(path) === "old text" && a.fs.text(path) === "old text", "restored beside");
+    expect(b.fs.text("t.md")).toBe("new text");
+  });
+
+  it("restores_old_blob_version", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("img.png", Uint8Array.from([1, 1, 1]));
+    await waitFor(() => b.fs.files.get("img.png")?.data.length === 3 && indexed(a, "img.png"), "synced");
+    await settle(300);
+    a.fs.userWrite("img.png", Uint8Array.from([2, 2, 2, 2]));
+    await waitFor(() => b.fs.files.get("img.png")?.data.length === 4, "second version synced");
+    await settle(300);
+    const list = await b.engine.listBlobVersions("img.png");
+    expect(list.length).toBe(2);
+    expect(list[0].size).toBeGreaterThan(0);
+    expect(list.every((v) => v.device === "A")).toBe(true);
+    await b.engine.restoreBlobVersion("img.png", list[1].rev);
+    expect([...b.fs.files.get("img.png")!.data]).toEqual([1, 1, 1]);
+    await waitFor(() => [...(a.fs.files.get("img.png")?.data ?? [])].join() === "1,1,1", "old version on A");
+    expect((await a.engine.listBlobVersions("img.png")).length).toBe(3);
+  });
+});

@@ -19,6 +19,14 @@ fn doc_seq(c: &Connection, doc: &str) -> i64 {
     .unwrap_or(0)
 }
 
+pub struct BlobVersion {
+    pub rev: i64,
+    pub blob: String,
+    pub meta: String,
+    pub created: i64,
+    pub size: i64,
+}
+
 pub struct Vault {
     pub salt: String,
     pub kdf: String,
@@ -47,6 +55,7 @@ CREATE TABLE IF NOT EXISTS updates(doc_id TEXT NOT NULL, seq INTEGER NOT NULL, d
 CREATE TABLE IF NOT EXISTS snapshots(doc_id TEXT NOT NULL, upto INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(doc_id, upto)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY, type TEXT NOT NULL, path_key TEXT NOT NULL, meta TEXT NOT NULL, blob TEXT, deleted INTEGER NOT NULL, rev INTEGER NOT NULL UNIQUE);
 CREATE UNIQUE INDEX IF NOT EXISTS files_live_path ON files(path_key) WHERE deleted = 0;
+CREATE TABLE IF NOT EXISTS blob_history(file TEXT NOT NULL, rev INTEGER NOT NULL, blob TEXT NOT NULL, meta TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(file, rev));
 CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created INTEGER NOT NULL, unref_since INTEGER);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, device TEXT NOT NULL, kind TEXT NOT NULL, doc TEXT, seq INTEGER, size INTEGER, payload BLOB);
 CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
@@ -84,6 +93,18 @@ impl Db {
             params![random_epoch()],
         )?;
         Ok(Db(Mutex::new(c)))
+    }
+
+    pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
+        let file = dest.join("sync.db");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(dest.join("sync.db-wal"));
+        let _ = std::fs::remove_file(dest.join("sync.db-shm"));
+        self.c()
+            .execute("VACUUM INTO ?", params![file.to_string_lossy()])?;
+        std::fs::File::open(&file)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
     }
 
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -419,18 +440,18 @@ impl Db {
             .unwrap()
     }
 
-    pub fn index_put(&self, e: &Entry) -> Result<Entry, PutError> {
+    pub fn index_put(&self, e: &Entry, now: i64) -> Result<Entry, PutError> {
         let mut c = self.c();
         let tx = c.transaction().unwrap();
-        let existing: Option<String> = tx
+        let existing: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT type FROM files WHERE file = ?",
+                "SELECT type, blob FROM files WHERE file = ?",
                 params![e.file],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .unwrap();
-        if existing.is_some_and(|t| t != e.kind) {
+        if existing.as_ref().is_some_and(|(t, _)| *t != e.kind) {
             return Err(PutError::Invalid("type is immutable"));
         }
         if let Some(h) = &e.blob {
@@ -472,6 +493,16 @@ impl Db {
             params![e.file, e.kind, e.path_key, e.meta, e.blob, e.deleted as i64, rev],
         )
         .unwrap();
+        if let Some(h) = &e.blob {
+            let old = existing.and_then(|(_, b)| b);
+            if old.as_ref() != Some(h) {
+                tx.execute(
+                    "INSERT INTO blob_history VALUES(?1,?2,?3,?4,?5)",
+                    params![e.file, rev, h, e.meta, now],
+                )
+                .unwrap();
+            }
+        }
         tx.commit().unwrap();
         let mut out = e.clone();
         out.rev = Some(rev);
@@ -524,10 +555,31 @@ impl Db {
             .ok()
     }
 
+    pub fn blob_versions(&self, file: &str) -> Vec<BlobVersion> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT h.rev, h.blob, h.meta, h.created, b.size FROM blob_history h JOIN blobs b ON b.hash = h.blob WHERE h.file = ? ORDER BY h.rev DESC")
+            .unwrap();
+        st.query_map(params![file], |r| {
+            Ok(BlobVersion {
+                rev: r.get(0)?,
+                blob: r.get(1)?,
+                meta: r.get(2)?,
+                created: r.get(3)?,
+                size: r.get(4)?,
+            })
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+
     pub fn forget_blobs(&self, hashes: &[String]) {
         let c = self.c();
         for h in hashes {
             c.execute("DELETE FROM blobs WHERE hash = ?", params![h])
+                .unwrap();
+            c.execute("DELETE FROM blob_history WHERE blob = ?", params![h])
                 .unwrap();
         }
     }
@@ -682,28 +734,28 @@ mod tests {
     #[test]
     fn path_conflict_and_rename() {
         let d = db();
-        d.index_put(&entry("a", "1", false)).ok().unwrap();
-        match d.index_put(&entry("b", "1", false)) {
+        d.index_put(&entry("a", "1", false), 0).ok().unwrap();
+        match d.index_put(&entry("b", "1", false), 0) {
             Err(PutError::Conflict(f)) => assert_eq!(f, "a".repeat(32)),
             _ => panic!("expected conflict"),
         }
-        d.index_put(&entry("a", "2", false)).ok().unwrap();
-        d.index_put(&entry("b", "1", false)).ok().unwrap();
-        d.index_put(&entry("b", "1", true)).ok().unwrap();
-        d.index_put(&entry("c", "1", false)).ok().unwrap();
+        d.index_put(&entry("a", "2", false), 0).ok().unwrap();
+        d.index_put(&entry("b", "1", false), 0).ok().unwrap();
+        d.index_put(&entry("b", "1", true), 0).ok().unwrap();
+        d.index_put(&entry("c", "1", false), 0).ok().unwrap();
     }
 
     #[test]
     fn index_revs_increase() {
         let d = db();
         let a = d
-            .index_put(&entry("a", "1", false))
+            .index_put(&entry("a", "1", false), 0)
             .ok()
             .unwrap()
             .rev
             .unwrap();
         let b = d
-            .index_put(&entry("b", "2", false))
+            .index_put(&entry("b", "2", false), 0)
             .ok()
             .unwrap()
             .rev
@@ -725,13 +777,13 @@ mod tests {
         let mut e = entry("a", "1", false);
         e.kind = "blob".into();
         e.blob = Some(h1.clone());
-        d.index_put(&e).ok().unwrap();
+        d.index_put(&e, 0).ok().unwrap();
         assert!(d.gc_blobs(g + 100, 50).is_empty());
         assert!(d.gc_blobs(g + 120, 50).is_empty());
         assert_eq!(d.gc_blobs(g + 200, 50), vec![h2.clone()]);
         d.forget_blobs(&[h2]);
         e.deleted = true;
-        d.index_put(&e).ok().unwrap();
+        d.index_put(&e, 0).ok().unwrap();
         assert!(d.gc_blobs(g + 300, 50).is_empty());
         assert_eq!(d.gc_blobs(g + 400, 50), vec![h1]);
     }
@@ -743,7 +795,7 @@ mod tests {
         e.kind = "blob".into();
         e.blob = Some("1".repeat(64));
         assert!(matches!(
-            d.index_put(&e),
+            d.index_put(&e, 0),
             Err(PutError::Invalid("blob not uploaded"))
         ));
     }
@@ -767,7 +819,7 @@ mod tests {
         let mut e = entry("a", "1", false);
         e.kind = "blob".into();
         e.blob = Some(h.clone());
-        d.index_put(&e).ok().unwrap();
+        d.index_put(&e, 0).ok().unwrap();
         assert!(since(&d).is_none());
     }
 
@@ -778,5 +830,45 @@ mod tests {
         d.record_blob(&h, 1, 1000);
         assert!(d.gc_blobs(1000, 0).is_empty());
         assert_eq!(d.gc_blobs(1000 + BLOB_GRACE_SECS, 0), vec![h]);
+    }
+
+    #[test]
+    fn history_records_each_blob_change() {
+        let d = db();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        d.record_blob(&a, 1, 0);
+        d.record_blob(&b, 2, 0);
+        let mut e = entry("a", "1", false);
+        e.kind = "blob".into();
+        for (h, now) in [(&a, 10), (&b, 20), (&b, 30)] {
+            e.blob = Some(h.clone());
+            d.index_put(&e, now).ok().unwrap();
+        }
+        let v = d.blob_versions(&e.file);
+        assert_eq!(v.len(), 2);
+        assert_eq!(
+            (v[0].blob.as_str(), v[0].created, v[0].size),
+            (b.as_str(), 20, 2)
+        );
+        assert_eq!(v[1].blob, a);
+        assert!(v[0].rev > v[1].rev);
+    }
+
+    #[test]
+    fn history_dies_with_blob() {
+        let d = db();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        d.record_blob(&a, 1, 0);
+        d.record_blob(&b, 2, 0);
+        let mut e = entry("a", "1", false);
+        e.kind = "blob".into();
+        for h in [&a, &b] {
+            e.blob = Some(h.clone());
+            d.index_put(&e, 0).ok().unwrap();
+        }
+        d.forget_blobs(&[a]);
+        let v = d.blob_versions(&e.file);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].blob, b);
     }
 }
