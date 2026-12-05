@@ -72,6 +72,8 @@ export interface EngineSummary {
 
 type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string };
 
+const MASS_DELETE_COUNT = 20;
+const MASS_DELETE_MIN_PERCENT = 5;
 const ACTIVITY_LIMIT = 500;
 const FILE_EVENTS = 20;
 
@@ -114,6 +116,8 @@ export interface EngineOptions {
   /** The per-device plugin overrides. Null when plugin code sync is off. */
   pluginOverrides?: () => Record<string, PluginOverride> | null;
   plugins?: PluginHooks;
+  /** Asked before a scan or an index pull deletes many files. Without it, the deletes go through. */
+  confirmMassDelete?: (count: number, total: number, what: "remote deletes" | "local deletes") => Promise<boolean>;
   pluginQuietMs?: number;
   onStatus?: (s: Status, detail?: string) => void;
   onActivity?: (e: ActivityEvent) => void;
@@ -667,6 +671,7 @@ export class SyncEngine {
   private async handle(m: any): Promise<void> {
     switch (m.t) {
       case "index":
+        if (!(await this.allowRemoteDeletes(m.entries))) break;
         for (const e of m.entries) await this.applyEntry(e);
         this.indexRev = Math.max(this.indexRev, m.rev);
         await this.o.kv.set("meta:indexRev", this.indexRev);
@@ -1170,6 +1175,38 @@ export class SyncEngine {
     if (!(await this.o.fs.write(rec.path, merged, disk))) this.scheduleReconcile(rec.file);
   }
 
+  private liveCount(): number {
+    let n = 0;
+    for (const r of this.files.values()) if (!r.deleted) n++;
+    return n;
+  }
+
+  /** Asks the user before many files are deleted. When refused, stops the sync and returns false. */
+  private async massGuard(count: number, what: "remote deletes" | "local deletes"): Promise<boolean> {
+    const total = Math.max(this.liveCount(), 1);
+    if (!(count > MASS_DELETE_COUNT || (count > MASS_DELETE_MIN_PERCENT && count * 4 > total))) return true;
+    if (!this.o.confirmMassDelete || (await this.o.confirmMassDelete(count, total, what))) return true;
+    const message = `${what}: ${count} of ${total} files would be deleted. Stopped.`;
+    this.emit("error", { message });
+    this.audit("error", { message });
+    this.stopped = true;
+    this.epoch++;
+    this.tr.stop();
+    this.indexWaiter?.(false);
+    this.indexWaiter = null;
+    this.setStatus("error", "stopped: mass delete");
+    return false;
+  }
+
+  private async allowRemoteDeletes(entries: any[]): Promise<boolean> {
+    let count = 0;
+    for (const e of entries) {
+      const old = this.files.get(e.file);
+      if (e.deleted && old && !old.deleted && e.rev > old.rev) count++;
+    }
+    return this.massGuard(count, "remote deletes");
+  }
+
   private async applyEntry(e: any): Promise<void> {
     if (this.pendingIdx.has(e.file)) {
       const d = this.deferredEntries.get(e.file);
@@ -1627,11 +1664,14 @@ export class SyncEngine {
       }
     }
     for (const id of bundles) await this.uploadBundle(id).catch((e) => this.log("plugin upload failed", id, e));
+    const missing: FileRec[] = [];
     for (const rec of [...this.files.values()]) {
       const known = isDocType(rec.type) ? this.lastHash.has(rec.file) : this.blobState.has(rec.file);
-      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) {
-        await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
-      }
+      if (!rec.deleted && known && !seen.has(rec.path) && !(await this.o.fs.stat(rec.path))) missing.push(rec);
+    }
+    if (!(await this.massGuard(missing.filter((r) => !this.skipExcluded(r)).length, "local deletes"))) return;
+    for (const rec of missing) {
+      await this.lock(rec.file, async () => void (this.skipExcluded(rec) || (await this.localDeleted(rec))));
     }
   }
 
