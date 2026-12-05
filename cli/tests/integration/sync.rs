@@ -520,6 +520,89 @@ fn history_and_restore() {
 }
 
 #[test]
+fn restore_deleted_note() {
+    let (_s, a, b) = pair();
+    a.write("gone.md", "precious text\n");
+    a.write("keep.md", "stays\n");
+    a.once();
+    b.once();
+    assert_eq!(b.read("gone.md").as_deref(), Some("precious text\n"));
+    std::fs::remove_file(a.path("gone.md")).unwrap();
+    a.once();
+    b.once();
+    assert!(b.read("gone.md").is_none());
+    let st = a.quiet(&["restore", a.path("gone.md").to_str().unwrap(), "--deleted"]);
+    assert!(st.success());
+    assert_eq!(a.read("gone.md").as_deref(), Some("precious text\n"));
+    b.once();
+    assert_eq!(b.read("gone.md").as_deref(), Some("precious text\n"));
+}
+
+#[test]
+fn restore_deleted_blob() {
+    let (_s, a, b) = pair();
+    let png: Vec<u8> = (0..4_000u32).map(|i| (i * 11 % 251) as u8).collect();
+    a.write("img/d.png", &png);
+    a.write("keep.md", "stays\n");
+    a.once();
+    b.once();
+    std::fs::remove_file(a.path("img/d.png")).unwrap();
+    a.once();
+    b.once();
+    assert!(b.read_bytes("img/d.png").is_none());
+    let st = a.quiet(&["restore", a.path("img/d.png").to_str().unwrap(), "--deleted"]);
+    assert!(st.success());
+    assert_eq!(a.read_bytes("img/d.png").as_deref(), Some(&png[..]));
+    b.once();
+    assert_eq!(b.read_bytes("img/d.png").as_deref(), Some(&png[..]));
+}
+
+fn blob_revs(a: &Dev, path: &str) -> Vec<i64> {
+    let out = a
+        .cmd()
+        .args(["history", a.path(path).to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+#[test]
+fn history_lists_blob_versions() {
+    let (_s, a, b) = pair();
+    let v1: Vec<u8> = (0..3_000u32).map(|i| (i * 3 % 251) as u8).collect();
+    let v2: Vec<u8> = (0..3_500u32).map(|i| (i * 5 % 251) as u8).collect();
+    let v3: Vec<u8> = (0..4_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    a.write("img/h.png", &v1);
+    a.once();
+    a.write("img/h.png", &v2);
+    a.once();
+    a.write("img/h.png", &v3);
+    a.once();
+    let revs = blob_revs(&a, "img/h.png");
+    assert!(revs.len() >= 2, "{revs:?}");
+    let oldest = revs.iter().min().unwrap().to_string();
+    let st = a.quiet(&[
+        "restore",
+        a.path("img/h.png").to_str().unwrap(),
+        "--version",
+        &oldest,
+    ]);
+    assert!(st.success());
+    assert_eq!(a.read_bytes("img/h.png").as_deref(), Some(&v1[..]));
+    b.once();
+    assert_eq!(b.read_bytes("img/h.png").as_deref(), Some(&v1[..]));
+}
+
+#[test]
 fn ignore_file_and_junk_are_not_synced() {
     let (_s, a, b) = pair();
     a.write(".obsinkignore", "private/\n*.log\n");
