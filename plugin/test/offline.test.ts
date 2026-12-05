@@ -56,7 +56,7 @@ describe("long-offline device", () => {
     expect(c.fs.text("stale.md")).toContain("two, newer");
   });
 
-  it("removes a file on A that B deleted while A edited it offline, and keeps A's edits only in IndexedDB", async () => {
+  it("keeps A's offline edit when B deleted the file, and B gets it as a new file", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("del.md", "base");
     await waitFor(() => b.fs.text("del.md") === "base" && indexed(b, "del.md"), "base on B");
@@ -67,14 +67,12 @@ describe("long-offline device", () => {
     await settle(300);
     expect((a.engine as any).dirty.has(id)).toBe(true);
     a.engine.resume();
-    await waitFor(() => !a.fs.files.has("del.md"), "file removed on A");
-    await settle(400);
-    expect(a.fs.files.has("del.md")).toBe(false);
-    expect(b.fs.files.has("del.md")).toBe(false);
-    expect(await idbBody(a.vaultId, id)).toContain("offline edit of A");
+    await waitFor(() => b.fs.text("del.md") === "base plus offline edit of A", "edit on B as new file");
+    expect(a.fs.text("del.md")).toBe("base plus offline edit of A");
+    expect(fileId(a, "del.md")).not.toBe(id);
   });
 
-  it("loses B's offline edits when A deletes the file", async () => {
+  it("keeps B's offline edit when A deletes the file, and A gets it as a new file", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("rev.md", "base");
     await waitFor(() => b.fs.text("rev.md") === "base" && indexed(b, "rev.md"), "base on B");
@@ -85,11 +83,20 @@ describe("long-offline device", () => {
     b.fs.userWrite("rev.md", "base plus offline edit of B");
     await settle(300);
     b.engine.resume();
-    await waitFor(() => !b.fs.files.has("rev.md"), "file removed on B");
+    await waitFor(() => a.fs.text("rev.md") === "base plus offline edit of B", "edit on A as new file");
+    expect(b.fs.text("rev.md")).toBe("base plus offline edit of B");
+    expect(fileId(b, "rev.md")).not.toBe(id);
+  });
+
+  it("keeps_unedited_note_on_remote_delete: removes an unedited note", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("plain.md", "base");
+    await waitFor(() => b.fs.text("plain.md") === "base" && indexed(b, "plain.md"), "base on B");
+    b.fs.userRemove("plain.md");
+    await waitFor(() => !a.fs.files.has("plain.md"), "file removed on A");
     await settle(400);
-    expect(a.fs.files.has("rev.md")).toBe(false);
-    expect(b.fs.files.has("rev.md")).toBe(false);
-    expect(await idbBody(b.vaultId, id)).toContain("offline edit of B");
+    expect(b.fs.files.has("plain.md")).toBe(false);
+    expect(a.fs.files.has("plain.md")).toBe(false);
   });
 
   it("overwrites an attachment that was edited offline with the remote one and makes no conflict copy", async () => {
