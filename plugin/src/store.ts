@@ -12,47 +12,47 @@ export class KV {
     });
   }
 
-  private txn<T>(mode: IDBTransactionMode, func: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  private txn<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     return new Promise((resolve, reject) => {
-      const item = this.db.transaction("kv", mode);
-      const res = func(item.objectStore("kv"));
+      const txn = this.db.transaction("kv", mode);
+      const request = run(txn.objectStore("kv"));
 
-      item.oncomplete = () => resolve(res.result);
-      item.onerror = () => reject(item.error);
-      item.onabort = () => reject(item.error);
+      txn.oncomplete = () => resolve(request.result);
+      txn.onerror = () => reject(txn.error);
+      txn.onabort = () => reject(txn.error);
     });
   }
 
   get<T>(key: string): Promise<T | undefined> {
-    return this.txn("readonly", (str2) => str2.get(key));
+    return this.txn("readonly", (store) => store.get(key));
   }
 
   async set(key: string, value: unknown): Promise<void> {
-    await this.txn("readwrite", (text) => text.put(value, key));
+    await this.txn("readwrite", (store) => store.put(value, key));
   }
 
   async del(key: string): Promise<void> {
-    await this.txn("readwrite", (str) => str.delete(key));
+    await this.txn("readwrite", (store) => store.delete(key));
   }
 
   async entries<T>(prefix: string): Promise<[string, T][]> {
     return new Promise((resolve, reject) => {
       const out: [string, T][] = [];
-      const time = this.db.transaction("kv", "readonly");
+      const txn = this.db.transaction("kv", "readonly");
       const range = IDBKeyRange.bound(prefix, prefix + "￿");
-      const req = time.objectStore("kv").openCursor(range);
+      const req = txn.objectStore("kv").openCursor(range);
 
       req.onsuccess = () => {
-        const ctx = req.result;
+        const cursor = req.result;
 
-        if (ctx) {
-          out.push([ctx.key as string, ctx.value as T]);
-          ctx.continue();
+        if (cursor) {
+          out.push([cursor.key as string, cursor.value as T]);
+          cursor.continue();
         }
       };
 
-      time.oncomplete = () => resolve(out);
-      time.onerror = () => reject(time.error);
+      txn.oncomplete = () => resolve(out);
+      txn.onerror = () => reject(txn.error);
     });
   }
 

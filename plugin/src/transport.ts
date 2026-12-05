@@ -84,7 +84,7 @@ export class Transport {
       } catch {}
     }
 
-    for (const wrt2 of this.waiters.values()) wrt2.reject(new Error("disconnected"));
+    for (const waiter of this.waiters.values()) waiter.reject(new Error("disconnected"));
 
     this.waiters.clear();
 
@@ -99,10 +99,10 @@ export class Transport {
     this.retry = setTimeout(() => void this.open(), delay);
   }
 
-  private authFailed(err2: unknown): boolean {
-    if (!(err2 instanceof LoginRequired)) return false;
+  private authFailed(err: unknown): boolean {
+    if (!(err instanceof LoginRequired)) return false;
 
-    this.o.onLoginRequired?.(err2);
+    this.o.onLoginRequired?.(err);
 
     return true;
   }
@@ -113,10 +113,10 @@ export class Transport {
 
     try {
       session = await this.o.auth.session(this.needFresh);
-    } catch (entry) {
+    } catch (err) {
       if (gen !== this.gen || this.stopped) return;
 
-      if (!this.authFailed(entry)) this.retryLater();
+      if (!this.authFailed(err)) this.retryLater();
 
       return;
     }
@@ -129,37 +129,37 @@ export class Transport {
     this.ws = ws;
     ws.onopen = () => ws.send(JSON.stringify({ "t": "auth", session }));
 
-    ws.onmessage = (event) => {
+    ws.onmessage = (messageEvent) => {
       this.lastSeen = Date.now();
-      const msg2 = JSON.parse(typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data as ArrayBuffer));
+      const msg = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
 
-      if (msg2.t === "pong") return;
+      if (msg.t === "pong") return;
 
-      if (msg2.t === "reauthed") return this.scheduleReauth();
+      if (msg.t === "reauthed") return this.scheduleReauth();
 
-      if (msg2.t === "ready" && !this.ready) {
+      if (msg.t === "ready" && !this.ready) {
         this.ready = true;
         this.attempt = 0;
         this.failsBeforeReady = 0;
         this.needFresh = false;
         this.startPing();
         this.scheduleReauth();
-        this.o.onMessage(msg2);
+        this.o.onMessage(msg);
         this.o.onOpen();
 
         return;
       }
 
-      if (msg2.id !== undefined && msg2.id !== "" && this.waiters.has(msg2.id)) {
-        const wrt = this.waiters.get(msg2.id)!;
+      if (msg.id !== undefined && msg.id !== "" && this.waiters.has(msg.id)) {
+        const waiter = this.waiters.get(msg.id)!;
 
-        this.waiters.delete(msg2.id);
-        wrt.resolve(msg2);
+        this.waiters.delete(msg.id);
+        waiter.resolve(msg);
 
         return;
       }
 
-      this.o.onMessage(msg2);
+      this.o.onMessage(msg);
     };
 
     const lost = () => {

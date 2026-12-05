@@ -29,10 +29,10 @@ export function syncObjectIntoMap(map: YDoc.Map<any>, obj: Obj): void {
     if (isObj(val)) {
       if (cur instanceof YDoc.Map) syncObjectIntoMap(cur, val);
       else {
-        const msg3 = new YDoc.Map<any>();
+        const yMap = new YDoc.Map<any>();
 
-        map.set(key, msg3);
-        syncObjectIntoMap(msg3, val);
+        map.set(key, yMap);
+        syncObjectIntoMap(yMap, val);
       }
     } else if (cur instanceof YDoc.Map || !jsonEqual(cur, val)) {
       map.set(key, val);
@@ -55,29 +55,29 @@ function addKeys(out: Obj, value: Obj, keys: string[], hint: Obj): void {
 export function orderLike(value: any, hint: any, topOrder: string[] = []): any {
   if (!isObj(value)) return value;
 
-  const hash2 = isObj(hint) ? hint : {};
+  const obj = isObj(hint) ? hint : {};
   const out: Obj = {};
 
-  addKeys(out, value, Object.keys(hash2), hash2);
+  addKeys(out, value, Object.keys(obj), obj);
   addKeys(out, value, topOrder, {});
   addKeys(out, value, Object.keys(value).sort(), {});
 
   return out;
 }
 
-function syncOrder(arr: YDoc.Array<string>, keys: string[]): void {
+function syncOrder(yArray: YDoc.Array<string>, keys: string[]): void {
   const have = new Set<string>();
 
-  for (let i = arr.length - 1; i >= 0; i--) {
-    const key = arr.get(i);
+  for (let i = yArray.length - 1; i >= 0; i--) {
+    const key = yArray.get(i);
 
-    if (!keys.includes(key) || have.has(key)) arr.delete(i, 1);
+    if (!keys.includes(key) || have.has(key)) yArray.delete(i, 1);
     else have.add(key);
   }
 
   const fresh = keys.filter((key) => !have.has(key));
 
-  if (fresh.length) arr.push(fresh);
+  if (fresh.length) yArray.push(fresh);
 }
 
 function setStringSet(map: YDoc.Map<any>, val: string[]): void {
@@ -108,7 +108,7 @@ function setRoot(map: YDoc.Map<any>, val: any): void {
     map.delete("$set");
     map.delete("$root");
     syncObjectIntoMap(map, val);
-  } else if (Array.isArray(val) && val.every((item4) => typeof item4 === "string")) setStringSet(map, val);
+  } else if (Array.isArray(val) && val.every((item) => typeof item === "string")) setStringSet(map, val);
   else setScalar(map, val);
 }
 
@@ -128,9 +128,9 @@ function getRoot(map: YDoc.Map<any>, hint: any, topOrder?: string[]): any {
 export function indentOf(hint: string | null): string | number {
   if (!hint) return 2;
 
-  const msg2 = /^[\[{]\r?\n([ \t]+)\S/.exec(hint);
+  const match = /^[\[{]\r?\n([ \t]+)\S/.exec(hint);
 
-  return msg2 ? msg2[1] : hint.includes("\n") ? 2 : 0;
+  return match ? match[1] : hint.includes("\n") ? 2 : 0;
 }
 
 function updateDocument(dir: YAML.Document, obj: Obj): void {
@@ -200,14 +200,14 @@ export function noteFmBlock(doc: YDoc.Doc, currentBlock: string): string {
 }
 
 function applyNote(doc: YDoc.Doc, text: string, origin: string): boolean {
-  const str = splitNote(text);
+  const noteSplit = splitNote(text);
 
   doc.transact(() => {
     const frontMatter = doc.getMap<any>("fm");
 
-    syncObjectIntoMap(frontMatter, str.fm ?? {});
-    syncOrder(doc.getArray<string>("fmOrder"), Object.keys(str.fm ?? {}));
-    applyTextDiff(doc.getText("body"), str.body);
+    syncObjectIntoMap(frontMatter, noteSplit.fm ?? {});
+    syncOrder(doc.getArray<string>("fmOrder"), Object.keys(noteSplit.fm ?? {}));
+    applyTextDiff(doc.getText("body"), noteSplit.body);
   }, origin);
 
   return true;
@@ -243,14 +243,14 @@ function applyCanvas(doc: YDoc.Doc, raw: string, origin: string): boolean {
         if (!isObj(item) || typeof item.id !== "string") continue;
 
         ids.add(item.id);
-        let msg = map.get(item.id);
+        let yMap = map.get(item.id);
 
-        if (!(msg instanceof YDoc.Map)) {
-          msg = new YDoc.Map<any>();
-          map.set(item.id, msg);
+        if (!(yMap instanceof YDoc.Map)) {
+          yMap = new YDoc.Map<any>();
+          map.set(item.id, yMap);
         }
 
-        syncObjectIntoMap(msg, item);
+        syncObjectIntoMap(yMap, item);
       }
 
       for (const key of [...map.keys()]) if (!ids.has(key)) map.delete(key);
@@ -263,30 +263,30 @@ function applyCanvas(doc: YDoc.Doc, raw: string, origin: string): boolean {
 }
 
 function renderCanvas(doc: YDoc.Doc, hint: string | null): string {
-  let hash: Obj = {};
+  let obj: Obj = {};
 
   try {
-    hash = hint ? JSON.parse(hint) : {};
+    obj = hint ? JSON.parse(hint) : {};
   } catch {}
 
   const list = (name: "nodes" | "edges") => {
     const map = doc.getMap<YDoc.Map<any>>(name);
-    const hintArr: Obj[] = Array.isArray(hash[name]) ? hash[name] : [];
-    const hintIds = hintArr.map((item3) => item3?.id);
+    const hintArr: Obj[] = Array.isArray(obj[name]) ? obj[name] : [];
+    const hintIds = hintArr.map((item) => item?.id);
     const ids = [...map.keys()];
     const ordered = [...hintIds.filter((i) => ids.includes(i)), ...ids.filter((i) => !hintIds.includes(i)).sort()];
 
     return ordered.map((id) => {
-      const hashNew = hintArr.find((item2) => item2?.id === id);
+      const hintItem = hintArr.find((item) => item?.id === id);
 
-      return orderLike(mapToObject(map.get(id)!), hashNew);
+      return orderLike(mapToObject(map.get(id)!), hintItem);
     });
   };
-  const meta = orderLike(mapToObject(doc.getMap<any>("meta")), hash);
+  const meta = orderLike(mapToObject(doc.getMap<any>("meta")), obj);
   const line = (items: Obj[]) => (items.length ? "\n" + items.map((num) => "\t\t" + JSON.stringify(num)).join(",\n") + "\n\t" : "");
   const parts = [`\t"nodes":[${line(list("nodes"))}]`, `\t"edges":[${line(list("edges"))}]`];
 
-  for (const [key5, val] of Object.entries(meta)) parts.push(`\t${JSON.stringify(key5)}:${JSON.stringify(val)}`);
+  for (const [key, val] of Object.entries(meta)) parts.push(`\t${JSON.stringify(key)}:${JSON.stringify(val)}`);
 
   return `{\n${parts.join(",\n")}\n}`;
 }
@@ -294,17 +294,17 @@ function renderCanvas(doc: YDoc.Doc, hint: string | null): string {
 // ---------- json / yaml ----------
 
 function applyData(doc: YDoc.Doc, format: "json" | "yaml", raw: string, origin: string): boolean {
-  let val5: any;
+  let val: any;
 
   try {
-    val5 = format === "json" ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
+    val = format === "json" ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
   } catch {
     return false;
   }
 
   doc.transact(() => {
-    setRoot(doc.getMap<any>("root"), val5);
-    syncOrder(doc.getArray<string>("rootOrder"), isObj(val5) ? Object.keys(val5) : []);
+    setRoot(doc.getMap<any>("root"), val);
+    syncOrder(doc.getArray<string>("rootOrder"), isObj(val) ? Object.keys(val) : []);
   }, origin);
 
   return true;
@@ -321,18 +321,18 @@ function parseHint(format: "json" | "yaml", hint: string | null): any {
 }
 
 function renderData(doc: YDoc.Doc, format: "json" | "yaml", hint: string | null): string {
-  const hashValue = parseHint(format, hint);
-  const val4 = getRoot(doc.getMap<any>("root"), hashValue, doc.getArray<string>("rootOrder").toArray());
+  const hintValue = parseHint(format, hint);
+  const root = getRoot(doc.getMap<any>("root"), hintValue, doc.getArray<string>("rootOrder").toArray());
 
   if (format === "json") {
-    const out = JSON.stringify(val4, null, indentOf(hint));
+    const out = JSON.stringify(root, null, indentOf(hint));
 
     return hint?.endsWith("\n") ? out + "\n" : out;
   }
 
-  if (isObj(val4) && isObj(hashValue)) return patchYaml(hint, val4);
+  if (isObj(root) && isObj(hintValue)) return patchYaml(hint, root);
 
-  return YAML.stringify(val4);
+  return YAML.stringify(root);
 }
 
 // ---------- dispatch ----------
@@ -372,7 +372,7 @@ function mergeValues(remote: unknown, local: unknown): unknown {
 
   const out: Obj = { ...remote };
 
-  for (const [key4, val3] of Object.entries(local)) out[key4] = key4 in out ? mergeValues(out[key4], val3) : val3;
+  for (const [key, value] of Object.entries(local)) out[key] = key in out ? mergeValues(out[key], value) : value;
 
   return out;
 }
@@ -385,17 +385,17 @@ export function mergeData(format: Format, remote: string, local: string): string
   if (format !== "json" && format !== "yaml") return null;
 
   try {
-    const parse = (text2: string): unknown => (format === "json" ? (text2.trim() ? JSON.parse(text2) : {}) : (YAML.parse(text2) ?? {}));
+    const parse = (text: string): unknown => (format === "json" ? (text.trim() ? JSON.parse(text) : {}) : (YAML.parse(text) ?? {}));
     const res = parse(remote);
-    const line2 = parse(local);
+    const line = parse(local);
 
-    if (!isObj(res) || !isObj(line2)) return null;
+    if (!isObj(res) || !isObj(line)) return null;
 
-    const val2 = mergeValues(res, line2);
+    const val = mergeValues(res, line);
 
-    if (format === "yaml") return YAML.stringify(val2);
+    if (format === "yaml") return YAML.stringify(val);
 
-    const out = JSON.stringify(val2, null, indentOf(local));
+    const out = JSON.stringify(val, null, indentOf(local));
 
     return local.endsWith("\n") ? out + "\n" : out;
   } catch {
@@ -420,8 +420,8 @@ function jsonObject(raw: string | null): Obj | null {
   }
 }
 
-function stringifyLike(obj3: Obj, hint: string): string {
-  const out = JSON.stringify(obj3, null, indentOf(hint));
+function stringifyLike(obj: Obj, hint: string): string {
+  const out = JSON.stringify(obj, null, indentOf(hint));
 
   return hint.endsWith("\n") ? out + "\n" : out;
 }
@@ -429,12 +429,12 @@ function stringifyLike(obj3: Obj, hint: string): string {
 /** `applyFile` for the file at `path`, without the device-local keys. */
 export function applyFileAt(doc: YDoc.Doc, path: string, format: Format, raw: string, origin: string = LOCAL): boolean {
   const keys = deviceLocalKeys(path);
-  const obj2 = keys.length ? jsonObject(raw) : null;
+  const obj = keys.length ? jsonObject(raw) : null;
 
-  if (obj2 && keys.some((key3) => key3 in obj2)) {
-    for (const key2 of keys) delete obj2[key2];
+  if (obj && keys.some((key) => key in obj)) {
+    for (const key of keys) delete obj[key];
 
-    return applyFile(doc, format, stringifyLike(obj2, raw), origin);
+    return applyFile(doc, format, stringifyLike(obj, raw), origin);
   }
 
   return applyFile(doc, format, raw, origin);
@@ -444,33 +444,33 @@ export function applyFileAt(doc: YDoc.Doc, path: string, format: Format, raw: st
 export function renderFileAt(doc: YDoc.Doc, path: string, format: Format, hint: string | null): string {
   const rendered = renderFile(doc, format, hint);
   const keys = deviceLocalKeys(path);
-  const other = keys.length ? jsonObject(rendered) : null;
+  const obj = keys.length ? jsonObject(rendered) : null;
 
-  if (!other) return rendered;
+  if (!obj) return rendered;
 
   const mine = jsonObject(hint) ?? {};
   let changed = false;
 
   for (const key of keys) {
     if (key in mine) {
-      if (!deepEqual(mine[key], other[key])) {
-        other[key] = mine[key];
+      if (!deepEqual(mine[key], obj[key])) {
+        obj[key] = mine[key];
         changed = true;
       }
-    } else if (key in other) {
-      delete other[key];
+    } else if (key in obj) {
+      delete obj[key];
       changed = true;
     }
   }
 
-  return changed ? stringifyLike(other, hint ?? rendered) : rendered;
+  return changed ? stringifyLike(obj, hint ?? rendered) : rendered;
 }
 
 function notesEqual(first: string, second: string): boolean {
-  const left = splitNote(first);
+  const noteSplit = splitNote(first);
   const right = splitNote(second);
 
-  return left.body === right.body && deepEqual(left.fm ?? {}, right.fm ?? {});
+  return noteSplit.body === right.body && deepEqual(noteSplit.fm ?? {}, right.fm ?? {});
 }
 
 export function contentEqual(format: Format, first: string, second: string): boolean {

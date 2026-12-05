@@ -3,9 +3,9 @@ import { SodiumCodec, defaultKdf, deriveMasterKey, randomSalt, validateKdf } fro
 import { b64dec, b64enc, toHex } from "./util";
 
 export async function vaultPin(salt: string, keyCheck: string): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}\n${keyCheck}`));
+  const buffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}\n${keyCheck}`));
 
-  return toHex(new Uint8Array(hash));
+  return toHex(new Uint8Array(buffer));
 }
 
 /** Derives the master key. With a stored `pin`, the server must still hold the same vault. Returns the key and the pin to store. */
