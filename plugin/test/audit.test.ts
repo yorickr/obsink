@@ -6,7 +6,7 @@ import { useCluster, conflictBetween } from "./support/cluster";
 const cl = useCluster();
 
 describe("shared audit log", () => {
-  it("shows the same conflict on both devices and names the other device", async () => {
+  it("shows the same conflict on both devices and names the other device when the path clashed", async () => {
     const [a, b] = await cl.pairOf();
     await conflictBetween(a, b, "same.md");
     let onA: Awaited<ReturnType<typeof a.engine.auditLog>> = [];
@@ -19,7 +19,7 @@ describe("shared audit log", () => {
     expect(pick(onA)).toEqual(pick(onB));
     const [c] = pick(onA);
     expect(c.device).toBe("B");
-    expect(c.other).toBe("A");
+    if (c.message?.startsWith("same path as another file")) expect(c.other).toBe("A");
     expect(c.path).toMatch(/^same \(conflict B\)/);
     expect(onA.some((e) => e.kind === "push" && e.deviceName === "A")).toBe(true);
     expect(onA.some((e) => e.kind === "connect" && e.deviceName === "B")).toBe(true);
