@@ -14,12 +14,12 @@ use obsink_protocol::routes;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-pub fn b64e(bytes: &[u8]) -> String {
-    B64.encode(bytes)
+pub fn b64e(raw_bytes: &[u8]) -> String {
+    B64.encode(raw_bytes)
 }
 
-pub fn b64d(bytes: &str) -> Result<Vec<u8>> {
-    Ok(B64.decode(bytes)?)
+pub fn b64d(encoded_text: &str) -> Result<Vec<u8>> {
+    Ok(B64.decode(encoded_text)?)
 }
 
 fn msg_id(message: &ServerMsg) -> Option<&str> {
@@ -239,9 +239,9 @@ struct Link<'a> {
 }
 
 impl Link<'_> {
-    async fn send_text(&mut self, text: String) -> Result<(), String> {
+    async fn send_text(&mut self, frame_text: String) -> Result<(), String> {
         self.ws
-            .send(Message::text(text))
+            .send(Message::text(frame_text))
             .await
             .map_err(|_| "send failed".to_string())
     }
@@ -267,8 +267,8 @@ impl Link<'_> {
         }
     }
 
-    fn on_text(&mut self, text: &str) {
-        match serde_json::from_str::<ServerMsg>(text) {
+    fn on_text(&mut self, frame_text: &str) {
+        match serde_json::from_str::<ServerMsg>(frame_text) {
             Ok(ServerMsg::Pong) => self.pong_deadline = None,
             Ok(ServerMsg::Reauthed { .. }) => debug_msg(format_args!("session refreshed")),
             Ok(message) => {
@@ -285,8 +285,8 @@ impl Link<'_> {
         incoming: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
     ) -> Result<(), String> {
         match incoming {
-            Some(Ok(Message::Text(text))) => {
-                self.on_text(&text);
+            Some(Ok(Message::Text(frame_text))) => {
+                self.on_text(&frame_text);
                 Ok(())
             }
             Some(Ok(Message::Close(_))) | None => Err("closed by server".to_string()),
@@ -313,7 +313,7 @@ impl Link<'_> {
                 _ = deadline => Err("no pong".to_string()),
                 _ = tokio::time::sleep_until(self.refresh_at) => self.refresh().await,
                 out = self.out_rx.recv() => match out {
-                    Some(text) => self.send_text(text).await,
+                    Some(frame_text) => self.send_text(frame_text).await,
                     None => Err("closed".to_string()),
                 },
                 incoming = self.ws.next() => self.on_incoming(incoming),
@@ -426,8 +426,8 @@ async fn connect_and_auth(
     .await?;
     let welcome = tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(message) = ws.next().await {
-            if let Message::Text(time2) = message? {
-                return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&time2)?);
+            if let Message::Text(frame_text) = message? {
+                return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&frame_text)?);
             }
         }
         bail!("closed before ready (bad session?)")
@@ -472,12 +472,12 @@ impl Api {
                     .request(method.clone(), format!("{}{}", self.base, path)),
             );
             if let Some(provider) = &self.auth {
-                let text = if fresh {
+                let session_token = if fresh {
                     provider.fresh().await?
                 } else {
                     provider.session().await?
                 };
-                response = response.bearer_auth(text.token);
+                response = response.bearer_auth(session_token.token);
             }
             let resp = response.send().await?;
             if resp.status() == 401 && self.auth.is_some() && !fresh {
@@ -642,8 +642,8 @@ mod tests {
     async fn pull_collects_and_routes() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let connection = Arc::new(Conn::new(tx));
-        let c2 = connection.clone();
-        let h = tokio::spawn(async move { c2.pull("d1", 0).await.unwrap() });
+        let pull_connection = connection.clone();
+        let h = tokio::spawn(async move { pull_connection.pull("d1", 0).await.unwrap() });
         let sent = rx.recv().await.unwrap();
         assert!(sent.contains("\"pull\""));
         assert!(

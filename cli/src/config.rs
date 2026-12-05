@@ -94,7 +94,7 @@ impl Config {
 
     pub fn pairing(&self) -> Result<Pairing> {
         match std::fs::read_to_string(self.pairing_path()) {
-            Ok(text) => Ok(serde_json::from_str(&text).context("pairing file is damaged")?),
+            Ok(pairing_json) => Ok(serde_json::from_str(&pairing_json).context("pairing file is damaged")?),
             Err(_) => not_ready("not paired. Run `obsink pair` or `obsink login` first."),
         }
     }
@@ -141,11 +141,11 @@ impl Config {
         self.keyring_entry(name)
             .and_then(|entry| entry.get_password().ok())
             .or_else(|| std::fs::read_to_string(self.dir.join(name)).ok())
-            .map(|text| text.trim().to_string())
+            .map(|secret_text| secret_text.trim().to_string())
     }
 
-    pub fn store_master_key(&self, key: &[u8; 32]) -> Result<()> {
-        self.store_secret(MASTER_KEY, &hex::encode(key))
+    pub fn store_master_key(&self, master_key: &[u8; 32]) -> Result<()> {
+        self.store_secret(MASTER_KEY, &hex::encode(master_key))
     }
 
     pub fn vault_pin(&self) -> Option<String> {
@@ -160,8 +160,8 @@ impl Config {
         let Some(secret_hex) = self.secret(MASTER_KEY) else {
             return not_ready("not unlocked. Run `obsink unlock` first.");
         };
-        let bytes = hex::decode(secret_hex).context("stored key is damaged")?;
-        bytes
+        let key_bytes = hex::decode(secret_hex).context("stored key is damaged")?;
+        key_bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("stored key is damaged"))
     }
@@ -177,8 +177,8 @@ impl Config {
         let mut out = Vec::new();
         if let Ok(reader) = std::fs::read_dir(self.dir.join("state")) {
             for entry in reader.flatten() {
-                if let Ok(text) = std::fs::read_to_string(entry.path().join("folder.txt")) {
-                    out.push((PathBuf::from(text.trim()), entry.path()));
+                if let Ok(folder_text) = std::fs::read_to_string(entry.path().join("folder.txt")) {
+                    out.push((PathBuf::from(folder_text.trim()), entry.path()));
                 }
             }
         }

@@ -134,8 +134,8 @@ pub struct SyncArgs {
 fn hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
+        .map(|hostname_text| hostname_text.trim().to_string())
+        .filter(|hostname_text| !hostname_text.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .unwrap_or_else(|| "obsink-cli".to_string())
@@ -162,19 +162,19 @@ fn read_passphrase(from_stdin: bool, prompt: &str) -> Result<(String, bool)> {
 pub async fn pair(config: &Config, server: &str, code: &str, name: Option<String>) -> Result<()> {
     let name = name.unwrap_or_else(hostname);
     let server = server.trim_end_matches('/').to_string();
-    let key = new_signing_key();
-    let res = Api::new(&server, None)
-        .pair(code, &name, &pubkey_b64(&key))
+    let signing_key = new_signing_key();
+    let pair_result = Api::new(&server, None)
+        .pair(code, &name, &pubkey_b64(&signing_key))
         .await
         .map_err(|error| Fatal {
             code: 1,
             msg: format!("{error:#}"),
         })?;
-    config.store_secret(DEVICE_KEY, &hex::encode(key.to_bytes()))?;
+    config.store_secret(DEVICE_KEY, &hex::encode(signing_key.to_bytes()))?;
     config.clear_secret(VAULT_PIN);
     config.save_pairing(&Pairing {
         server,
-        device_id: res.device_id,
+        device_id: pair_result.device_id,
         device_name: name.clone(),
         method: "device_key".into(),
         oidc: None,
@@ -357,7 +357,7 @@ impl SyncOpts {
 fn engine_cfg(config: &Config, folder: &Path, opts: SyncOpts) -> Result<(EngineCfg, PathBuf)> {
     let auth = Auth::load(config)?;
     let pairing = auth.pairing.clone();
-    let key = config.master_key()?;
+    let master_key = config.master_key()?;
     let dir = config.profile_dir(folder);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("folder.txt"), folder.to_string_lossy().as_bytes())?;
@@ -367,7 +367,7 @@ fn engine_cfg(config: &Config, folder: &Path, opts: SyncOpts) -> Result<(EngineC
         device_name: pairing.device_name,
         base_url: pairing.server,
         auth,
-        codec: Codec::new(&key),
+        codec: Codec::new(&master_key),
         once: opts.once,
         yes: opts.yes,
         allow_mass_delete: opts.allow_mass_delete,
@@ -429,9 +429,9 @@ async fn run_sync(config: &Config, folder: &Path, opts: SyncOpts) -> Result<()> 
     let (sd_tx, sd_rx) = watch::channel(false);
     tokio::spawn(shutdown_signal(sd_tx));
     tracing::info!("syncing {}", folder.display());
-    let res = engine.run(fs_rx, sd_rx).await;
+    let run_result = engine.run(fs_rx, sd_rx).await;
     drop(fs_tx);
-    res
+    run_result
 }
 
 fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
@@ -443,13 +443,13 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
     }
     let running = try_lock(dir)?.is_none();
     let store = Store::open(&db)?;
-    let state = store
+    let connection_state = store
         .meta_get("conn_state")?
         .unwrap_or_else(|| "unknown".into());
     println!(
         "  connection:  {}",
         if running {
-            state
+            connection_state
         } else {
             "not running".to_string()
         }
@@ -500,9 +500,9 @@ pub async fn status(config: &Config, folder: Option<PathBuf>) -> Result<()> {
         None => println!("login:   {}", pairing.method),
     }
     match config.master_key() {
-        Ok(key) => {
+        Ok(master_key) => {
             use sha2::Digest;
-            println!("key:     {}", &hex::encode(sha2::Sha256::digest(key))[..16]);
+            println!("key:     {}", &hex::encode(sha2::Sha256::digest(master_key))[..16]);
         }
         Err(_) => println!("key:     not unlocked"),
     }
@@ -559,7 +559,7 @@ async fn open_session(config: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>
         sender,
         stop_rx,
     ));
-    let res = tokio::time::timeout(Duration::from_secs(15), async {
+    let wait_result = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(event) = receiver.recv().await {
             match event {
                 Event::Connected(connection, ..) => return Some(connection),
@@ -570,7 +570,7 @@ async fn open_session(config: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>
         None
     })
     .await;
-    match res {
+    match wait_result {
         Ok(Some(connection)) => {
             tokio::spawn(async move { while receiver.recv().await.is_some() {} });
             Ok((connection, stop_tx))
@@ -638,10 +638,10 @@ pub async fn log(
     kind: Option<String>,
 ) -> Result<()> {
     let min_time = match since {
-        Some(text) => {
-            let secs = parse_duration(&text).ok_or_else(|| Fatal {
+        Some(since_text) => {
+            let secs = parse_duration(&since_text).ok_or_else(|| Fatal {
                 code: 2,
-                msg: format!("bad duration {text}. Use 30s, 15m, 2h or 7d."),
+                msg: format!("bad duration {since_text}. Use 30s, 15m, 2h or 7d."),
             })?;
             now_secs() - secs
         }
@@ -662,16 +662,16 @@ pub async fn log(
         ServerMsg::Error { message, .. } => return fatal(1, message),
         other => return fatal(1, format!("unexpected reply: {other:?}")),
     };
-    for error in audit::open_rows(&codec, rows, &devices) {
-        if error.time < min_time
-            || kind.as_ref().is_some_and(|key| *key != error.kind)
+    for audit_entry in audit::open_rows(&codec, rows, &devices) {
+        if audit_entry.time < min_time
+            || kind.as_ref().is_some_and(|kind_filter| *kind_filter != audit_entry.kind)
             || device
                 .as_ref()
-                .is_some_and(|dir| *dir != error.device && *dir != error.device_name)
+                .is_some_and(|device_filter| *device_filter != audit_entry.device && *device_filter != audit_entry.device_name)
         {
             continue;
         }
-        println!("{}", audit::line(&error));
+        println!("{}", audit::line(&audit_entry));
     }
     Ok(())
 }
@@ -732,12 +732,12 @@ pub async fn conflicts_list(config: &Config, folder: Option<PathBuf>) -> Result<
 
 pub async fn conflicts_diff(config: &Config, path: &Path) -> Result<()> {
     let (folder, dir, rel) = locate(config, path)?;
-    let key = paths::fold_path(&paths::normalize_path(&rel).map_err(|_| anyhow!("bad path"))?);
+    let path_key = paths::fold_path(&paths::normalize_path(&rel).map_err(|_| anyhow!("bad path"))?);
     let (row, mine) = pending_conflicts(&dir)?
         .into_iter()
         .find(|(row, mine)| {
-            paths::fold_path(&row.orig_path) == key
-                || mine.as_ref().is_some_and(|meta| paths::fold_path(meta) == key)
+            paths::fold_path(&row.orig_path) == path_key
+                || mine.as_ref().is_some_and(|meta| paths::fold_path(meta) == path_key)
         })
         .ok_or_else(|| Fatal {
             code: 1,
@@ -765,10 +765,10 @@ pub async fn conflicts_diff(config: &Config, path: &Path) -> Result<()> {
 }
 
 /// Line diff as ` `, `-` and `+` lines. Each distinct line becomes one private-use character.
-fn line_diff(first: &str, second: &str) -> String {
+fn line_diff(local_text: &str, remote_text: &str) -> String {
     const BASE: u32 = 0xF0000;
-    fn enc(time: &str, ids: &mut HashMap<String, char>, lines: &mut Vec<String>) -> String {
-        time.split_inclusive('\n')
+    fn enc(diff_text: &str, ids: &mut HashMap<String, char>, lines: &mut Vec<String>) -> String {
+        diff_text.split_inclusive('\n')
             .map(|line| {
                 *ids.entry(line.to_string()).or_insert_with(|| {
                     lines.push(line.to_string());
@@ -779,16 +779,16 @@ fn line_diff(first: &str, second: &str) -> String {
     }
     let mut ids = HashMap::new();
     let mut lines = Vec::new();
-    let entry_a = enc(first, &mut ids, &mut lines);
-    let entry_b = enc(second, &mut ids, &mut lines);
+    let encoded_local = enc(local_text, &mut ids, &mut lines);
+    let encoded_remote = enc(remote_text, &mut ids, &mut lines);
     let mut out = String::new();
-    for chunk in dissimilar::diff(&entry_a, &entry_b) {
-        let (mark, text) = match chunk {
-            dissimilar::Chunk::Equal(time2) => (' ', time2),
-            dissimilar::Chunk::Delete(time2) => ('-', time2),
-            dissimilar::Chunk::Insert(time2) => ('+', time2),
+    for chunk in dissimilar::diff(&encoded_local, &encoded_remote) {
+        let (mark, encoded_chunk) = match chunk {
+            dissimilar::Chunk::Equal(encoded_chunk) => (' ', encoded_chunk),
+            dissimilar::Chunk::Delete(encoded_chunk) => ('-', encoded_chunk),
+            dissimilar::Chunk::Insert(encoded_chunk) => ('+', encoded_chunk),
         };
-        for chr in text.chars() {
+        for chr in encoded_chunk.chars() {
             let line = &lines[(chr as u32 - BASE) as usize];
             out.push(mark);
             out.push_str(line);

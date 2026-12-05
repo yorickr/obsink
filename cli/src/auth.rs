@@ -46,21 +46,21 @@ fn relogin<T>(message: &str) -> Result<T> {
 
 /// `POST /auth/login`. A 401 is fatal: the device must pair or log in again.
 pub async fn server_login(http: &reqwest::Client, server: &str, body: LoginReq) -> Result<Session> {
-    let res = http
+    let response = http
         .post(format!("{server}{}", routes::AUTH_LOGIN))
         .json(&body)
         .send()
         .await?;
-    if res.status() == 401 {
+    if response.status() == 401 {
         return relogin("the server refused the login. Pair or log in again.");
     }
-    if !res.status().is_success() {
-        bail!("login failed ({})", res.status());
+    if !response.status().is_success() {
+        bail!("login failed ({})", response.status());
     }
     let LoginResp {
         session: token,
         expires,
-    } = res.json().await?;
+    } = response.json().await?;
     let left = (expires - now_secs()).max(1) as u64;
     let refresh_in = left - (left / 2).min(60);
     Ok(Session {
@@ -109,9 +109,9 @@ impl Auth {
     /// Always logs in again.
     pub async fn fresh(&self) -> Result<Session> {
         let mut client = self.cache.lock().await;
-        let text = self.login().await?;
-        *client = Some(text.clone());
-        Ok(text)
+        let session = self.login().await?;
+        *client = Some(session.clone());
+        Ok(session)
     }
 
     async fn login(&self) -> Result<Session> {
@@ -121,9 +121,9 @@ impl Auth {
                 let Some(hexkey) = self.cfg.secret(DEVICE_KEY) else {
                     return relogin("no device key. Run `obsink pair` first.");
                 };
-                let key = SigningKey::from_slice(&hex::decode(hexkey)?)
+                let signing_key = SigningKey::from_slice(&hex::decode(hexkey)?)
                     .map_err(|_| anyhow!("stored device key is damaged"))?;
-                let res = self
+                let response = self
                     .http
                     .post(format!("{}{}", path.server, routes::AUTH_CHALLENGE))
                     .json(&ChallengeReq {
@@ -131,18 +131,18 @@ impl Auth {
                     })
                     .send()
                     .await?;
-                if !res.status().is_success() {
-                    bail!("challenge failed ({})", res.status());
+                if !response.status().is_success() {
+                    bail!("challenge failed ({})", response.status());
                 }
-                let nonce = b64d(&res.json::<ChallengeResp>().await?.nonce)?;
+                let nonce = b64d(&response.json::<ChallengeResp>().await?.nonce)?;
                 LoginReq::DeviceKey {
                     device_id: path.device_id.clone(),
                     nonce: b64e(&nonce),
-                    sig: sign(&key, &path.device_id, &nonce),
+                    sig: sign(&signing_key, &path.device_id, &nonce),
                 }
             }
-            Some(other) => {
-                let access = self.refresh(other).await?;
+            Some(refresh_token) => {
+                let access = self.refresh(refresh_token).await?;
                 LoginReq::Oidc {
                     access_token: access,
                     device_id: path.device_id.clone(),
@@ -158,7 +158,7 @@ impl Auth {
         let Some(runtime) = self.cfg.secret(REFRESH_TOKEN) else {
             return relogin("no refresh token. Run `obsink login` again.");
         };
-        let res = self
+        let response = self
             .http
             .post(&oidc.token_endpoint)
             .form(&[
@@ -168,15 +168,15 @@ impl Auth {
             ])
             .send()
             .await?;
-        if res.status().is_client_error() {
+        if response.status().is_client_error() {
             return relogin(
                 "the identity provider refused the refresh token. Run `obsink login` again.",
             );
         }
-        if !res.status().is_success() {
-            bail!("token refresh failed ({})", res.status());
+        if !response.status().is_success() {
+            bail!("token refresh failed ({})", response.status());
         }
-        let tokens: TokenResp = res.json().await?;
+        let tokens: TokenResp = response.json().await?;
         if let Some(new) = tokens.refresh_token.filter(|n| *n != runtime) {
             self.cfg.store_secret(REFRESH_TOKEN, &new)?;
         }
@@ -187,11 +187,11 @@ impl Auth {
 // ---------- obsink login ----------
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value> {
-    let res = http.get(url).send().await?;
-    if !res.status().is_success() {
-        bail!("{url}: {}", res.status());
+    let response = http.get(url).send().await?;
+    if !response.status().is_success() {
+        bail!("{url}: {}", response.status());
     }
-    Ok(res.json().await?)
+    Ok(response.json().await?)
 }
 
 async fn token_request(
@@ -199,11 +199,11 @@ async fn token_request(
     endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<std::result::Result<TokenResp, String>> {
-    let res = http.post(endpoint).form(form).send().await?;
-    if res.status().is_success() {
-        return Ok(Ok(res.json().await?));
+    let response = http.post(endpoint).form(form).send().await?;
+    if response.status().is_success() {
+        return Ok(Ok(response.json().await?));
     }
-    let body: Value = res.json().await.unwrap_or(Value::Null);
+    let body: Value = response.json().await.unwrap_or(Value::Null);
     Ok(Err(body["error"]
         .as_str()
         .unwrap_or("unknown error")
@@ -249,15 +249,15 @@ async fn device_grant(
     client_id: &str,
     scopes: &str,
 ) -> Result<TokenResp> {
-    let res = http
+    let response = http
         .post(endpoint)
         .form(&[("client_id", client_id), ("scope", scopes)])
         .send()
         .await?;
-    if !res.status().is_success() {
-        bail!("device authorization failed ({})", res.status());
+    if !response.status().is_success() {
+        bail!("device authorization failed ({})", response.status());
     }
-    let doc: Value = res.json().await?;
+    let doc: Value = response.json().await?;
     let device_code = doc["device_code"]
         .as_str()
         .ok_or_else(|| anyhow!("IdP sent no device_code"))?;
@@ -307,7 +307,7 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
-async fn await_callback(listener: &tokio::net::TcpListener, state: &str) -> Result<String> {
+async fn await_callback(listener: &tokio::net::TcpListener, oauth_state: &str) -> Result<String> {
     loop {
         let (mut sock, _) = listener.accept().await?;
         let mut buf = vec![0u8; 8192];
@@ -331,7 +331,7 @@ async fn await_callback(listener: &tokio::net::TcpListener, state: &str) -> Resu
         let _ = sock
             .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nLogin done. You can close this window.\n")
             .await;
-        if query.get("state").map(String::as_str) != Some(state) {
+        if query.get("state").map(String::as_str) != Some(oauth_state) {
             bail!("login failed: the state does not match");
         }
         if let Some(error) = query.get("error") {
@@ -358,7 +358,7 @@ async fn pkce_loopback(
     );
     let verifier = B64U.encode(rand::random::<[u8; 32]>());
     let challenge = B64U.encode(Sha256::digest(verifier.as_bytes()));
-    let state = hex::encode(rand::random::<[u8; 16]>());
+    let oauth_state = hex::encode(rand::random::<[u8; 16]>());
     let url = reqwest::Url::parse_with_params(
         auth_endpoint,
         &[
@@ -366,14 +366,14 @@ async fn pkce_loopback(
             ("client_id", client_id),
             ("redirect_uri", &redirect),
             ("scope", scopes),
-            ("state", &state),
+            ("state", &oauth_state),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ],
     )?;
     eprintln!("Open this URL to log in:\n{url}");
     open_browser(url.as_str());
-    let code = tokio::time::timeout(Duration::from_secs(600), await_callback(&listener, &state))
+    let code = tokio::time::timeout(Duration::from_secs(600), await_callback(&listener, &oauth_state))
         .await
         .map_err(|_| anyhow!("login timed out"))??;
     let form = [

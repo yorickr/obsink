@@ -111,23 +111,23 @@ impl Store {
         }
     }
 
-    pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
+    pub fn meta_get(&self, meta_key: &str) -> Result<Option<String>> {
         Ok(self
             .db
-            .query_row("SELECT value FROM meta WHERE key=?1", [key], |row| row.get(0))
+            .query_row("SELECT value FROM meta WHERE key=?1", [meta_key], |row| row.get(0))
             .optional()?)
     }
 
-    pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
+    pub fn meta_set(&self, meta_key: &str, value: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
-            params![key, value],
+            params![meta_key, value],
         )?;
         Ok(())
     }
 
-    pub fn meta_int(&self, key: &str) -> Result<i64> {
-        Ok(self.meta_get(key)?.and_then(|value| value.parse().ok()).unwrap_or(0))
+    pub fn meta_int(&self, meta_key: &str) -> Result<i64> {
+        Ok(self.meta_get(meta_key)?.and_then(|value| value.parse().ok()).unwrap_or(0))
     }
 
     // ---------- files ----------
@@ -264,11 +264,11 @@ impl Store {
 
     // ---------- conflicts ----------
 
-    pub fn add_conflict(&self, file: &str, other: &str, orig_path: &str) -> Result<()> {
+    pub fn add_conflict(&self, file: &str, other_file_id: &str, orig_path: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO conflicts(file,other,orig_path) VALUES(?1,?2,?3)
              ON CONFLICT(file) DO UPDATE SET other=?2,orig_path=?3",
-            params![file, other, orig_path],
+            params![file, other_file_id, orig_path],
         )?;
         Ok(())
     }
