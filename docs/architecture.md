@@ -135,6 +135,8 @@ Device-local config, not synced:
 - A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
 - The restore dialog shows a line diff of the chosen version against the current text of the open document before it restores. The diff module is `plugin/src/linediff.ts`.
+- Command "Restore file to an earlier version" on an attachment lists the older blobs of the file with time and device name (message `blob_versions`). The chosen blob is written to disk and uploaded as the new current blob. `SyncEngine.restoreBlobVersion` does this.
+- Command "Restore a deleted file" lists the deleted files of the index (`SyncEngine.listDeleted`). `restoreDeleted` pulls the doc of a note from cursor 0, or downloads the newest blob of an attachment, clears `deleted`, and sends the index entry. If a live file holds the path, the file comes back under a "(conflict <device>)" path.
 
 ## Plugin activity log
 
