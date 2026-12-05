@@ -75,6 +75,13 @@ jobs:
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
 
+      - name: Rust lint
+        run: cargo clippy --workspace --all-targets --features obsink-protocol/testkit
+
+      - name: Plugin lint
+        working-directory: plugin
+        run: npm ci && npm run lint
+
       - name: Rust tests
         run: cargo test --workspace --features obsink-protocol/testkit
 
