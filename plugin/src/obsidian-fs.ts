@@ -3,7 +3,7 @@ import type { VaultFS } from "./fs";
 import type { Http } from "./http";
 import { dirOf } from "./paths";
 
-const fold = (path2: string) => path2.toLowerCase().normalize("NFC");
+const fold = (path: string) => path.toLowerCase().normalize("NFC");
 
 export class ObsidianFS implements VaultFS {
   constructor(private app: App) {}
@@ -25,17 +25,17 @@ export class ObsidianFS implements VaultFS {
   async list(): Promise<string[]> {
     const out = this.vault.getFiles().map((file) => file.path);
     const walk = async (dir: string, depth: number) => {
-      let line3;
+      let line;
 
       try {
-        line3 = await this.vault.adapter.list(dir);
+        line = await this.vault.adapter.list(dir);
       } catch {
         return;
       }
 
-      out.push(...line3.files);
+      out.push(...line.files);
 
-      if (depth > 0) for (const dir3 of line3.folders) await walk(dir3, depth - 1);
+      if (depth > 0) for (const folder of line.folders) await walk(folder, depth - 1);
     };
 
     await walk(".obsidian", 3);
@@ -44,9 +44,9 @@ export class ObsidianFS implements VaultFS {
   }
 
   async stat(path: string) {
-    const str = await this.vault.adapter.stat(path);
+    const stat = await this.vault.adapter.stat(path);
 
-    return str && str.type === "file" ? { mtime: str.mtime, size: str.size } : null;
+    return stat && stat.type === "file" ? { mtime: stat.mtime, size: stat.size } : null;
   }
 
   async read(path: string): Promise<string> {
@@ -56,9 +56,9 @@ export class ObsidianFS implements VaultFS {
   }
 
   async readBinary(path: string): Promise<Uint8Array> {
-    const file5 = this.file(path);
+    const file = this.file(path);
 
-    return new Uint8Array(file5 ? await this.vault.readBinary(file5) : await this.vault.adapter.readBinary(path));
+    return new Uint8Array(file ? await this.vault.readBinary(file) : await this.vault.adapter.readBinary(path));
   }
 
   private async ensureDir(path: string): Promise<void> {
@@ -80,12 +80,12 @@ export class ObsidianFS implements VaultFS {
       return true;
     }
 
-    const file4 = this.file(path);
+    const file = this.file(path);
 
-    if (file4) {
+    if (file) {
       let wrote = false;
 
-      await this.vault.process(file4, (current) => {
+      await this.vault.process(file, (current) => {
         wrote = base === undefined || current === base;
 
         return wrote ? content : current;
@@ -100,8 +100,8 @@ export class ObsidianFS implements VaultFS {
     return true;
   }
 
-  async writeBinary(path: string, data: Uint8Array): Promise<void> {
-    const buf = new Uint8Array(data).buffer as ArrayBuffer;
+  async writeBinary(path: string, bytes: Uint8Array): Promise<void> {
+    const buf = new Uint8Array(bytes).buffer as ArrayBuffer;
 
     if (this.isDot(path)) {
       await this.ensureDir(path);
@@ -109,9 +109,9 @@ export class ObsidianFS implements VaultFS {
       return this.vault.adapter.writeBinary(path, buf);
     }
 
-    const file3 = this.file(path);
+    const file = this.file(path);
 
-    if (file3) return this.vault.modifyBinary(file3, buf);
+    if (file) return this.vault.modifyBinary(file, buf);
 
     await this.ensureDir(path);
     await this.vault.createBinary(path, buf);
@@ -137,8 +137,8 @@ export class ObsidianFS implements VaultFS {
 
   /** Fixes the case of one folder segment. Returns the path that exists now. */
   private async fixSegmentCase(cur: string, want: string): Promise<string> {
-    const line2 = await this.vault.adapter.list(cur);
-    const hit = line2.folders.find((dir2) => dir2 !== want && fold(dir2) === fold(want));
+    const listedFiles = await this.vault.adapter.list(cur);
+    const hit = listedFiles.folders.find((folder) => folder !== want && fold(folder) === fold(want));
 
     if (!hit) return want;
 
@@ -165,9 +165,9 @@ export class ObsidianFS implements VaultFS {
   async rename(from: string, to: string): Promise<void> {
     await this.fixDirCase(to);
     await this.ensureDir(to);
-    const file2 = this.file(from);
+    const file = this.file(from);
 
-    if (file2) return this.vault.rename(file2, to);
+    if (file) return this.vault.rename(file, to);
 
     if (fold(from) === fold(to) && this.file(to)) return;
 
@@ -175,10 +175,10 @@ export class ObsidianFS implements VaultFS {
   }
 
   async remove(path: string): Promise<void> {
-    const func = this.file(path);
+    const file = this.file(path);
 
-    if (func) {
-      await this.app.fileManager.trashFile(func);
+    if (file) {
+      await this.app.fileManager.trashFile(file);
 
       return;
     }
@@ -189,12 +189,12 @@ export class ObsidianFS implements VaultFS {
   private async hasHiddenEntry(dir: string): Promise<boolean> {
     try {
       const req = typeof require === "function" ? require : undefined;
-      const files2 = req?.("fs");
+      const nodeFs = req?.("fs");
       const adapter = this.vault.adapter as unknown as { getFullPath?: (p: string) => string };
 
-      if (!files2?.promises || !adapter.getFullPath) return false;
+      if (!nodeFs?.promises || !adapter.getFullPath) return false;
 
-      const names: string[] = await files2.promises.readdir(adapter.getFullPath(dir));
+      const names: string[] = await nodeFs.promises.readdir(adapter.getFullPath(dir));
 
       return names.some((name) => name.startsWith("."));
     } catch {
@@ -207,9 +207,9 @@ export class ObsidianFS implements VaultFS {
 
     while (dir && dir !== ".obsidian") {
       try {
-        const line = await this.vault.adapter.list(dir);
+        const listedFiles = await this.vault.adapter.list(dir);
 
-        if (line.files.length || line.folders.length) return;
+        if (listedFiles.files.length || listedFiles.folders.length) return;
 
         if (await this.hasHiddenEntry(dir)) return;
 
@@ -245,12 +245,12 @@ export const obsidianHttp: Http = {
   async request(method, url, opts) {
     const body = opts?.body;
     const { "content-type": type, ...headers } = opts?.headers ?? {};
-    const res = await requestUrl({ url, method, headers, body: requestBody(body), contentType: contentTypeOf(type, body), throw: false });
+    const requestUrlResponse = await requestUrl({ url, method, headers, body: requestBody(body), contentType: contentTypeOf(type, body), throw: false });
 
-    if (exceedsLimit(res, opts?.maxBytes)) throw new Error(`response is larger than ${opts?.maxBytes} bytes`);
+    if (exceedsLimit(requestUrlResponse, opts?.maxBytes)) throw new Error(`response is larger than ${opts?.maxBytes} bytes`);
 
-    const bytes = new Uint8Array(res.arrayBuffer);
+    const bytes = new Uint8Array(requestUrlResponse.arrayBuffer);
 
-    return { status: res.status, bytes, json: () => JSON.parse(new TextDecoder().decode(bytes)) };
+    return { status: requestUrlResponse.status, bytes, json: () => JSON.parse(new TextDecoder().decode(bytes)) };
   },
 };
