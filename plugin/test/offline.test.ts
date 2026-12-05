@@ -140,7 +140,10 @@ describe("long-offline device", () => {
     await settle(300);
     gate.down = false;
     a.engine.resume();
-    await waitFor(async () => [...(await a.fs.readBinary("att/pic.png"))].join() === [...theirs].join(), "A overwritten");
+    await waitFor(() => {
+      const f = a.fs.files.get("att/pic.png");
+      return !!f && [...f.data].join() === [...theirs].join();
+    }, "A overwritten");
     await settle(500);
     const copies = a.fs.paths().filter((p) => p !== "att/pic.png");
     expect(copies).toHaveLength(1);
