@@ -12,7 +12,7 @@ use crate::audit;
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
-use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, Resolve, fatal, list_versions};
+use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, Resolve, blob_versions, fatal, list_versions};
 use crate::fs::Root;
 use crate::store::Store;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
@@ -66,7 +66,7 @@ pub enum Cmd {
         /// Show only the profile for this folder
         folder: Option<PathBuf>,
     },
-    /// List the saved versions of a file
+    /// List the saved versions of a file (for an attachment: the older blobs, by revision)
     History { path: PathBuf },
     /// Show the shared audit log of the vault
     Log {
@@ -83,9 +83,12 @@ pub enum Cmd {
     /// Restore a file to an earlier version
     Restore {
         path: PathBuf,
-        /// Version to restore (the `upto` value from `history`). Default: the newest
-        #[arg(long)]
+        /// Version to restore (the version or rev value from `history`). Default for a note: the newest. An attachment needs it
+        #[arg(long, conflicts_with = "deleted")]
         version: Option<i64>,
+        /// Restore a file that was deleted. The path is the old path of the file
+        #[arg(long)]
+        deleted: bool,
     },
     /// List and resolve path conflicts
     Conflicts {
@@ -475,6 +478,20 @@ pub async fn status(cfg: &Config, folder: Option<PathBuf>) -> Result<()> {
             "  pending:     {}",
             s.count_pending()? + s.count_dirty_docs()?
         );
+        let old: Vec<String> = s
+            .old_copies()?
+            .into_iter()
+            .filter(|p| folder.join(p).exists())
+            .collect();
+        if !old.is_empty() {
+            println!(
+                "  old copies:  {} (kept, not uploaded, decide when run in a terminal)",
+                old.len()
+            );
+            for p in old {
+                println!("    {p}");
+            }
+        }
     }
     Ok(())
 }
@@ -483,11 +500,23 @@ fn locate(cfg: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
     let abs = if path.exists() {
         std::fs::canonicalize(path)?
     } else {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::canonicalize(parent)?.join(path.file_name().ok_or_else(|| anyhow!("bad path"))?)
+        let mut tail = Vec::new();
+        let mut cur = path;
+        while !cur.exists() {
+            tail.push(cur.file_name().ok_or_else(|| anyhow!("bad path"))?);
+            cur = match cur.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            if cur == Path::new(".") {
+                break;
+            }
+        }
+        let mut abs = std::fs::canonicalize(cur)?;
+        for t in tail.iter().rev() {
+            abs.push(t);
+        }
+        abs
     };
     let (folder, dir) = cfg.profile_for_path(&abs).ok_or_else(|| Fatal {
         code: 1,
@@ -513,7 +542,7 @@ async fn open_session(cfg: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>)> 
     let res = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(ev) = rx.recv().await {
             match ev {
-                Event::Connected(c, _) => return Some(c),
+                Event::Connected(c, ..) => return Some(c),
                 Event::ConnectFailed(_) => return None,
                 _ => {}
             }
@@ -546,11 +575,28 @@ pub async fn history(cfg: &Config, path: &Path) -> Result<()> {
             code: 1,
             msg: "file is not synced".into(),
         })?;
-    if rec.ftype == "blob" {
-        return fatal(1, "attachments have no version history");
-    }
     drop(store);
     let (conn, stop) = open_session(cfg).await?;
+    if rec.ftype == "blob" {
+        let codec = Codec::new(&cfg.master_key()?);
+        let list = blob_versions(&conn, &codec, &rec.file).await;
+        let _ = stop.send(true);
+        let list = list?;
+        if list.is_empty() {
+            println!("no older versions");
+        }
+        println!("{:>8}  {:<24} {:>10}  device", "rev", "time", "size");
+        for v in list {
+            println!(
+                "{:>8}  {:<24} {:>10}  {}",
+                v.rev,
+                fmt_utc(v.created),
+                v.size,
+                v.device.unwrap_or_default()
+            );
+        }
+        return Ok(());
+    }
     let list = list_versions(&conn, &rec.file).await;
     let _ = stop.send(true);
     let mut list = list?;
@@ -610,7 +656,12 @@ pub async fn log(
     Ok(())
 }
 
-pub async fn restore(cfg: &Config, path: &Path, version: Option<i64>) -> Result<()> {
+pub async fn restore(
+    cfg: &Config,
+    path: &Path,
+    version: Option<i64>,
+    deleted: bool,
+) -> Result<()> {
     let (folder, _, rel) = locate(cfg, path)?;
     run_sync(
         cfg,
@@ -619,9 +670,13 @@ pub async fn restore(cfg: &Config, path: &Path, version: Option<i64>) -> Result<
         true,
         false,
         2,
-        Some(Action::Restore {
-            path: rel,
-            upto: version,
+        Some(if deleted {
+            Action::RestoreDeleted { path: rel }
+        } else {
+            Action::Restore {
+                path: rel,
+                upto: version,
+            }
         }),
     )
     .await
@@ -680,8 +735,17 @@ pub async fn conflicts_diff(cfg: &Config, path: &Path) -> Result<()> {
         code: 1,
         msg: "the conflict copy is gone".into(),
     })?;
-    let theirs = std::fs::read_to_string(folder.join(&c.orig_path))?;
-    let ours = std::fs::read_to_string(folder.join(&mine))?;
+    let theirs = std::fs::read(folder.join(&c.orig_path))?;
+    let ours = std::fs::read(folder.join(&mine))?;
+    let (Ok(theirs), Ok(ours)) = (
+        String::from_utf8(theirs.clone()),
+        String::from_utf8(ours.clone()),
+    ) else {
+        println!("--- {} (theirs, {} bytes)", c.orig_path, theirs.len());
+        println!("+++ {mine} (mine, {} bytes)", ours.len());
+        println!("binary files differ");
+        return Ok(());
+    };
     println!("--- {} (theirs)", c.orig_path);
     println!("+++ {mine} (mine)");
     print!("{}", line_diff(&theirs, &ours));
@@ -752,7 +816,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             device,
             kind,
         } => log(&cfg, since, device, kind).await,
-        Cmd::Restore { path, version } => restore(&cfg, &path, version).await,
+        Cmd::Restore {
+            path,
+            version,
+            deleted,
+        } => restore(&cfg, &path, version, deleted).await,
         Cmd::Conflicts { cmd } => match cmd {
             ConflictCmd::List { folder } => conflicts_list(&cfg, folder).await,
             ConflictCmd::Diff { path } => conflicts_diff(&cfg, &path).await,

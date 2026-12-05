@@ -50,6 +50,7 @@ pub fn fatal<T>(code: i32, msg: impl Into<String>) -> Result<T> {
 #[derive(Debug, Clone)]
 pub enum Action {
     Restore { path: String, upto: Option<i64> },
+    RestoreDeleted { path: String },
     Conflict { path: String, resolve: Resolve },
 }
 
@@ -145,6 +146,7 @@ struct DocState {
     ver: u64,
     dirty: bool,
     seq: i64,
+    broken: bool,
     has_cursor: bool,
     snap_upto: i64,
     snap_at: Option<Instant>,
@@ -186,8 +188,16 @@ pub enum BlobDone {
     },
 }
 
+struct DlFail {
+    blob: String,
+    n: usize,
+    next: Instant,
+}
+
+const BLOB_RETRY: [u64; 4] = [5, 30, 120, 300];
+
 enum OldCopy {
-    Deleted { file: String },
+    Ask { file: String },
     Moved { file: String, to: String },
 }
 
@@ -241,6 +251,8 @@ pub struct Engine {
     parked: Vec<Parked>,
     blob_inflight: HashSet<String>,
     collision_hold: HashSet<String>,
+    kept_after_delete: HashSet<String>,
+    invalid: HashSet<String>,
     collision_since: HashMap<String, Instant>,
     blob_tx: mpsc::UnboundedSender<BlobDone>,
     blob_rx: Option<mpsc::UnboundedReceiver<BlobDone>>,
@@ -249,6 +261,7 @@ pub struct Engine {
     action_done: bool,
     audit_q: Vec<(String, String)>,
     retry_at: Instant,
+    dl_fails: HashMap<String, DlFail>,
     last_scan_ver: u64,
     next_scan: Instant,
 }
@@ -313,6 +326,8 @@ impl Engine {
             parked: Vec::new(),
             blob_inflight: HashSet::new(),
             collision_hold: HashSet::new(),
+            kept_after_delete: HashSet::new(),
+            invalid: HashSet::new(),
             collision_since: HashMap::new(),
             blob_tx,
             blob_rx: Some(blob_rx),
@@ -321,6 +336,7 @@ impl Engine {
             action_done: false,
             audit_q: Vec::new(),
             retry_at: Instant::now(),
+            dl_fails: HashMap::new(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
             cfg,
@@ -415,13 +431,13 @@ impl Engine {
 
     async fn on_net(&mut self, ev: Event) -> Result<()> {
         match ev {
-            Event::Connected(conn, server_rev) => {
+            Event::Connected(conn, server_rev, epoch) => {
                 tracing::info!("connected");
                 self.ever_connected = true;
                 self.conn = Some(conn);
                 self.set_state("connected");
                 self.flush_audit().await;
-                match self.resync(server_rev).await {
+                match self.resync(server_rev, &epoch).await {
                     Ok(()) => {
                         self.synced_once = true;
                         let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
@@ -455,11 +471,22 @@ impl Engine {
             ServerMsg::Update { doc, seq, data } => self.on_update(&doc, seq, &data).await?,
             ServerMsg::Snapshot { doc, upto, data } => {
                 if self.files.contains_key(&doc) {
-                    let _ = self.apply_remote_bytes(&doc, Kind::Snapshot, &data);
+                    let ok = match self.apply_remote_bytes(&doc, Kind::Snapshot, &data) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            tracing::warn!("{e:#}");
+                            false
+                        }
+                    };
                     if let Some(st) = self.docs.get_mut(&doc) {
-                        st.seq = st.seq.max(upto);
-                        st.has_cursor = true;
-                        st.snap_upto = upto;
+                        if ok {
+                            st.broken = false;
+                            st.seq = st.seq.max(upto);
+                            st.has_cursor = true;
+                            st.snap_upto = upto;
+                        } else {
+                            st.broken = true;
+                        }
                     }
                     self.persist_doc(&doc)?;
                     self.sched_reconcile(&doc, Duration::from_millis(60));
@@ -584,6 +611,7 @@ impl Engine {
             ver: 0,
             dirty: false,
             seq: 0,
+            broken: false,
             has_cursor: false,
             snap_upto: 0,
             snap_at: None,
@@ -704,6 +732,7 @@ impl Engine {
         self.load_doc(doc)?;
         if let Err(e) = self.apply_remote_bytes(doc, Kind::Update, data) {
             tracing::warn!("{e:#}");
+            self.docs.get_mut(doc).unwrap().broken = true;
             return Ok(());
         }
         let gap = {
@@ -746,10 +775,14 @@ impl Engine {
                 Ok(()) => {
                     changed = true;
                     let st = self.docs.get_mut(id).unwrap();
+                    st.broken = false;
                     st.snap_upto = *upto;
                     st.snap_at = Some(Instant::now());
                 }
-                Err(e) => tracing::warn!("{e:#}"),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    self.docs.get_mut(id).unwrap().broken = true;
+                }
             }
         }
         let mut ups = r.updates;
@@ -757,7 +790,10 @@ impl Engine {
         for (_, data) in &ups {
             match self.apply_remote_bytes(id, Kind::Update, data) {
                 Ok(()) => changed = true,
-                Err(e) => tracing::warn!("{e:#}"),
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    self.docs.get_mut(id).unwrap().broken = true;
+                }
             }
         }
         let st = self.docs.get_mut(id).unwrap();
@@ -766,7 +802,9 @@ impl Engine {
             st.dirty = true;
             st.ver += 1;
         }
-        st.seq = r.synced_seq;
+        if !st.broken {
+            st.seq = r.synced_seq;
+        }
         st.has_cursor = true;
         self.persist_doc(id)?;
         let rec = &self.files[id];
@@ -785,7 +823,7 @@ impl Engine {
             return;
         };
         let Some(st) = self.docs.get(id) else { return };
-        if !st.has_cursor || st.dirty {
+        if !st.has_cursor || st.dirty || st.broken {
             return;
         }
         let since = st.seq - st.snap_upto;
@@ -837,15 +875,21 @@ impl Engine {
 
     // ---------- resync ----------
 
-    async fn resync(&mut self, server_rev: i64) -> Result<()> {
+    async fn resync(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
         let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
-        if server_rev < self.index_rev {
+        let stored_epoch = self.store.meta_get("epoch")?;
+        let epoch_changed = stored_epoch.as_deref().is_some_and(|e| e != epoch);
+        if epoch_changed || server_rev < self.index_rev {
             tracing::warn!(
                 server_rev,
                 local = self.index_rev,
-                "server index is older than this device: pulling the whole index again"
+                epoch_changed,
+                "server index is older than this device or has a new epoch: pulling the whole index again"
             );
             self.reset_index_rev()?;
+        }
+        if stored_epoch.as_deref() != Some(epoch) {
+            self.store.meta_set("epoch", epoch)?;
         }
         let (rev, entries) = conn.index_pull(self.index_rev).await?;
         self.guard_remote_deletes(&entries)?;
@@ -1028,13 +1072,15 @@ impl Engine {
                 },
             );
         }
-        let (mut upload, mut old, mut different) = (0, 0, 0);
+        let (mut upload, mut old, mut ask, mut different) = (0, 0, 0, 0);
         for p in local.iter().filter(|p| !remote.contains_key(&fold_path(p))) {
             let c = classify(p).unwrap();
             let found = self.old_copy(p, &c).await;
             let key = self.path_key(p);
-            if matches!(found, Ok(Some(_))) {
+            if matches!(found, Ok(Some(OldCopy::Moved { .. }))) {
                 old += 1;
+            } else if matches!(found, Ok(Some(OldCopy::Ask { .. }))) {
+                ask += 1;
             } else if self.files.values().any(|r| r.deleted && r.path_key == key) {
                 different += 1;
             } else {
@@ -1054,7 +1100,8 @@ impl Engine {
         eprintln!("  to upload:      {upload}");
         eprintln!("  to download:    {download}");
         eprintln!("  same path on both sides: {both}");
-        eprintln!("  old copies (deleted or moved on the server), removed here: {old}");
+        eprintln!("  old copies (moved on the server), removed here: {old}");
+        eprintln!("  maybe old copies (deleted on the server), kept until you decide: {ask}");
         eprintln!("  deleted on the server, different here, uploaded as new: {different}");
         eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
         if self.cfg.yes {
@@ -1145,7 +1192,20 @@ impl Engine {
             && !o.deleted
         {
             if rec.deleted {
-                self.remove_local(o)?;
+                if self.edited_locally(o) {
+                    self.kept_after_delete.insert(o.path.clone());
+                    if let Some(st) = self.docs.get_mut(&o.file) {
+                        st.dirty = false;
+                    }
+                    if let Some(mut d) = self.store.doc(&o.file)?
+                        && d.dirty
+                    {
+                        d.dirty = false;
+                        self.store.put_doc(&o.file, &d)?;
+                    }
+                } else {
+                    self.remove_local(o)?;
+                }
                 rec.last_hash = None;
                 rec.synced_blob = None;
             } else if o.path != rec.path {
@@ -1189,6 +1249,31 @@ impl Engine {
             self.on_remote_blob(&rec.file).await?;
         }
         Ok(None)
+    }
+
+    fn edited_locally(&self, rec: &Rec) -> bool {
+        if self.root.stat(&rec.path).is_none() {
+            return false;
+        }
+        if rec.ftype.is_doc() {
+            self.docs.get(&rec.file).is_some_and(|d| d.dirty)
+                || self
+                    .store
+                    .dirty_docs()
+                    .is_ok_and(|ids| ids.contains(&rec.file))
+                || self
+                    .root
+                    .read(&rec.path)
+                    .is_ok_and(|b| Some(sha256_hex(&b)) != rec.last_hash)
+        } else {
+            rec.blob_pending
+                || self
+                    .root
+                    .resolve(&rec.path)
+                    .ok()
+                    .and_then(|abs| sha256_file(&abs).ok())
+                    .is_some_and(|h| Some(h) != rec.last_hash)
+        }
     }
 
     fn remove_local(&mut self, rec: &Rec) -> Result<()> {
@@ -1798,15 +1883,13 @@ impl Engine {
             .values()
             .filter(|r| r.ftype == c.ftype)
             .filter(|r| {
-                if r.mtime_ms > 0 {
-                    stat.mtime_ms <= r.mtime_ms
-                } else {
-                    enrolled_ms.is_some_and(|e| stat.mtime_ms <= e)
-                }
-            })
-            .filter(|r| {
                 if r.deleted {
-                    r.path_key == key
+                    let since = if r.mtime_ms > 0 {
+                        Some(r.mtime_ms)
+                    } else {
+                        enrolled_ms
+                    };
+                    since.is_none_or(|t| stat.mtime_ms <= t) && r.path_key == key
                 } else {
                     r.path != path
                         && (r.ftype.is_doc() || base_of(&r.path) == name)
@@ -1818,7 +1901,7 @@ impl Engine {
         if cands.is_empty() {
             return Ok(None);
         }
-        cands.sort_by_key(|r| !r.deleted);
+        cands.sort_by_key(|r| r.deleted);
         let format = c.format.unwrap_or(Format::Text);
         let (disk, plain) = if c.ftype.is_doc() {
             match String::from_utf8(self.root.read(path)?) {
@@ -1846,7 +1929,7 @@ impl Engine {
             };
             if same {
                 return Ok(Some(if r.deleted {
-                    OldCopy::Deleted { file: r.file }
+                    OldCopy::Ask { file: r.file }
                 } else {
                     OldCopy::Moved {
                         file: r.file,
@@ -1858,18 +1941,48 @@ impl Engine {
         Ok(None)
     }
 
+    /// Asks whether a local file that may be an old copy of a deleted file is removed. Returns None when the file stays and is not uploaded yet (no terminal), Some(false) when the user keeps it as a new file.
+    fn ask_remove_old_copy(&mut self, path: &str) -> Option<bool> {
+        if !self.cfg.interactive {
+            if !self.store.has_old_copy(path).unwrap_or(false) {
+                tracing::warn!(
+                    "file may be an old copy of a file deleted on the server, left alone and not uploaded"
+                );
+                tracing::debug!(%path, "old copy pending");
+            }
+            let _ = self.store.add_old_copy(path);
+            return None;
+        }
+        Some(confirm(
+            &format!(
+                "{path} may be an old copy of a file deleted on the server. Remove the local copy? (N keeps it and syncs it as a new file)"
+            ),
+            true,
+        ))
+    }
+
     async fn create_local(&mut self, path: &str, c: Classified, stat: Stat) -> Result<()> {
-        if let Some(old) = self.old_copy(path, &c).await? {
-            let (file, message) = match old {
-                OldCopy::Deleted { file } => {
-                    (file, "old copy of a file deleted on the server".to_string())
-                }
-                OldCopy::Moved { file, to } => (file, format!("old copy of {to}")),
-            };
+        let kept = self.kept_after_delete.remove(path);
+        let old = if kept {
+            None
+        } else {
+            self.old_copy(path, &c).await?
+        };
+        let remove = match old {
+            Some(OldCopy::Ask { file }) => match self.ask_remove_old_copy(path) {
+                None => return Ok(()),
+                Some(true) => Some((file, "old copy of a file deleted on the server".to_string())),
+                Some(false) => None,
+            },
+            Some(OldCopy::Moved { file, to }) => Some((file, format!("old copy of {to}"))),
+            None => None,
+        };
+        if let Some((file, message)) = remove {
             tracing::info!("old copy of a file deleted or moved on the server, removed here");
             tracing::debug!(%path, "{message}");
             self.root.remove_file(path)?;
             self.tags.remove(path);
+            self.store.del_old_copy(path)?;
             self.audit(
                 "delete",
                 Fields {
@@ -1881,6 +1994,7 @@ impl Engine {
             );
             return Ok(());
         }
+        self.store.del_old_copy(path)?;
         let id = new_file_id();
         let key = self.path_key(path);
         let mut rec = Rec {
@@ -1922,6 +2036,7 @@ impl Engine {
                     ver: 1,
                     dirty: true,
                     seq: 0,
+                    broken: false,
                     has_cursor: true,
                     snap_upto: 0,
                     snap_at: None,
@@ -2112,8 +2227,12 @@ impl Engine {
                     ok = apply_file_at(&st.doc, &rec.path, format, d, LOCAL)
                 });
                 if !ok {
+                    if self.invalid.insert(id.to_string()) {
+                        tracing::warn!(path = %rec.path, "file is not valid, not synced until it is");
+                    }
                     return Ok(());
                 }
+                self.invalid.remove(id);
             }
             let rendered = render_file_at(&self.docs[id].doc, &rec.path, format, disk.as_deref());
             let mut new_hash = disk_hash.clone();
@@ -2295,6 +2414,7 @@ impl Engine {
             } => {
                 self.blob_inflight.remove(&format!("down:{file}"));
                 self.blob_inflight.remove(&file);
+                self.dl_fails.remove(&file);
                 let Some(rec) = self.files.get(&file).cloned() else {
                     let _ = std::fs::remove_file(&tmp);
                     return Ok(());
@@ -2332,8 +2452,29 @@ impl Engine {
             BlobDone::DownloadFailed { file, err } => {
                 self.blob_inflight.remove(&format!("down:{file}"));
                 self.blob_inflight.remove(&file);
-                tracing::warn!("blob download failed: {err}");
-                self.retry_at = Instant::now() + Duration::from_secs(5);
+                let blob = self.files.get(&file).and_then(|r| r.blob.clone());
+                if let Some(blob) = blob {
+                    let n = match self.dl_fails.get(&file) {
+                        Some(f) if f.blob == blob => f.n,
+                        _ => 0,
+                    };
+                    if n == 0 {
+                        tracing::warn!("blob download failed, retrying: {err}");
+                    } else {
+                        tracing::debug!("blob download failed again: {err}");
+                    }
+                    let delay = BLOB_RETRY[n.min(BLOB_RETRY.len() - 1)];
+                    self.dl_fails.insert(
+                        file,
+                        DlFail {
+                            blob,
+                            n: n + 1,
+                            next: Instant::now() + Duration::from_secs(delay),
+                        },
+                    );
+                } else {
+                    self.dl_fails.remove(&file);
+                }
             }
         }
         Ok(())
@@ -2374,7 +2515,7 @@ impl Engine {
             }
             .await;
             let msg = match res {
-                Ok((plain_hash, plain)) => match std::fs::write(&tmp, &plain) {
+                Ok((plain_hash, plain)) => match crate::fs::write_synced(&tmp, &plain) {
                     Ok(()) => BlobDone::Downloaded {
                         file,
                         blob,
@@ -2434,10 +2575,31 @@ impl Engine {
                     ..Fields::default()
                 },
             );
-            self.root.rename(&rec.path, &alt)?;
+            self.keep_blob_copy(&rec, &alt).await?;
             return self.spawn_download(id, None);
         }
         self.spawn_download(id, Some(local))
+    }
+
+    /// Moves the local blob of `rec` to `alt`, syncs it as a new file and registers the conflict.
+    async fn keep_blob_copy(&mut self, rec: &Rec, alt: &str) -> Result<()> {
+        self.root.rename(&rec.path, alt)?;
+        if let Some(r) = self.files.get_mut(&rec.file) {
+            r.last_hash = None;
+            r.synced_blob = None;
+        }
+        self.persist_rec(&rec.file)?;
+        let Some(stat) = self.root.stat(alt) else {
+            return Ok(());
+        };
+        let Some(c) = classify_sized(alt, stat.size) else {
+            return Ok(());
+        };
+        self.create_local(alt, c, stat).await?;
+        if let Some(copy) = self.id_by_path(alt) {
+            self.store.add_conflict(&copy, &rec.file, &rec.path)?;
+        }
+        Ok(())
     }
 
     async fn reconcile_blob(&mut self, id: &str) -> Result<()> {
@@ -2490,7 +2652,7 @@ impl Engine {
                             ..Fields::default()
                         },
                     );
-                    self.root.rename(&rec.path, &alt)?;
+                    self.keep_blob_copy(&rec, &alt).await?;
                     self.spawn_download(id, None)?;
                     return Ok(());
                 }
@@ -2579,6 +2741,30 @@ impl Engine {
         for id in idle {
             self.docs.remove(&id);
         }
+        let due: Vec<String> = self
+            .dl_fails
+            .iter()
+            .filter(|(_, f)| now >= f.next)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let live = self
+                .files
+                .get(&id)
+                .is_some_and(|r| !r.deleted && r.blob.is_some() && r.synced_blob != r.blob)
+                && self.files.get(&id).and_then(|r| r.blob.as_ref())
+                    == self.dl_fails.get(&id).map(|f| &f.blob);
+            if !live {
+                self.dl_fails.remove(&id);
+                continue;
+            }
+            if let Some(f) = self.dl_fails.get_mut(&id) {
+                f.next = now + Duration::from_secs(3600);
+            }
+            if let Err(e) = self.on_remote_blob(&id).await {
+                tracing::warn!("{e:#}");
+            }
+        }
         if self.conn.is_some() && now >= self.retry_at && self.synced_once {
             self.retry_at = now + Duration::from_secs(5);
             self.send_pending_index().await?;
@@ -2630,7 +2816,15 @@ impl Engine {
 
     async fn run_action(&mut self, a: Action) -> Result<()> {
         match a {
+            Action::RestoreDeleted { path } => self.restore_deleted(&path).await?,
             Action::Restore { path, upto } => {
+                let n = normalize_path(&path).map_err(|_| anyhow!("invalid path"))?;
+                if self
+                    .rec_by_path(&n)
+                    .is_some_and(|r| !r.deleted && !r.ftype.is_doc())
+                {
+                    return self.restore_blob_version(&n, upto).await;
+                }
                 let (id, format) = self.doc_for_path(&path)?;
                 let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
                 let upto = match upto {
@@ -2666,6 +2860,143 @@ impl Engine {
             }
             Action::Conflict { path, resolve } => self.resolve_conflict(&path, resolve).await?,
         }
+        Ok(())
+    }
+
+    async fn fetch_blob(&self, file: &str, hash: &str) -> Result<Vec<u8>> {
+        let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
+        let data = api.get_blob(hash).await?;
+        if sha256_hex(&data) != hash {
+            bail!("blob hash mismatch");
+        }
+        self.cfg
+            .codec
+            .open_vec(Kind::Blob, file, data)
+            .map_err(|e| anyhow!("{e}"))
+    }
+
+    fn write_blob_local(&mut self, id: &str, blob: &str, plain: &[u8]) -> Result<()> {
+        let path = self.files[id].path.clone();
+        let tmp = self.root.tmp_in(&path)?;
+        std::fs::write(&tmp, plain)?;
+        let hash = sha256_hex(plain);
+        self.tag(&path, &hash);
+        let created = self.root.install_file(&path, &tmp)?;
+        for d in created {
+            self.store.add_dir(&d)?;
+        }
+        let stat = self.root.stat(&path);
+        let r = self.files.get_mut(id).unwrap();
+        r.blob = Some(blob.to_string());
+        r.synced_blob = Some(blob.to_string());
+        r.last_hash = Some(hash);
+        if let Some(s) = stat {
+            r.mtime_ms = s.mtime_ms;
+            r.size = s.size;
+        }
+        Ok(())
+    }
+
+    async fn restore_blob_version(&mut self, path: &str, rev: Option<i64>) -> Result<()> {
+        let rev = rev.ok_or_else(|| anyhow!("give the version with --version"))?;
+        let rec = self
+            .rec_by_path(path)
+            .filter(|r| !r.deleted && !r.ftype.is_doc())
+            .cloned()
+            .ok_or_else(|| anyhow!("file is not synced"))?;
+        let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+        let v = blob_versions(&conn, &self.cfg.codec, &rec.file)
+            .await?
+            .into_iter()
+            .find(|v| v.rev == rev)
+            .ok_or_else(|| anyhow!("version is gone"))?;
+        let plain = self.fetch_blob(&rec.file, &v.blob).await?;
+        self.write_blob_local(&rec.file, &v.blob, &plain)?;
+        self.put_index(&rec.file).await?;
+        self.audit(
+            "restore",
+            Fields {
+                path: Some(rec.path.clone()),
+                doc: Some(rec.file.clone()),
+                message: Some(format!("restored version {rev}")),
+                ..Fields::default()
+            },
+        );
+        self.flush_audit().await;
+        eprintln!("restored version {rev}");
+        Ok(())
+    }
+
+    async fn restore_deleted(&mut self, path: &str) -> Result<()> {
+        let n = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
+        let key = fold_path(&n);
+        let mut found: Vec<&Rec> = self
+            .files
+            .values()
+            .filter(|r| r.deleted && fold_path(&r.path) == key)
+            .collect();
+        found.sort_by(|a, b| a.file.cmp(&b.file));
+        let id = match found.as_slice() {
+            [] => bail!("no deleted file with this path"),
+            [one] => one.file.clone(),
+            many => {
+                for r in many {
+                    eprintln!("{}  {}  {}", r.file, r.ftype.as_str(), r.path);
+                }
+                bail!("several deleted files had this path");
+            }
+        };
+        let rec = self.files[&id].clone();
+        let conn = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+        let mut blob: Option<(String, Vec<u8>)> = None;
+        if rec.ftype.is_doc() {
+            self.load_doc(&id)?;
+            self.docs.get_mut(&id).unwrap().seq = 0;
+            self.pull_one(&id).await?;
+        } else {
+            let newest = blob_versions(&conn, &self.cfg.codec, &id)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow!("the server has no copy of this file any more"))?;
+            let plain = self.fetch_blob(&id, &newest.blob).await?;
+            blob = Some((newest.blob, plain));
+        }
+        let mut new_path = rec.path.clone();
+        if self.by_key.contains_key(&self.path_key(&new_path)) {
+            new_path = self.unique_path(&new_path);
+        }
+        let new_key = self.path_key(&new_path);
+        {
+            let r = self.files.get_mut(&id).unwrap();
+            r.deleted = false;
+            r.format = format_for(&new_path, r.ftype);
+            r.path = new_path.clone();
+            r.path_key = new_key.clone();
+            r.last_hash = None;
+            r.synced_blob = None;
+            r.mtime_ms = 0;
+            r.size = 0;
+        }
+        self.by_key.insert(new_key, id.clone());
+        if let Some((hash, plain)) = blob {
+            self.write_blob_local(&id, &hash, &plain)?;
+        }
+        self.put_index(&id).await?;
+        if rec.ftype.is_doc() {
+            self.reconcile(&id).await?;
+        }
+        self.audit(
+            "restore",
+            Fields {
+                path: Some(new_path.clone()),
+                doc: Some(id.clone()),
+                message: Some("restored deleted file".into()),
+                ..Fields::default()
+            },
+        );
+        self.flush_audit().await;
+        eprintln!("restored {new_path}");
         Ok(())
     }
 
@@ -2737,6 +3068,46 @@ impl Engine {
             ServerMsg::Error { message, .. } => bail!("{message}"),
             other => bail!("unexpected reply: {other:?}"),
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BlobVer {
+    pub rev: i64,
+    pub blob: String,
+    pub created: i64,
+    pub device: Option<String>,
+    pub size: i64,
+}
+
+/// The older blobs of a file, newest first.
+pub async fn blob_versions(conn: &Conn, codec: &Codec, file: &str) -> Result<Vec<BlobVer>> {
+    match conn
+        .request(|rid| ClientMsg::BlobVersions {
+            id: rid,
+            file: file.to_string(),
+        })
+        .await?
+    {
+        ServerMsg::BlobVersions { list, .. } => Ok(list
+            .into_iter()
+            .map(|v| {
+                let device = b64d(&v.meta)
+                    .ok()
+                    .and_then(|raw| codec.open(Kind::Meta, file, &raw).ok())
+                    .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p).ok())
+                    .and_then(|m| m.get("dev").and_then(|d| d.as_str()).map(str::to_string));
+                BlobVer {
+                    rev: v.rev,
+                    blob: v.blob,
+                    created: v.created,
+                    device,
+                    size: v.size,
+                }
+            })
+            .collect()),
+        ServerMsg::Error { message, .. } => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
     }
 }
 

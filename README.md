@@ -12,6 +12,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 - The open note stays in the editor. Remote edits arrive as editor transactions. The cursor does not jump. Remote cursors show.
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
+- A sync does not delete or overwrite a local edit that has not synced. A note with such an edit stays on disk when another device deletes it, and syncs again as a new file. An attachment with such an edit becomes `name (conflict <device>).ext` when another device changed it. You choose in the conflict dialog.
 - Every device downloads every file. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. With the toggle on, a device uploads the code of all installed plugins, but only when the server has no copy or an older `version`. `.obsidian/obsink-plugins.json` lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
 
 ## Quick start
@@ -35,6 +36,8 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
    - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
 
 The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
+
+The plugin asks before it deletes many files in one step: more than 20 files, or more than 5 files and more than a quarter of the vault. This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. Restart Obsidian or unlock again to continue.
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 
@@ -60,7 +63,7 @@ Server settings, all environment variables:
 |---|---|---|
 | `OBSINK_BIND` | `127.0.0.1:8787` | listen address |
 | `OBSINK_DATA` | `./data` | holds `sync.db` and `blobs/` |
-| `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which an unreferenced blob is deleted |
+| `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which garbage collection deletes an unreferenced blob. It never deletes a blob younger than 1 hour |
 | `OBSINK_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
 | `OBSINK_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
 | `OBSINK_AUDIT_RETENTION_DAYS` | `7` | age at which an audit log row is deleted |
@@ -73,13 +76,24 @@ Server settings, all environment variables:
 | `OBSINK_OIDC_SCOPES` | `openid offline_access` | scopes that clients ask for |
 | `OBSINK_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
 
+To restore a backup, stop the server and run `obsink-server restore <backup-dir>`. The directory holds `sync.db` and `blobs/`. Clients then pull the whole index again.
+
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
+
+## Backup and recovery
+
+- Delete cost: a note keeps its newest `OBSINK_SNAPSHOT_RETENTION` snapshots on the server, also after the file is deleted. A blob keeps its old versions for `OBSINK_BLOB_RETENTION_DAYS` days.
+- Plugin: the command "Restore a deleted file" brings back a deleted file. The command "Restore file to an earlier version" restores a note snapshot or, for an attachment, an older blob.
+- CLI: `obsink history <path>` lists the blob versions of a file. `obsink restore <path> --version <rev>` restores one blob version. `obsink restore <path> --deleted` restores a deleted file. When several deleted files have the same path, it lists their IDs and stops.
+- The CLI deletes a file on disk at once and for good. There is no local trash. Recover it from the server with the commands above.
+- Backup: `obsink-server backup <dest>` writes `<dest>/sync.db` and copies new blob files to `<dest>/blobs`. It is safe while the server runs. Run it again to update the backup.
 
 ## Limits
 
 - Mobile cannot sync in the background. Sync runs while Obsidian is in the foreground. On resume the plugin reconnects and catches up from the log.
 - YAML frontmatter comments and layout stay for keys that did not change. A changed key is rewritten. Spacing before an inline comment is normalised.
 - Frontmatter with invalid YAML counts as body text until it is valid.
+- A JSON, canvas or config file that does not parse is not synced until it is valid. The plugin shows one error in the activity log and the CLI writes one warning to the log for each time a file turns invalid.
 - Frontmatter and JSON arrays (except root string arrays) are one value. Two devices that change the same array at once keep one of the two.
 - Canvas node stacking order follows the order of the last file on each device. New nodes sort by ID.
 - Updates to a note that has an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.

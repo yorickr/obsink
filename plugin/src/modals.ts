@@ -263,13 +263,94 @@ export class RestoreModal extends Modal {
   }
 }
 
+export class DeletedModal extends Modal {
+  constructor(
+    app: App,
+    private files: { file: string; path: string }[],
+    private engine: Pick<SyncEngine, "restoreDeleted">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Restore a deleted file");
+    const list = this.contentEl.createDiv();
+    css(list, { maxHeight: "60vh", overflowY: "auto" });
+    for (const f of this.files) {
+      const row = list.createDiv();
+      css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
+      const name = row.createDiv({ text: f.path });
+      css(name, { flex: "1", wordBreak: "break-all" });
+      const btn = row.createEl("button", { text: "Restore" });
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void this.engine.restoreDeleted(f.file).then(
+          (path) => {
+            new Notice("Restored " + path);
+            this.close();
+          },
+          (e) => {
+            btn.disabled = false;
+            new Notice("Restore failed: " + (e as Error).message);
+          },
+        );
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+export class BlobVersionsModal extends Modal {
+  constructor(
+    app: App,
+    private path: string,
+    private versions: { rev: number; created: number; device: string | null; size: number }[],
+    private engine: Pick<SyncEngine, "restoreBlobVersion">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Restore " + this.path);
+    const list = this.contentEl.createDiv();
+    css(list, { maxHeight: "60vh", overflowY: "auto" });
+    for (const v of this.versions) {
+      const row = list.createDiv();
+      css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
+      const label = row.createDiv({ text: `${stamp(v.created * 1000)}, ${v.device ?? "unknown device"} (${v.size} bytes)` });
+      css(label, { flex: "1" });
+      const btn = row.createEl("button", { text: "Restore" });
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        void this.engine.restoreBlobVersion(this.path, v.rev).then(
+          () => {
+            new Notice("Restored " + this.path);
+            this.close();
+          },
+          (e) => {
+            btn.disabled = false;
+            new Notice("Restore failed: " + (e as Error).message);
+          },
+        );
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
 export class ConflictModal extends Modal {
   private index = 0;
   private token = 0;
 
   constructor(
     app: App,
-    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "resolveConflict">,
+    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "conflictInfo" | "resolveConflict">,
   ) {
     super(app);
   }
@@ -306,6 +387,13 @@ export class ConflictModal extends Modal {
       row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(c, choice));
     }
     try {
+      if (c.kind === "blob") {
+        const i = await this.engine.conflictInfo(c.file);
+        if (token !== this.token) return;
+        diffEl.createDiv({ text: `Mine: ${i.mine.device}, ${new Date(i.mine.mtime).toLocaleString()}, ${i.mine.size} bytes` });
+        diffEl.createDiv({ text: `Theirs: ${i.theirs.device ?? "another device"}, ${i.theirs.size} bytes` });
+        return;
+      }
       const t = await this.engine.conflictTexts(c.file);
       if (token !== this.token) return;
       this.showDiff(diffEl, t.theirs, t.mine);
@@ -332,6 +420,48 @@ export class ConflictModal extends Modal {
       new Notice("Resolve failed: " + (e as Error).message);
     }
     await this.render();
+  }
+}
+
+export class OldCopyModal extends Modal {
+  constructor(
+    app: App,
+    private engine: Pick<SyncEngine, "pendingOldCopies" | "resolveOldCopy">,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText("Possible old copies");
+    this.render();
+  }
+
+  private render(): void {
+    const el = this.contentEl;
+    el.empty();
+    const list = this.engine.pendingOldCopies();
+    if (!list.length) {
+      el.createDiv({ text: "No pending files" });
+      return;
+    }
+    el.createEl("p", { text: "These files have the same content as files deleted on the server. They are not synced until you choose." });
+    for (const f of list) {
+      const row = el.createDiv({ cls: "modal-button-container" });
+      row.createSpan({ text: f.path });
+      const choices: [string, "remove" | "keep"][] = [["Remove local copy", "remove"], ["Keep and sync as new file", "keep"]];
+      for (const [label, choice] of choices) {
+        row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(f.path, choice));
+      }
+    }
+  }
+
+  private async resolve(path: string, choice: "remove" | "keep"): Promise<void> {
+    try {
+      await this.engine.resolveOldCopy(path, choice);
+    } catch (e) {
+      new Notice("Resolve failed: " + (e as Error).message);
+    }
+    this.render();
   }
 }
 

@@ -30,6 +30,12 @@ impl Deref for Server {
     }
 }
 
+impl std::ops::DerefMut for Server {
+    fn deref_mut(&mut self) -> &mut ServerProc {
+        &mut self.proc
+    }
+}
+
 pub fn start() -> Server {
     start_with(&[])
 }

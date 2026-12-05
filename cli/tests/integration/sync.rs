@@ -520,6 +520,93 @@ fn history_and_restore() {
 }
 
 #[test]
+fn restore_deleted_note() {
+    let (_s, a, b) = pair();
+    a.write("gone.md", "precious text\n");
+    a.write("keep.md", "stays\n");
+    a.once();
+    b.once();
+    assert_eq!(b.read("gone.md").as_deref(), Some("precious text\n"));
+    std::fs::remove_file(a.path("gone.md")).unwrap();
+    a.once();
+    b.once();
+    assert!(b.read("gone.md").is_none());
+    let st = a.quiet(&["restore", a.path("gone.md").to_str().unwrap(), "--deleted"]);
+    assert!(st.success());
+    assert_eq!(a.read("gone.md").as_deref(), Some("precious text\n"));
+    b.once();
+    assert_eq!(b.read("gone.md").as_deref(), Some("precious text\n"));
+}
+
+#[test]
+fn restore_deleted_blob() {
+    let (_s, a, b) = pair();
+    let png: Vec<u8> = (0..4_000u32).map(|i| (i * 11 % 251) as u8).collect();
+    a.write("img/d.png", &png);
+    a.write("keep.md", "stays\n");
+    a.once();
+    b.once();
+    std::fs::remove_file(a.path("img/d.png")).unwrap();
+    a.once();
+    b.once();
+    assert!(b.read_bytes("img/d.png").is_none());
+    let st = a.quiet(&[
+        "restore",
+        a.path("img/d.png").to_str().unwrap(),
+        "--deleted",
+    ]);
+    assert!(st.success());
+    assert_eq!(a.read_bytes("img/d.png").as_deref(), Some(&png[..]));
+    b.once();
+    assert_eq!(b.read_bytes("img/d.png").as_deref(), Some(&png[..]));
+}
+
+fn blob_revs(a: &Dev, path: &str) -> Vec<i64> {
+    let out = a
+        .cmd()
+        .args(["history", a.path(path).to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+#[test]
+fn history_lists_blob_versions() {
+    let (_s, a, b) = pair();
+    let v1: Vec<u8> = (0..3_000u32).map(|i| (i * 3 % 251) as u8).collect();
+    let v2: Vec<u8> = (0..3_500u32).map(|i| (i * 5 % 251) as u8).collect();
+    let v3: Vec<u8> = (0..4_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    a.write("img/h.png", &v1);
+    a.once();
+    a.write("img/h.png", &v2);
+    a.once();
+    a.write("img/h.png", &v3);
+    a.once();
+    let revs = blob_revs(&a, "img/h.png");
+    assert!(revs.len() >= 2, "{revs:?}");
+    let oldest = revs.iter().min().unwrap().to_string();
+    let st = a.quiet(&[
+        "restore",
+        a.path("img/h.png").to_str().unwrap(),
+        "--version",
+        &oldest,
+    ]);
+    assert!(st.success());
+    assert_eq!(a.read_bytes("img/h.png").as_deref(), Some(&v1[..]));
+    b.once();
+    assert_eq!(b.read_bytes("img/h.png").as_deref(), Some(&v1[..]));
+}
+
+#[test]
 fn ignore_file_and_junk_are_not_synced() {
     let (_s, a, b) = pair();
     a.write(".obsinkignore", "private/\n*.log\n");
@@ -564,4 +651,155 @@ fn adopting_an_uploaded_identical_note_deletes_its_old_file_id() {
         assert_eq!(d.files(), ["settings.md"], "{}", d.name);
         assert_eq!(d.read("settings.md").as_deref(), Some("same\n"));
     }
+}
+
+/// A TCP proxy to `port` that answers 500 to the first `GET /blob/` request on a connection, once.
+fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let failed = std::sync::Arc::new(AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let pport = l.local_addr().unwrap().port();
+    let f = failed.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let f = f.clone();
+            std::thread::spawn(move || {
+                let mut c = c;
+                let mut buf = vec![0u8; 65536];
+                let n = c.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                if buf[..n].starts_with(b"GET /blob/")
+                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    let _ = c.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    );
+                    return;
+                }
+                let Ok(mut up) = TcpStream::connect(("127.0.0.1", port)) else {
+                    return;
+                };
+                let _ = up.write_all(&buf[..n]);
+                let (mut c2, mut up2) = (c.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut up2, &mut c2);
+                    let _ = c2.shutdown(std::net::Shutdown::Both);
+                });
+                let _ = std::io::copy(&mut c, &mut up);
+                let _ = up.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    (pport, failed)
+}
+
+#[test]
+fn retries_failed_blob_download() {
+    let s = Server::start();
+    let mut a = Dev::new(&s, "A");
+    let (pport, failed) = blob_failing_proxy(s.port);
+    let b = Dev::unpaired(&s, "B");
+    assert!(
+        quiet_status(b.cmd().args([
+            "pair",
+            "--server",
+            &format!("http://127.0.0.1:{pport}"),
+            "--code",
+            &s.pairing_code(),
+            "--name",
+            "B",
+        ]))
+        .success()
+    );
+    assert!(b.unlock_status().success());
+    let mut b = b;
+    a.start();
+    b.start();
+    let png: Vec<u8> = (0..5_000u32).map(|i| (i * 13 % 251) as u8).collect();
+    a.write("img/retry.png", &png);
+    wait_for("file on B after retry", Duration::from_secs(30), || {
+        b.read_bytes("img/retry.png").as_deref() == Some(&png[..])
+    });
+    assert_eq!(failed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(b.log_text().contains("blob download failed"));
+}
+
+fn blob_conflict() -> (Server, Dev, Dev) {
+    let (s, a, b) = pair();
+    a.write("pic.png", b"\x89PNG base");
+    a.once();
+    b.once();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    a.write("pic.png", b"\x89PNG from A");
+    b.write("pic.png", b"\x89PNG from B");
+    a.once();
+    b.once();
+    b.once();
+    (s, a, b)
+}
+
+#[test]
+fn blob_conflict_is_listed_and_resolvable() {
+    let (_s, a, b) = blob_conflict();
+    let list = conflicts_listing(&b);
+    assert!(
+        list.contains("pic.png") && list.contains("pic (conflict B).png"),
+        "{list}"
+    );
+    assert_eq!(
+        b.read_bytes("pic.png").as_deref(),
+        Some(&b"\x89PNG from A"[..])
+    );
+    let (ok, out) = conflicts_on(&b, "keep-mine", "pic.png");
+    assert!(ok, "{out}");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["pic.png"], "{}", d.name);
+        assert_eq!(
+            d.read_bytes("pic.png").as_deref(),
+            Some(&b"\x89PNG from B"[..])
+        );
+    }
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
+
+    let (_s, a, b) = blob_conflict();
+    let (ok, out) = conflicts_on(&b, "keep-theirs", "pic (conflict B).png");
+    assert!(ok, "{out}");
+    a.once();
+    b.once();
+    for d in [&a, &b] {
+        assert_eq!(visible(d), ["pic.png"], "{}", d.name);
+        assert_eq!(
+            d.read_bytes("pic.png").as_deref(),
+            Some(&b"\x89PNG from A"[..])
+        );
+    }
+    assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
+}
+
+#[test]
+fn invalid_json_warns_once_and_clears_when_valid() {
+    let (_s, mut a, _b) = pair();
+    a.write("bad.json", "{\"a\":1}");
+    a.once();
+    a.start();
+    let warn = "file is not valid";
+    let offset = a.log_text().len();
+    a.write("bad.json", "{\"a\":");
+    a.wait_log_after(warn, offset, Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.count_log(warn), 1);
+    assert!(a.log_text().contains("bad.json"));
+    a.write("bad.json", "{\"a\":2}");
+    std::thread::sleep(Duration::from_secs(2));
+    a.write("bad.json", "{\"a\":");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.count_log(warn), 2);
+    a.stop();
 }

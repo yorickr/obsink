@@ -60,18 +60,24 @@ export class ObsidianFS implements VaultFS {
     else await this.vault.createFolder(dir).catch(() => {});
   }
 
-  async write(path: string, content: string): Promise<void> {
+  async write(path: string, content: string, base?: string): Promise<boolean> {
     if (this.isDot(path)) {
       await this.ensureDir(path);
-      return this.vault.adapter.write(path, content);
+      await this.vault.adapter.write(path, content);
+      return true;
     }
     const f = this.file(path);
     if (f) {
-      await this.vault.process(f, () => content);
-      return;
+      let wrote = false;
+      await this.vault.process(f, (current) => {
+        wrote = base === undefined || current === base;
+        return wrote ? content : current;
+      });
+      return wrote;
     }
     await this.ensureDir(path);
     await this.vault.create(path, content);
+    return true;
   }
 
   async writeBinary(path: string, data: Uint8Array): Promise<void> {
@@ -134,12 +140,26 @@ export class ObsidianFS implements VaultFS {
     return this.vault.adapter.remove(path);
   }
 
+  private async hasHiddenEntry(dir: string): Promise<boolean> {
+    try {
+      const req = typeof require === "function" ? require : undefined;
+      const fs = req?.("fs");
+      const adapter = this.vault.adapter as unknown as { getFullPath?: (p: string) => string };
+      if (!fs?.promises || !adapter.getFullPath) return false;
+      const names: string[] = await fs.promises.readdir(adapter.getFullPath(dir));
+      return names.some((n) => n.startsWith("."));
+    } catch {
+      return false;
+    }
+  }
+
   async pruneEmptyDirs(path: string): Promise<void> {
     let dir = dirOf(path);
     while (dir && dir !== ".obsidian") {
       try {
         const l = await this.vault.adapter.list(dir);
         if (l.files.length || l.folders.length) return;
+        if (await this.hasHiddenEntry(dir)) return;
         await this.vault.adapter.rmdir(dir, true);
       } catch {
         return;

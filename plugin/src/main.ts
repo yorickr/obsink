@@ -1,6 +1,6 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
 import { SyncEngine, type Status } from "./engine";
-import { ActivityModal, ConflictModal, FileInfoModal, RestoreModal, ask } from "./modals";
+import { ActivityModal, BlobVersionsModal, ConflictModal, DeletedModal, FileInfoModal, OldCopyModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
 import { unlockVault } from "./vault";
 import { Api } from "./http";
@@ -78,7 +78,9 @@ export default class LiveVaultSync extends Plugin {
         .finally(() => this.tab?.display());
     });
     this.addCommand({ id: "restore-version", name: "Restore file to an earlier version", callback: () => void this.restoreCommand() });
+    this.addCommand({ id: "restore-deleted", name: "Restore a deleted file", callback: () => this.restoreDeletedCommand() });
     this.addCommand({ id: "resolve-conflicts", name: "Resolve sync conflicts", callback: () => this.showConflicts() });
+    this.addCommand({ id: "resolve-old-copies", name: "Decide on possible old copies", callback: () => this.showOldCopies() });
     this.addCommand({ id: "show-activity", name: "Show sync activity", callback: () => this.showActivity("local") });
     this.addCommand({ id: "show-audit", name: "Show shared audit log", callback: () => this.showActivity("shared") });
     this.addCommand({ id: "file-info", name: "Sync info for this file", callback: () => void this.fileInfoCommand() });
@@ -297,9 +299,11 @@ export default class LiveVaultSync extends Plugin {
       settings: () => this.classifyOptions(),
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
+      confirmMassDelete: (count, total, what) => ask(this.app, `${count} of ${total} files would be deleted (${what}). Continue?`, "Delete"),
       onStatus: (s, d) => this.setStatus(s, d),
       onActivity: (e) => {
-        if (e.kind === "conflict" && e.pending) this.conflictNotice(e.path ?? "");
+        if (e.kind === "conflict" && e.oldCopy) this.oldCopyNotice(e.path ?? "");
+        else if (e.kind === "conflict" && e.pending) this.conflictNotice(e.path ?? "");
         this.scheduleRender();
         for (const fn of this.activityListeners) fn();
       },
@@ -367,6 +371,22 @@ export default class LiveVaultSync extends Plugin {
     new ConflictModal(this.app, engine).open();
   }
 
+  private showOldCopies(): void {
+    const engine = this.engine;
+    if (!engine) return void new Notice("Sync is not running");
+    if (!engine.pendingOldCopies().length) return void new Notice("No pending files");
+    new OldCopyModal(this.app, engine).open();
+  }
+
+  private oldCopyNotice(path: string): void {
+    const n = new Notice("", 0);
+    n.messageEl.createDiv({ text: `Possible old copy of a deleted file: ${path}` });
+    n.messageEl.createEl("button", { text: "Decide" }).addEventListener("click", () => {
+      n.hide();
+      this.showOldCopies();
+    });
+  }
+
   private conflictNotice(path: string): void {
     const n = new Notice("", 0);
     n.messageEl.createDiv({ text: `Sync conflict: ${path}` });
@@ -406,12 +426,22 @@ export default class LiveVaultSync extends Plugin {
     if (!file || !engine) return void new Notice("Open a synced file first");
     let versions;
     try {
+      const blobs = await engine.listBlobVersions(file.path);
+      if (blobs.length) return void new BlobVersionsModal(this.app, file.path, blobs, engine).open();
       versions = await engine.listVersions(file.path);
     } catch (e) {
       return void new Notice("Cannot list versions: " + (e as Error).message);
     }
     if (!versions.length) return void new Notice("No earlier versions yet");
     new RestoreModal(this.app, file.path, versions, engine).open();
+  }
+
+  private restoreDeletedCommand(): void {
+    const engine = this.engine;
+    if (!engine) return void new Notice("Sync is not running");
+    const files = engine.listDeleted();
+    if (!files.length) return void new Notice("No deleted files");
+    new DeletedModal(this.app, files, engine).open();
   }
 }
 

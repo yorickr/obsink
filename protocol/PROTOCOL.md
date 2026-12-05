@@ -58,7 +58,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
 - `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
 - `PUT /blob/<hash>` -> `204`. `400` if `<hash>` is not 64 lowercase hex chars, or if SHA-256 of the body differs from `<hash>`. The body limit is 256 MiB (`MAX_BLOB_BYTES` in `protocol/src/http.rs`), sealed size.
-- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` or `404`. Both give `400` for a `<hash>` that is not 64 lowercase hex chars.
+- `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` only when the file length equals the recorded size, else `404`. Both give `400` for a `<hash>` that is not 64 lowercase hex chars.
 - `GET /index?after=<rev>` -> `{"rev": n, "entries": [Entry]}`.
 
 ## Index entry
@@ -75,7 +75,7 @@ Entry {
 }
 ```
 
-`meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
+`meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. An `index_put` whose `blob` was never uploaded gets `error` (`blob not uploaded`). Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
 
 ## WebSocket `/ws`
 
@@ -87,19 +87,24 @@ Client to server:
 
 | `t` | fields | reply |
 |---|---|---|
-| `auth` | `session` | `ready {rev}` |
+| `auth` | `session` | `ready {rev, epoch}` |
 | `reauth` | `session` | `reauthed {expires}` |
 | `pull` | `doc`, `after` | optional `snapshot`, then `update`* then `synced` |
 | `push` | `id`, `doc`, `data` | `ack {id, doc, seq}` |
 | `snapshot` | `id`, `doc`, `upto`, `data` | `ack {id, doc, seq: upto}` |
 | `versions` | `id`, `doc` | `versions {id, doc, list: [{upto, created, size}]}` |
 | `get_snapshot` | `id`, `doc`, `upto` | `snapshot_data {id, doc, upto, data}` or `error` |
+| `blob_versions` | `id`, `file` | `blob_versions {id, file, list: [{rev, blob, meta, created, size}]}`, newest first |
 | `index_pull` | `after` | `index {entries, rev}` |
 | `index_put` | `id`, `entry` | `ack {id, rev}` or `reject {id, reason, file}` |
 | `audit_put` | `id`, `kind`, `payload` | `ack {id}` or `error` |
 | `audit_pull` | `id`, `after`, `limit` | `audit {id, rows, devices}` |
 | `awareness` | `data` | none |
 | `ping` | none | `pong` |
+
+`blob_versions` lists the older and current blobs of one file, also when the file is deleted. Only blobs that the server still holds are listed. The client downloads a listed blob with `GET` on the blob route.
+
+`epoch` is 16 random hex characters in the `vault` table. The server creates it on first start. `obsink-server restore <backup-dir>` replaces the database and blobs with the backup and sets a new `epoch`. A database file copied back by hand does not change the `epoch`. A client stores the last `epoch` it saw. If the stored `epoch` differs from the received one, the client sets its index rev to 0 and pulls the whole index again.
 
 Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`. `from` is the session device of the sender.
 
@@ -117,6 +122,8 @@ The server keeps one append-only `audit` table. Each row has `id`, `time` (Unix 
 ## State vectors with encrypted updates
 
 The server cannot read state vectors. Each client keeps, per doc, the Yjs state vector it had when everything local was acknowledged by the server and everything from the server was applied (`ackedSV`). On reconnect it sends `Y.encodeStateAsUpdate(doc, ackedSV)` as one `push` and `pull`s from its cursor. Yjs updates are idempotent, so duplicates are harmless.
+
+A client writes a key of a JSON, YAML or config Y.Map only when the new value differs from the stored value (deep equality, key order ignored, an array is one value). Two clients that write the same value to the same key cause no update.
 
 ## Compaction
 

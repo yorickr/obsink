@@ -159,7 +159,7 @@ sequenceDiagram
         Note over T: 3 closes before ready: status "error"
     else session valid
         S->>S: subscribe connection to broadcast
-        S-->>T: ready {rev}
+        S-->>T: ready {rev, epoch}
         T->>T: ping every 20 s, dead after 50 s
         T->>E: onOpen, resync()
     end
@@ -194,7 +194,8 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    A[ready received] --> B["index_pull {after: indexRev}"]
+    A[ready received] --> A2["epoch differs from the stored one, or rev below indexRev: reset indexRev to 0"]
+    A2 --> B["index_pull {after: indexRev}"]
     B --> C[apply entries, decrypt meta to get path]
     C --> D[send pending index_put]
     D --> E[upload pending blobs]
