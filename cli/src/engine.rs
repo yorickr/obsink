@@ -241,6 +241,7 @@ pub struct Engine {
     parked: Vec<Parked>,
     blob_inflight: HashSet<String>,
     collision_hold: HashSet<String>,
+    invalid: HashSet<String>,
     collision_since: HashMap<String, Instant>,
     blob_tx: mpsc::UnboundedSender<BlobDone>,
     blob_rx: Option<mpsc::UnboundedReceiver<BlobDone>>,
@@ -313,6 +314,7 @@ impl Engine {
             parked: Vec::new(),
             blob_inflight: HashSet::new(),
             collision_hold: HashSet::new(),
+            invalid: HashSet::new(),
             collision_since: HashMap::new(),
             blob_tx,
             blob_rx: Some(blob_rx),
@@ -2112,8 +2114,12 @@ impl Engine {
                     ok = apply_file_at(&st.doc, &rec.path, format, d, LOCAL)
                 });
                 if !ok {
+                    if self.invalid.insert(id.to_string()) {
+                        tracing::warn!(path = %rec.path, "file is not valid, not synced until it is");
+                    }
                     return Ok(());
                 }
+                self.invalid.remove(id);
             }
             let rendered = render_file_at(&self.docs[id].doc, &rec.path, format, disk.as_deref());
             let mut new_hash = disk_hash.clone();

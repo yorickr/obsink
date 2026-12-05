@@ -11,6 +11,26 @@ import { rawClient } from "./support/raw";
 
 const cl = useCluster();
 
+describe("invalid file", () => {
+  it("warns once for an invalid JSON file and clears the state when it parses", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("bad.json", '{"a":1}');
+    await waitFor(() => b.fs.text("bad.json")?.includes("\"a\"") === true, "json on B");
+    await settle(300);
+    const id = fileId(a, "bad.json");
+    const warns = () => a.engine.activity().filter((e) => e.kind === "error" && e.path === "bad.json").length;
+    a.fs.userWrite("bad.json", '{"a":');
+    await waitFor(() => warns() === 1, "one warning");
+    await a.engine.reconcile(id);
+    await settle(300);
+    expect(warns()).toBe(1);
+    expect((a.engine as any).invalid.has(id)).toBe(true);
+    a.fs.userWrite("bad.json", '{"a":2}');
+    await waitFor(() => !(a.engine as any).invalid.has(id), "state cleared");
+    expect(warns()).toBe(1);
+  });
+});
+
 describe("long-offline device", () => {
   it("does not revert newer remote edits when an old disk copy meets fresh client state", async () => {
     const [a, b] = await cl.pairOf();
