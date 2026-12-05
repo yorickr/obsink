@@ -140,12 +140,26 @@ export class ObsidianFS implements VaultFS {
     return this.vault.adapter.remove(path);
   }
 
+  private async hasHiddenEntry(dir: string): Promise<boolean> {
+    try {
+      const req = typeof require === "function" ? require : undefined;
+      const fs = req?.("fs");
+      const adapter = this.vault.adapter as unknown as { getFullPath?: (p: string) => string };
+      if (!fs?.promises || !adapter.getFullPath) return false;
+      const names: string[] = await fs.promises.readdir(adapter.getFullPath(dir));
+      return names.some((n) => n.startsWith("."));
+    } catch {
+      return false;
+    }
+  }
+
   async pruneEmptyDirs(path: string): Promise<void> {
     let dir = dirOf(path);
     while (dir && dir !== ".obsidian") {
       try {
         const l = await this.vault.adapter.list(dir);
         if (l.files.length || l.folders.length) return;
+        if (await this.hasHiddenEntry(dir)) return;
         await this.vault.adapter.rmdir(dir, true);
       } catch {
         return;
