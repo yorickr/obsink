@@ -42,6 +42,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 - The `vault` table key `epoch` holds 16 random hex characters. `Db::open` creates it when it is missing. The server sends it in `ready`.
 - `obsink-server restore <backup-dir>` copies `sync.db` and the files of `blobs` from the backup into `OBSINK_DATA` and sets a new epoch (`Db::new_epoch`). It refuses when a server runs on the data directory (lock file `server.lock`) or when the database cannot be opened. A database file that you copy back by hand does not change the epoch, so always use `restore`.
+- `obsink-server backup <dest>` writes `sync.db` (`Db::backup_to`, `VACUUM INTO`) and copies the files of `blobs` that are not yet in `<dest>/blobs`. It is safe while the server runs. `restore` reads this directory.
 - A client stores the last epoch (plugin kv key `meta:epoch`, CLI meta key `epoch`). A different epoch resets the index rev (`resetIndexRev` in `plugin/src/engine.ts`, `reset_index_rev` in `cli/src/engine.rs`), so the client pulls the whole index again.
 
 ## Client state
