@@ -229,7 +229,7 @@ describe("same value", () => {
     sync(a, b);
     expect(mapToObject(a.getMap("root"))).toEqual({ x: "y" });
     expect(Y.decodeStateVector(Y.encodeStateVector(a))).toEqual(Y.decodeStateVector(Y.encodeStateVector(b)));
-    expect(renderFile(a, "json")).toBe(renderFile(b, "json"));
+    expect(renderFile(a, "json", null)).toBe(renderFile(b, "json", null));
   });
   it("jsonEqual ignores key order, not array order", () => {
     expect(jsonEqual({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBe(true);

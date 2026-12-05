@@ -550,7 +550,11 @@ fn restore_deleted_blob() {
     a.once();
     b.once();
     assert!(b.read_bytes("img/d.png").is_none());
-    let st = a.quiet(&["restore", a.path("img/d.png").to_str().unwrap(), "--deleted"]);
+    let st = a.quiet(&[
+        "restore",
+        a.path("img/d.png").to_str().unwrap(),
+        "--deleted",
+    ]);
     assert!(st.success());
     assert_eq!(a.read_bytes("img/d.png").as_deref(), Some(&png[..]));
     b.once();
@@ -723,6 +727,7 @@ fn retries_failed_blob_download() {
     });
     assert_eq!(failed.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(b.log_text().contains("blob download failed"));
+}
 
 fn blob_conflict() -> (Server, Dev, Dev) {
     let (s, a, b) = pair();
