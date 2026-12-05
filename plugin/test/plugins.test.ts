@@ -21,13 +21,18 @@ function hooks() {
   return { h, log };
 }
 
-/** Installs plugin `id` and turns it on in Obsidian's Community plugins tab. */
-function install(c: TestClient, version: string, code = "code " + version, id = "foo"): void {
+/** Writes the files of plugin `id`. It stays off in Obsidian's Community plugins tab. */
+function writePlugin(c: TestClient, version: string, code = "code " + version, id = "foo"): void {
   const dir = `.obsidian/plugins/${id}/`;
   c.fs.userWrite(dir + "main.js", code);
   c.fs.userWrite(dir + "styles.css", ".x{}");
   c.fs.userWrite(dir + "lib/x.wasm", new Uint8Array([0, 97, 115, 109]));
   c.fs.userWrite(dir + "manifest.json", JSON.stringify({ id, version }));
+}
+
+/** Installs plugin `id` and turns it on in Obsidian's Community plugins tab. */
+function install(c: TestClient, version: string, code = "code " + version, id = "foo"): void {
+  writePlugin(c, version, code, id);
   const on = enabled(c);
   if (!on.includes(id)) c.fs.userWrite(ENABLED_PLUGINS, JSON.stringify([...on, id]));
 }
@@ -235,9 +240,8 @@ describe("shared plugin list", () => {
   it("downloads and runs a plugin that is always on here without a change to the shared list", async () => {
     const a = await cl.client("A", { syncPluginCode: true });
     const b = await cl.client("B", { syncPluginCode: true, pluginOverrides: { foo: "on" } });
-    install(a, "1.0.0");
-    await waitFor(() => shared(a).join() === "foo" && !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "foo indexed");
-    await a.engine.setSharedPlugins([]);
+    writePlugin(a, "1.0.0");
+    await waitFor(() => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "foo uploaded");
     await waitFor(() => version(b) === "1.0.0", "foo on B");
     expect(runs(b, "foo")).toBe(true);
     b.fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink"]));
