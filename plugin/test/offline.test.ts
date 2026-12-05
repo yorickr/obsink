@@ -8,8 +8,34 @@ import { withOidc } from "./support/issuer";
 import { oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
+import { fetchHttp, type Http } from "../src/http";
 
 const cl = useCluster();
+
+describe("blob download retry", () => {
+  it("retries_failed_blob_download", async () => {
+    let failed = 0;
+    const http: Http = {
+      request(method, url, opts) {
+        if (method === "GET" && url.includes("/blob/") && failed === 0) {
+          failed++;
+          return Promise.resolve({ status: 500, bytes: new Uint8Array(), json: () => ({}) });
+        }
+        return fetchHttp.request(method, url, opts);
+      },
+    };
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b = await makeClient(cl.server, "B", cl.master, { http });
+    cl.track(a, b);
+    await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
+    const pic = new Uint8Array(3000).map((_, i) => i % 251);
+    a.fs.userWrite("att/retry.png", pic);
+    await waitFor(() => failed === 1, "first download failed", 8000);
+    expect(b.fs.files.has("att/retry.png")).toBe(false);
+    await waitFor(async () => b.fs.files.has("att/retry.png") && [...(await b.fs.readBinary("att/retry.png"))].join() === [...pic].join(), "file on B after retry", 15000);
+    expect(b.engine.activity().some((e) => e.kind === "error" && e.path === "att/retry.png")).toBe(true);
+  });
+});
 
 describe("long-offline device", () => {
   it("does not revert newer remote edits when an old disk copy meets fresh client state", async () => {
@@ -151,6 +177,7 @@ describe("long-offline device", () => {
     await waitFor(() => b.fs.files.has("gc/pic.png") && indexed(a, "gc/pic.png"), "blob on B");
     await settle(300);
     expect(readdirSync(join(cl.server.dir, "blobs")).length).toBe(1);
+    sql(cl.server, "update blobs set created = created - 7200");
     await cl.offline(b);
     a.fs.userRemove("gc/pic.png");
     await waitFor(() => readdirSync(join(cl.server.dir, "blobs")).length === 0, "blob collected", 10000);

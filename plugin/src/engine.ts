@@ -15,6 +15,8 @@ import { AUDIT_QUEUE_LIMIT, openAudit, sealAudit, type AuditEntry, type AuditFie
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
+const BLOB_RETRY_MS = [5000, 30000, 120000, 300000];
+
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
 
 export type ActivityKind = "push" | "pull" | "create" | "delete" | "rename" | "conflict" | "snapshot" | "restore" | "error" | "connect" | "disconnect" | "plugin";
@@ -191,6 +193,7 @@ export class SyncEngine {
   private tags = new Map<string, { hash: string; until: number }>();
   private selfOps = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private dlFails = new Map<string, { blob: string; n: number }>();
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
@@ -405,6 +408,7 @@ export class SyncEngine {
     if (this.evictTimer) clearInterval(this.evictTimer);
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    this.dlFails.clear();
     await this.inbox.catch(() => {});
     for (const st of [...this.docs.values()]) {
       st.bound?.handle.destroy();
@@ -1712,8 +1716,36 @@ export class SyncEngine {
     await this.lock(rec.file, async () => {
       if (exists !== !!bs) return this.reconcileBlob(rec);
       const bytes = await this.downloadBlob(rec);
-      if (bytes) await this.writeBlobLocal(rec, bytes);
+      if (bytes) {
+        this.dlFails.delete(rec.file);
+        await this.writeBlobLocal(rec, bytes);
+      } else this.scheduleDownloadRetry(rec);
     });
+  }
+
+  private scheduleDownloadRetry(rec: FileRec): void {
+    if (this.stopped) return;
+    const prev = this.dlFails.get(rec.file);
+    const f = prev && prev.blob === rec.blob ? prev : { blob: rec.blob!, n: 0 };
+    if (f.n === 0) this.emit("error", { path: rec.path, message: "blob download failed, retrying" });
+    const delay = BLOB_RETRY_MS[Math.min(f.n, BLOB_RETRY_MS.length - 1)];
+    f.n++;
+    this.dlFails.set(rec.file, f);
+    const k = "d:" + rec.file;
+    const t = this.timers.get(k);
+    if (t) clearTimeout(t);
+    this.timers.set(
+      k,
+      setTimeout(() => {
+        this.timers.delete(k);
+        const cur = this.files.get(rec.file);
+        if (this.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== f.blob || this.blobState.get(cur.file)?.blob === cur.blob) {
+          this.dlFails.delete(rec.file);
+          return;
+        }
+        void this.onRemoteBlob(cur).catch((e) => this.log("blob download failed", cur.path, e));
+      }, delay),
+    );
   }
 
   private async downloadMissingBlobs(alive: () => boolean): Promise<void> {

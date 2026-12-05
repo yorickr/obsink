@@ -565,3 +565,78 @@ fn adopting_an_uploaded_identical_note_deletes_its_old_file_id() {
         assert_eq!(d.read("settings.md").as_deref(), Some("same\n"));
     }
 }
+
+/// A TCP proxy to `port` that answers 500 to the first `GET /blob/` request on a connection, once.
+fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let failed = std::sync::Arc::new(AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let pport = l.local_addr().unwrap().port();
+    let f = failed.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let f = f.clone();
+            std::thread::spawn(move || {
+                let mut c = c;
+                let mut buf = vec![0u8; 65536];
+                let n = c.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                if buf[..n].starts_with(b"GET /blob/")
+                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+                {
+                    let _ = c.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    );
+                    return;
+                }
+                let Ok(mut up) = TcpStream::connect(("127.0.0.1", port)) else {
+                    return;
+                };
+                let _ = up.write_all(&buf[..n]);
+                let (mut c2, mut up2) = (c.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut up2, &mut c2);
+                    let _ = c2.shutdown(std::net::Shutdown::Both);
+                });
+                let _ = std::io::copy(&mut c, &mut up);
+                let _ = up.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    (pport, failed)
+}
+
+#[test]
+fn retries_failed_blob_download() {
+    let s = Server::start();
+    let mut a = Dev::new(&s, "A");
+    let (pport, failed) = blob_failing_proxy(s.port);
+    let b = Dev::unpaired(&s, "B");
+    assert!(
+        quiet_status(b.cmd().args([
+            "pair",
+            "--server",
+            &format!("http://127.0.0.1:{pport}"),
+            "--code",
+            &s.pairing_code(),
+            "--name",
+            "B",
+        ]))
+        .success()
+    );
+    assert!(b.unlock_status().success());
+    let mut b = b;
+    a.start();
+    b.start();
+    let png: Vec<u8> = (0..5_000u32).map(|i| (i * 13 % 251) as u8).collect();
+    a.write("img/retry.png", &png);
+    wait_for("file on B after retry", Duration::from_secs(30), || {
+        b.read_bytes("img/retry.png").as_deref() == Some(&png[..])
+    });
+    assert_eq!(failed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(b.log_text().contains("blob download failed"));
+}
