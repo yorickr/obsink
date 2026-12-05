@@ -6,6 +6,7 @@ import { makeClient, waitFor, settle, indexed, fileId, type TestClient } from ".
 import { FakeFS } from "./support/fs";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
+import * as Y from "yjs";
 import { KV } from "../src/store";
 import { fastHash } from "../src/util";
 
@@ -114,7 +115,7 @@ describe("server restored with a new epoch", () => {
 });
 
 describe("undecryptable update on the server", () => {
-  it("is skipped by applyRemote, passed over by the cursor, left out of the snapshot, and deleted by compaction", async () => {
+  it("is skipped by applyRemote, keeps the cursor before it, and blocks compaction", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("bad.md", "good text");
     await waitFor(() => b.fs.text("bad.md") === "good text" && indexed(a, "bad.md"), "base on B");
@@ -137,19 +138,50 @@ describe("undecryptable update on the server", () => {
     await cl.offline(b);
     b.engine.resume();
     await waitFor(() => b.engine.connected, "B reconnected");
-    const server_seq = Number(sql(cl.server, `select seq from docseq where doc_id = '${id}'`));
-    await waitFor(() => (b.engine as any).cursors.get(id) === server_seq, "cursor moved past the bad update");
+    await settle(500);
+    expect((b.engine as any).cursors.get(id)).toBe(1);
     expect(b.fs.text("bad.md")).toBe("good text plus more");
 
-    expect(await a.engine.compactNow("bad.md")).toBe(true);
-    const versions = await a.engine.listVersions("bad.md");
-    expect(versions.length).toBe(1);
-    expect(await a.engine.versionText("bad.md", versions[0].upto)).toBe("good text plus more");
-    expect(sql(cl.server, `select count(*) from updates where doc_id = '${id}' and seq <= ${versions[0].upto}`)).toBe("0");
+    await b.engine.compactNow("bad.md");
+    expect(sql(cl.server, `select count(*) from snapshots where doc_id = '${id}'`)).toBe("0");
+  });
+});
 
-    const c = await makeClient(cl.server, "C", cl.master);
-    cl.track(c);
-    await waitFor(() => c.fs.text("bad.md") === "good text plus more", "new device converges");
+describe("cursor persistence", () => {
+  it("cursor_is_written_after_doc_state", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("order.md", "first");
+    await waitFor(() => b.fs.text("order.md") === "first" && indexed(a, "order.md"), "base on B");
+    const id = fileId(a, "order.md");
+    await settle(300);
+
+    const readStored = (): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open(`${b.vaultId}:doc:${id}`);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const g = db.transaction("updates", "readonly").objectStore("updates").getAll();
+          g.onsuccess = () => {
+            const d = new Y.Doc();
+            for (const u of g.result as Uint8Array[]) Y.applyUpdate(d, u);
+            db.close();
+            resolve(d.getText("body").toString());
+          };
+          g.onerror = () => reject(g.error);
+        };
+      });
+
+    const seen: boolean[] = [];
+    const orig = b.kv.set.bind(b.kv);
+    b.kv.set = async (key: string, value: unknown) => {
+      if (key === "cur:" + id) seen.push((await readStored()) === "first second");
+      return orig(key, value);
+    };
+    a.fs.userWrite("order.md", "first second");
+    await waitFor(() => b.fs.text("order.md") === "first second", "remote edit on B");
+    await waitFor(() => seen.length > 0, "cursor written");
+    expect(seen.every((x) => x)).toBe(true);
   });
 });
 

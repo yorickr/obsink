@@ -197,6 +197,7 @@ export class SyncEngine {
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
+  private broken = new Set<string>();
   private indexWaiter: ((ok: boolean) => void) | null = null;
   private conflicts = new Map<string, PendingConflict>();
   private collisionHold = new Set<string>();
@@ -480,9 +481,36 @@ export class SyncEngine {
     await this.o.kv.set("index:" + rec.file, rec);
   }
 
+  private cursorWrites = new Map<string, Promise<void>>();
+
   private setCursor(id: string, n: number): void {
     this.cursors.set(id, n);
-    void this.o.kv.set("cur:" + id, n);
+    const st = this.docs.get(id);
+    const prev = this.cursorWrites.get(id) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      if (st?.persistence) await this.awaitStored(st);
+      if (this.cursors.get(id) !== n) return;
+      await this.o.kv.set("cur:" + id, n);
+    });
+    const tail = next.catch(() => {});
+    this.cursorWrites.set(id, tail);
+    void tail.then(() => {
+      if (this.cursorWrites.get(id) === tail) this.cursorWrites.delete(id);
+    });
+  }
+
+  /** Resolves after every earlier write of the doc to its y-indexeddb database is complete. */
+  private awaitStored(st: DocState): Promise<void> {
+    return new Promise((resolve) => {
+      try {
+        const t = st.persistence!.db!.transaction("updates", "readwrite");
+        t.oncomplete = () => resolve();
+        t.onerror = () => resolve();
+        t.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
   }
 
   private setLastHash(id: string, h: string | undefined): void {
@@ -673,11 +701,14 @@ export class SyncEngine {
     let bytes: Uint8Array;
     try {
       bytes = this.o.codec.open(kind, m.doc, b64dec(m.data));
+      Y.applyUpdate(st.ydoc, bytes, REMOTE);
     } catch (e) {
-      this.log("cannot decrypt", m.doc, e);
+      this.log("cannot apply", m.doc, e);
+      this.broken.add(m.doc);
+      this.emit("error", { path: rec.path, message: `cannot apply ${m.t}: ${(e as Error).message}` });
       return;
     }
-    Y.applyUpdate(st.ydoc, bytes, REMOTE);
+    if (m.t === "snapshot") this.broken.delete(m.doc);
     this.log("remote", rec.path, m.t, m.seq ?? m.upto);
     this.emit("pull", { path: rec.path, size: bytes.length, seq: m.seq ?? m.upto, message: m.t === "snapshot" ? "snapshot" : undefined });
     this.pullDirty.add(m.doc);
@@ -697,7 +728,9 @@ export class SyncEngine {
 
   private async onSynced(doc: string, seq: number): Promise<void> {
     const cur = this.cursors.get(doc);
-    if (cur === undefined || seq >= cur) {
+    if (this.broken.has(doc)) {
+      // keep the cursor
+    } else if (cur === undefined || seq >= cur) {
       this.setCursor(doc, seq);
     } else {
       this.setCursor(doc, seq);
@@ -2006,7 +2039,7 @@ export class SyncEngine {
   private maybeCompact(st: DocState): void {
     const id = st.id;
     const cur = this.cursors.get(id);
-    if (cur === undefined || !this.tr.connected || this.compacting.has(id) || this.pulling.has(id)) return;
+    if (cur === undefined || this.broken.has(id) || !this.tr.connected || this.compacting.has(id) || this.pulling.has(id)) return;
     const since = cur - (this.snapUpto.get(id) ?? 0);
     const threshold = this.o.compactAfter ?? 200;
     const aged = since >= 10 && Date.now() - (this.snapAt.get(id) ?? 0) >= 10 * 60 * 1000;

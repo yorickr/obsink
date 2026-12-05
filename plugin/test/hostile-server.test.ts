@@ -4,6 +4,8 @@ import { Api, fetchHttp } from "../src/http";
 import { unlockVault } from "../src/vault";
 import { SodiumCodec, defaultKdf, deriveMasterKey, randomSalt } from "../src/crypto";
 import { b64enc } from "../src/util";
+import { useCluster } from "./support/cluster";
+import { countingSocket, fileId, indexed, settle, waitFor } from "./support/client";
 
 let srv: Server | null = null;
 
@@ -107,5 +109,28 @@ describe("server-chosen sizes", () => {
     const base = await listen((_req, res) => res.end(Buffer.alloc(2048)));
     const api = new Api(fetchHttp, base, null);
     expect((await api.getBlob("a".repeat(64), 4096)).length).toBe(2048);
+  });
+});
+
+describe("bad update from the server", () => {
+  const cl = useCluster();
+
+  it("bad_update_keeps_cursor_and_blocks_snapshot", async () => {
+    const frames = countingSocket();
+    const a = await cl.client("A", { WebSocketCtor: frames.Ctor, compactAfter: 1 });
+    a.fs.userWrite("bad.md", "text");
+    await waitFor(() => indexed(a, "bad.md"), "indexed");
+    await settle(300);
+    const doc = fileId(a, "bad.md");
+    const eng = a.engine as any;
+    eng.cursors.set(doc, 0);
+    await a.kv.set("cur:" + doc, 0);
+    frames.reset();
+    eng.enqueue({ t: "update", doc, seq: 1, data: b64enc(crypto.getRandomValues(new Uint8Array(64))) });
+    eng.enqueue({ t: "synced", doc, seq: 1 });
+    await settle(500);
+    expect(await a.kv.get("cur:" + doc)).not.toBe(1);
+    expect(eng.cursors.get(doc)).not.toBe(1);
+    expect(frames.sent["snapshot"] ?? 0).toBe(0);
   });
 });

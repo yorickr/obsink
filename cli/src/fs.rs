@@ -196,10 +196,7 @@ impl Root {
         let mode = std::fs::metadata(&target).ok().map(|m| m.permissions());
         let tmp = tmp_name(&dir);
         let res = (|| {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(data)?;
-            f.sync_all()?;
-            drop(f);
+            write_synced(&tmp, data)?;
             if let Some(p) = mode {
                 std::fs::set_permissions(&tmp, p)?;
             }
@@ -306,6 +303,13 @@ fn tmp_name(dir: &Path) -> PathBuf {
     dir.join(format!(".obsink-{:08x}.tmp", rand::random::<u32>()))
 }
 
+/// Creates the file, writes `data`, then calls `sync_all`.
+pub fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
 pub fn stat_of(m: &std::fs::Metadata) -> Stat {
     let mtime_ms = m
         .modified()
@@ -368,6 +372,14 @@ mod tests {
         assert!(os_name_problem("a:b", true).is_some());
         assert!(os_name_problem("ok.md", true).is_none());
         assert!(os_name_problem("CON.md", false).is_none());
+    }
+
+    #[test]
+    fn write_synced_writes_content() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f.bin");
+        write_synced(&p, b"hello").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"hello");
     }
 
     #[test]
