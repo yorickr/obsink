@@ -100,7 +100,7 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => !p.fs.files.has("j.json"), "delete on plugin");
   });
 
-  it("an old copy of a note deleted by the plugin stays deleted when a CLI with no state syncs it", async () => {
+  it("an old copy of a note deleted by the plugin is kept and not uploaded when a CLI with no state syncs it without a terminal", async () => {
     const p = await cl.client("plugin");
     p.fs.userWrite("gone.md", "old text\n");
     await waitFor(() => indexed(p, "gone.md"), "indexed");
@@ -109,7 +109,7 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => sql(cl.server, "select count(*) from files where deleted = 1") === "1", "deleted on the server");
     const cli = await startCli(cl, cl.master, "device_key", { "gone.md": "old text\n" });
     await settle(500);
-    expect(cli.exists("gone.md")).toBe(false);
+    expect(cli.exists("gone.md")).toBe(true);
     expect(p.fs.files.has("gone.md")).toBe(false);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
   });

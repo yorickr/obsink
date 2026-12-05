@@ -161,17 +161,86 @@ fn deleted_on_server(a: &Dev, path: &str, content: &[u8]) {
     a.once();
 }
 
+/// Runs `sync --once` in a pseudo terminal and answers the prompt with `answer`. Returns the output.
+fn once_on_terminal(d: &Dev, answer: &str) -> String {
+    use std::io::Write;
+    let mut c = d.cmd();
+    c.args(["sync", d.folder.path().to_str().unwrap(), "--once", "--yes"]);
+    let line = std::iter::once(c.get_program())
+        .chain(c.get_args())
+        .map(|a| format!("'{}'", a.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut s = std::process::Command::new("script");
+    s.args(["-qec", &line, "/dev/null"]);
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => s.env(k, v),
+            None => s.env_remove(k),
+        };
+    }
+    let mut child = s
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let _ = stdin.write_all(format!("{answer}\n").as_bytes());
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
-fn first_sync_removes_old_copy_of_deleted_note() {
+fn old_copy_of_deleted_file_asks() {
     let (_s, a, b) = pair();
     deleted_on_server(&a, "gone.md", b"old text\n");
     b.write("gone.md", "old text\n");
-    b.once();
-    assert!(!b.exists("gone.md"));
-    b.once();
+    let st = b.once_status(&[]);
+    assert!(st.success());
+    assert_eq!(b.read("gone.md").as_deref(), Some("old text\n"), "stays");
     a.once();
-    assert!(!a.exists("gone.md") && !b.exists("gone.md"));
-    assert_eq!(b.files(), ["keep.md"]);
+    assert!(!a.exists("gone.md"), "not uploaded");
+    let out = b.cmd().arg("status").output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(out.contains("gone.md"), "status lists it: {out}");
+}
+
+#[test]
+fn old_copy_of_deleted_file_answer_no_syncs_as_new_file() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "gone.md", b"old text\n");
+    b.write("gone.md", "old text\n");
+    let out = once_on_terminal(&b, "n");
+    assert!(out.contains("old copy"), "prompt shown: {out}");
+    assert_eq!(b.read("gone.md").as_deref(), Some("old text\n"));
+    a.once();
+    assert_eq!(a.read("gone.md").as_deref(), Some("old text\n"));
+}
+
+#[test]
+fn old_copy_of_deleted_file_answer_yes_removes_it() {
+    let (_s, a, b) = pair();
+    deleted_on_server(&a, "gone.md", b"old text\n");
+    b.write("gone.md", "old text\n");
+    let out = once_on_terminal(&b, "y");
+    assert!(out.contains("old copy"), "prompt shown: {out}");
+    assert!(!b.exists("gone.md"));
+    a.once();
+    assert!(!a.exists("gone.md"));
+}
+
+#[test]
+fn old_copy_of_moved_file_is_removed() {
+    let (_s, a, b) = pair();
+    a.write("old.md", "moved text\n");
+    a.once();
+    std::fs::rename(a.path("old.md"), a.path("new.md")).unwrap();
+    a.once();
+    b.write("old.md", "moved text\n");
+    b.once();
+    assert_eq!(b.files(), ["new.md"]);
 }
 
 #[test]
@@ -205,12 +274,12 @@ fn first_sync_uploads_changed_copy_of_deleted_note() {
 }
 
 #[test]
-fn first_sync_removes_old_copy_of_deleted_blob() {
+fn old_copy_of_deleted_blob_asks() {
     let (_s, a, b) = pair();
     deleted_on_server(&a, "pic.png", b"\x89PNG old picture");
     b.write("pic.png", b"\x89PNG old picture");
     b.once();
-    assert!(!b.exists("pic.png"));
+    assert!(b.exists("pic.png"));
     a.once();
     assert!(!a.exists("pic.png"));
 }
@@ -346,12 +415,19 @@ fn bad_update_keeps_seq_and_blocks_snapshot() {
         rusqlite::params![doc, bad, vec![7u8; 64]],
     )
     .unwrap();
-    db.execute("UPDATE docseq SET seq=?1 WHERE doc_id=?2", rusqlite::params![bad, doc])
-        .unwrap();
+    db.execute(
+        "UPDATE docseq SET seq=?1 WHERE doc_id=?2",
+        rusqlite::params![bad, doc],
+    )
+    .unwrap();
     a.write("n.md", "first\nsecond\n");
     a.once();
     let top: i64 = db
-        .query_row("SELECT max(seq) FROM updates WHERE doc_id=?1", [&doc], |r| r.get(0))
+        .query_row(
+            "SELECT max(seq) FROM updates WHERE doc_id=?1",
+            [&doc],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(top > bad, "a valid update follows the bad one");
 
@@ -361,9 +437,16 @@ fn bad_update_keeps_seq_and_blocks_snapshot() {
     let seq: i64 = st
         .query_row("SELECT seq FROM docs WHERE doc=?1", [&doc], |r| r.get(0))
         .unwrap();
-    assert!(seq < bad, "cursor {seq} must stay before the bad update {bad}");
+    assert!(
+        seq < bad,
+        "cursor {seq} must stay before the bad update {bad}"
+    );
     let snaps: i64 = db
-        .query_row("SELECT count(*) FROM snapshots WHERE doc_id=?1", [&doc], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM snapshots WHERE doc_id=?1",
+            [&doc],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(snaps, 0, "no snapshot for a broken doc");
 }
