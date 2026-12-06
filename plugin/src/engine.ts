@@ -892,6 +892,7 @@ export class SyncEngine {
         await this.persistRec(cur);
       }
       this.indexRev = Math.max(this.indexRev, r.rev);
+      await this.o.kv.set("meta:indexRev", this.indexRev);
       const pf = pluginFileOf(rec.path);
       if (pf?.file === "manifest.json" && !rec.deleted) await this.o.kv.set("prev:" + pf.id, r.rev);
       if (this.pendingIdxVer.get(rec.file) === ver) {
