@@ -49,9 +49,9 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
+        let mut file = opts.open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
     #[cfg(unix)]
@@ -66,10 +66,10 @@ pub struct Config {
     pub dir: PathBuf,
 }
 
-fn not_ready<T>(msg: &str) -> Result<T> {
+fn not_ready<T>(message: &str) -> Result<T> {
     Err(Fatal {
         code: 2,
-        msg: msg.to_string(),
+        msg: message.to_string(),
     }
     .into())
 }
@@ -85,16 +85,16 @@ impl Config {
         self.dir.join("pairing.json")
     }
 
-    pub fn save_pairing(&self, p: &Pairing) -> Result<()> {
+    pub fn save_pairing(&self, pairing: &Pairing) -> Result<()> {
         write_private(
             &self.pairing_path(),
-            serde_json::to_string_pretty(p)?.as_bytes(),
+            serde_json::to_string_pretty(pairing)?.as_bytes(),
         )
     }
 
     pub fn pairing(&self) -> Result<Pairing> {
         match std::fs::read_to_string(self.pairing_path()) {
-            Ok(s) => Ok(serde_json::from_str(&s).context("pairing file is damaged")?),
+            Ok(pairing_json) => Ok(serde_json::from_str(&pairing_json).context("pairing file is damaged")?),
             Err(_) => not_ready("not paired. Run `obsink pair` or `obsink login` first."),
         }
     }
@@ -116,9 +116,9 @@ impl Config {
     /// Stores a secret (`MASTER_KEY`, `DEVICE_KEY`, `REFRESH_TOKEN`) in the keyring,
     /// or in a file with mode 0600 when no keyring exists.
     pub fn store_secret(&self, name: &str, value: &str) -> Result<()> {
-        if let Some(e) = self.keyring_entry(name)
-            && e.set_password(value).is_ok()
-            && e.get_password().ok().as_deref() == Some(value)
+        if let Some(entry) = self.keyring_entry(name)
+            && entry.set_password(value).is_ok()
+            && entry.get_password().ok().as_deref() == Some(value)
         {
             let _ = std::fs::remove_file(self.dir.join(name));
             return Ok(());
@@ -131,21 +131,21 @@ impl Config {
     }
 
     pub fn clear_secret(&self, name: &str) {
-        if let Some(e) = self.keyring_entry(name) {
-            let _ = e.delete_credential();
+        if let Some(entry) = self.keyring_entry(name) {
+            let _ = entry.delete_credential();
         }
         let _ = std::fs::remove_file(self.dir.join(name));
     }
 
     pub fn secret(&self, name: &str) -> Option<String> {
         self.keyring_entry(name)
-            .and_then(|e| e.get_password().ok())
+            .and_then(|entry| entry.get_password().ok())
             .or_else(|| std::fs::read_to_string(self.dir.join(name)).ok())
-            .map(|s| s.trim().to_string())
+            .map(|secret_text| secret_text.trim().to_string())
     }
 
-    pub fn store_master_key(&self, key: &[u8; 32]) -> Result<()> {
-        self.store_secret(MASTER_KEY, &hex::encode(key))
+    pub fn store_master_key(&self, master_key: &[u8; 32]) -> Result<()> {
+        self.store_secret(MASTER_KEY, &hex::encode(master_key))
     }
 
     pub fn vault_pin(&self) -> Option<String> {
@@ -157,11 +157,11 @@ impl Config {
     }
 
     pub fn master_key(&self) -> Result<[u8; 32]> {
-        let Some(h) = self.secret(MASTER_KEY) else {
+        let Some(secret_hex) = self.secret(MASTER_KEY) else {
             return not_ready("not unlocked. Run `obsink unlock` first.");
         };
-        let bytes = hex::decode(h).context("stored key is damaged")?;
-        bytes
+        let key_bytes = hex::decode(secret_hex).context("stored key is damaged")?;
+        key_bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("stored key is damaged"))
     }
@@ -175,10 +175,10 @@ impl Config {
 
     pub fn profiles(&self) -> Vec<(PathBuf, PathBuf)> {
         let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(self.dir.join("state")) {
-            for e in rd.flatten() {
-                if let Ok(s) = std::fs::read_to_string(e.path().join("folder.txt")) {
-                    out.push((PathBuf::from(s.trim()), e.path()));
+        if let Ok(reader) = std::fs::read_dir(self.dir.join("state")) {
+            for entry in reader.flatten() {
+                if let Ok(folder_text) = std::fs::read_to_string(entry.path().join("folder.txt")) {
+                    out.push((PathBuf::from(folder_text.trim()), entry.path()));
                 }
             }
         }
@@ -188,8 +188,8 @@ impl Config {
     pub fn profile_for_path(&self, abs: &Path) -> Option<(PathBuf, PathBuf)> {
         self.profiles()
             .into_iter()
-            .filter(|(f, _)| abs.starts_with(f))
-            .max_by_key(|(f, _)| f.as_os_str().len())
+            .filter(|(folder, _)| abs.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.as_os_str().len())
     }
 }
 
@@ -200,14 +200,14 @@ pub struct Lock {
 /// Takes the folder lock. Returns None when another process holds it.
 pub fn try_lock(dir: &Path) -> Result<Option<Lock>> {
     std::fs::create_dir_all(dir)?;
-    let f = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join("lock"))?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(Lock { _f: f })),
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Lock { _f: file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }

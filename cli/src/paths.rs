@@ -3,12 +3,12 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Debug, PartialEq, Eq)]
 pub struct InvalidPath;
 
-pub fn normalize_path(p: &str) -> Result<String, InvalidPath> {
-    let mut s: String = p.replace('\\', "/").nfc().collect();
-    let mut collapsed = String::with_capacity(s.len());
+pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
+    let mut clean_path: String = path.replace('\\', "/").nfc().collect();
+    let mut collapsed = String::with_capacity(clean_path.len());
     let mut prev_slash = false;
-    for c in s.chars() {
-        if c == '/' {
+    for chr in clean_path.chars() {
+        if chr == '/' {
             if prev_slash {
                 continue;
             }
@@ -16,40 +16,40 @@ pub fn normalize_path(p: &str) -> Result<String, InvalidPath> {
         } else {
             prev_slash = false;
         }
-        collapsed.push(c);
+        collapsed.push(chr);
     }
-    s = collapsed;
-    while let Some(rest) = s.strip_prefix("./") {
-        s = rest.to_string();
+    clean_path = collapsed;
+    while let Some(rest) = clean_path.strip_prefix("./") {
+        clean_path = rest.to_string();
     }
-    let s = s.trim_start_matches('/').trim_end_matches('/').to_string();
-    if s.is_empty() || s.split('/').any(|x| x.is_empty() || x == ".." || x == ".") {
+    let clean_path = clean_path.trim_start_matches('/').trim_end_matches('/').to_string();
+    if clean_path.is_empty() || clean_path.split('/').any(|x| x.is_empty() || x == ".." || x == ".") {
         return Err(InvalidPath);
     }
-    Ok(s)
+    Ok(clean_path)
 }
 
-pub fn fold_path(p: &str) -> String {
-    match normalize_path(p) {
-        Ok(n) => n.to_lowercase().nfc().collect(),
-        Err(_) => p.to_lowercase().nfc().collect(),
+pub fn fold_path(path: &str) -> String {
+    match normalize_path(path) {
+        Ok(normal) => normal.to_lowercase().nfc().collect(),
+        Err(_) => path.to_lowercase().nfc().collect(),
     }
 }
 
-pub fn ext_of(p: &str) -> String {
-    let base = base_of(p);
+pub fn ext_of(path: &str) -> String {
+    let base = base_of(path);
     match base.rfind('.') {
         Some(i) if i > 0 => base[i + 1..].to_lowercase(),
         _ => String::new(),
     }
 }
 
-pub fn dir_of(p: &str) -> &str {
-    p.rfind('/').map_or("", |i| &p[..i])
+pub fn dir_of(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
 }
 
-pub fn base_of(p: &str) -> &str {
-    &p[p.rfind('/').map_or(0, |i| i + 1)..]
+pub fn base_of(path: &str) -> &str {
+    &path[path.rfind('/').map_or(0, |i| i + 1)..]
 }
 
 #[cfg(test)]

@@ -36,19 +36,19 @@ pub fn is_editor_temp(name: &str) -> bool {
 }
 
 pub fn classify(raw: &str) -> Option<Classified> {
-    let p = normalize_path(raw).ok()?;
-    let segs: Vec<&str> = p.split('/').collect();
+    let path = normalize_path(raw).ok()?;
+    let segs: Vec<&str> = path.split('/').collect();
     let name = *segs.last()?;
     if is_editor_temp(name) {
         return None;
     }
     if segs[0] == ".obsidian" {
-        return classify_config(&p, &segs);
+        return classify_config(&path, &segs);
     }
-    if segs.iter().any(|s| s.starts_with('.')) {
+    if segs.iter().any(|segment| segment.starts_with('.')) {
         return None;
     }
-    Some(match ext_of(&p).as_str() {
+    Some(match ext_of(&path).as_str() {
         "md" => Classified {
             ftype: FileType::Note,
             format: Some(Format::Md),
@@ -72,12 +72,12 @@ pub fn classify(raw: &str) -> Option<Classified> {
     })
 }
 
-fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
-    if PER_DEVICE.contains(&p) || p.starts_with(".obsidian/cache/") {
+fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
+    if PER_DEVICE.contains(&path) || path.starts_with(".obsidian/cache/") {
         return None;
     }
-    let ext = ext_of(p);
-    let cfg = |format| {
+    let ext = ext_of(path);
+    let config = |format| {
         Some(Classified {
             ftype: FileType::Config,
             format: Some(format),
@@ -90,12 +90,12 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
         }
         if segs[3..segs.len() - 1]
             .iter()
-            .any(|s| PLUGIN_SKIP_DIRS.contains(s))
+            .any(|segment| PLUGIN_SKIP_DIRS.contains(segment))
         {
             return None;
         }
         return if segs[3..].join("/") == "data.json" {
-            cfg(Format::Json)
+            config(Format::Json)
         } else {
             Some(Classified {
                 ftype: FileType::Blob,
@@ -104,31 +104,31 @@ fn classify_config(p: &str, segs: &[&str]) -> Option<Classified> {
         };
     }
     if segs.len() == 2 && ext == "json" {
-        return cfg(Format::Json);
+        return config(Format::Json);
     }
     if matches!(segs.get(1), Some(&"snippets") | Some(&"themes")) && ext == "css" {
-        return cfg(Format::Text);
+        return config(Format::Text);
     }
     if segs.get(1) == Some(&"themes") && ext == "json" {
-        return cfg(Format::Json);
+        return config(Format::Json);
     }
     None
 }
 
 /// Type for a local file of the given size. Big text-like files become blobs.
 pub fn classify_sized(raw: &str, size: u64) -> Option<Classified> {
-    let c = classify(raw)?;
+    let classified = classify(raw)?;
     if size > PLUGIN_FILE_MAX && raw.starts_with(".obsidian/plugins/") {
         return None;
     }
-    if size > MAX_DOC_BYTES && matches!(c.ftype, FileType::Note | FileType::Canvas | FileType::Data)
+    if size > MAX_DOC_BYTES && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data)
     {
         return Some(Classified {
             ftype: FileType::Blob,
             format: None,
         });
     }
-    Some(c)
+    Some(classified)
 }
 
 pub fn format_for(path: &str, ftype: FileType) -> Option<Format> {

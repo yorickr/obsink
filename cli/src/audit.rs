@@ -31,15 +31,15 @@ pub struct Fields {
     pub app: Option<String>,
 }
 
-fn clip(s: Option<String>) -> Option<String> {
-    s.map(|s| s.chars().take(FIELD_MAX).collect())
+fn clip(field_text: Option<String>) -> Option<String> {
+    field_text.map(|field_text| field_text.chars().take(FIELD_MAX).collect())
 }
 
-pub fn seal(codec: &Codec, mut f: Fields) -> String {
-    f.path = clip(f.path);
-    f.message = clip(f.message);
-    f.app = clip(f.app);
-    let body = serde_json::to_vec(&f).expect("serializable");
+pub fn seal(codec: &Codec, mut file: Fields) -> String {
+    file.path = clip(file.path);
+    file.message = clip(file.message);
+    file.app = clip(file.app);
+    let body = serde_json::to_vec(&file).expect("serializable");
     b64e(&codec.seal(Kind::Audit, AUDIT_ID, &body))
 }
 
@@ -66,7 +66,7 @@ pub struct Entry {
 pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) -> Vec<Entry> {
     let names: HashMap<&str, &str> = devices
         .iter()
-        .map(|d| (d.id.as_str(), d.name.as_str()))
+        .map(|dir| (dir.id.as_str(), dir.name.as_str()))
         .collect();
     let name_of = |id: &str| {
         names
@@ -74,79 +74,79 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
             .map_or_else(|| id.to_string(), |n| n.to_string())
     };
     let mut writer: HashMap<String, String> = HashMap::new();
-    for r in &rows {
-        if r.kind == "index_put"
-            && let Some(doc) = &r.doc
+    for row in &rows {
+        if row.kind == "index_put"
+            && let Some(doc) = &row.doc
         {
-            writer.insert(doc.clone(), r.device.clone());
+            writer.insert(doc.clone(), row.device.clone());
         }
     }
     rows.into_iter()
-        .map(|r| {
-            let mut e = Entry {
-                id: r.id,
-                time: r.time,
-                device_name: name_of(&r.device),
-                device: r.device,
-                kind: r.kind,
-                doc: r.doc,
-                seq: r.seq,
-                size: r.size,
+        .map(|row| {
+            let mut entry = Entry {
+                id: row.id,
+                time: row.time,
+                device_name: name_of(&row.device),
+                device: row.device,
+                kind: row.kind,
+                doc: row.doc,
+                seq: row.seq,
+                size: row.size,
                 ..Entry::default()
             };
-            if let Some(p) = r.payload {
-                let opened = b64d(&p)
+            if let Some(pth) = row.payload {
+                let opened = b64d(&pth)
                     .ok()
                     .and_then(|raw| codec.open(Kind::Audit, AUDIT_ID, &raw).ok())
                     .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
                 match opened {
-                    Some(v) => {
-                        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-                        let n = |k: &str| v.get(k).and_then(Value::as_i64);
-                        e.path = s("path");
-                        e.message = s("message");
-                        e.doc = s("doc").or(e.doc);
-                        e.seq = n("seq").or(e.seq);
-                        e.upto = n("upto");
-                        e.other = s("other");
-                        e.app = s("app");
-                        e.other_device = e
+                    Some(value) => {
+                        let string_field = |field_name: &str| value.get(field_name).and_then(Value::as_str).map(str::to_string);
+                        let n = |field_name: &str| value.get(field_name).and_then(Value::as_i64);
+                        entry.path = string_field("path");
+                        entry.message = string_field("message");
+                        entry.doc = string_field("doc").or(entry.doc);
+                        entry.seq = n("seq").or(entry.seq);
+                        entry.upto = n("upto");
+                        entry.other = string_field("other");
+                        entry.app = string_field("app");
+                        entry.other_device = entry
                             .other
                             .as_ref()
-                            .and_then(|o| writer.get(o))
-                            .map(|d| name_of(d));
+                            .and_then(|out| writer.get(out))
+                            .map(|dir| name_of(dir));
                     }
-                    None => e.unreadable = true,
+                    None => entry.unreadable = true,
                 }
             }
-            e
+            entry
         })
         .collect()
 }
 
-pub fn line(e: &Entry) -> String {
-    let mut parts = vec![fmt_utc(e.time), e.device_name.clone(), e.kind.clone()];
-    if let Some(p) = &e.path {
-        parts.push(p.clone());
-    } else if let Some(d) = &e.doc {
-        parts.push(d.clone());
+pub fn line(entry: &Entry) -> String {
+    let mut parts = vec![fmt_utc(entry.time), entry.device_name.clone(), entry.kind.clone()];
+    if let Some(entry_path) = &entry.path {
+        parts.push(entry_path.clone());
+    } else if let Some(doc_id) = &entry.doc {
+        parts.push(doc_id.clone());
     }
-    if let Some(s) = e.seq {
-        parts.push(format!("seq {s}"));
+    if let Some(seq) = entry.seq {
+        parts.push(format!("seq {seq}"));
     }
-    if let Some(u) = e.upto {
-        parts.push(format!("upto {u}"));
+    if let Some(upto) = entry.upto {
+        parts.push(format!("upto {upto}"));
     }
-    if let Some(s) = e.size {
-        parts.push(format!("{s} bytes"));
+    if let Some(size) = entry.size {
+        parts.push(format!("{size} bytes"));
     }
-    if let Some(m) = &e.message {
-        parts.push(m.clone());
+    if let Some(message) = &entry.message {
+        parts.push(message.clone());
     }
-    if let Some(o) = &e.other_device {
-        parts.push(format!("other device {o}"));
+    if let Some(other_device) = &entry.other_device {
+        parts.push(format!("other device {other_device}"));
     }
-    if e.unreadable {
+    if entry.unreadable {
         parts.push("(cannot decrypt)".into());
     }
     parts.join("  ")

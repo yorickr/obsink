@@ -14,16 +14,16 @@ use obsink_protocol::routes;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-pub fn b64e(d: &[u8]) -> String {
-    B64.encode(d)
+pub fn b64e(raw_bytes: &[u8]) -> String {
+    B64.encode(raw_bytes)
 }
 
-pub fn b64d(s: &str) -> Result<Vec<u8>> {
-    Ok(B64.decode(s)?)
+pub fn b64d(encoded_text: &str) -> Result<Vec<u8>> {
+    Ok(B64.decode(encoded_text)?)
 }
 
-fn msg_id(m: &ServerMsg) -> Option<&str> {
-    match m {
+fn msg_id(message: &ServerMsg) -> Option<&str> {
+    match message {
         ServerMsg::Ack { id, .. }
         | ServerMsg::Reject { id, .. }
         | ServerMsg::Versions { id, .. }
@@ -57,7 +57,7 @@ pub enum Event {
 type IndexWaiter = oneshot::Sender<(i64, Vec<Entry>)>;
 
 pub struct Conn {
-    tx: mpsc::UnboundedSender<String>,
+    outbound: mpsc::UnboundedSender<String>,
     waiters: Mutex<HashMap<String, oneshot::Sender<ServerMsg>>>,
     pulls: Mutex<HashMap<String, Collector>>,
     index_waiter: Mutex<Option<IndexWaiter>>,
@@ -65,9 +65,9 @@ pub struct Conn {
 }
 
 impl Conn {
-    fn new(tx: mpsc::UnboundedSender<String>) -> Conn {
+    fn new(sender: mpsc::UnboundedSender<String>) -> Conn {
         Conn {
-            tx,
+            outbound: sender,
             waiters: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
             index_waiter: Mutex::new(None),
@@ -75,9 +75,9 @@ impl Conn {
         }
     }
 
-    fn send_raw(&self, m: &ClientMsg) -> bool {
-        self.tx
-            .send(serde_json::to_string(m).expect("serializable"))
+    fn send_raw(&self, message: &ClientMsg) -> bool {
+        self.outbound
+            .send(serde_json::to_string(message).expect("serializable"))
             .is_ok()
     }
 
@@ -89,14 +89,14 @@ impl Conn {
 
     pub async fn request(&self, build: impl FnOnce(String) -> ClientMsg) -> Result<ServerMsg> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
-        let (tx, rx) = oneshot::channel();
-        self.waiters.lock().unwrap().insert(id.clone(), tx);
+        let (sender, receiver) = oneshot::channel();
+        self.waiters.lock().unwrap().insert(id.clone(), sender);
         if !self.send_raw(&build(id.clone())) {
             self.waiters.lock().unwrap().remove(&id);
             bail!("offline");
         }
-        match tokio::time::timeout(Duration::from_secs(60), rx).await {
-            Ok(Ok(m)) => Ok(m),
+        match tokio::time::timeout(Duration::from_secs(60), receiver).await {
+            Ok(Ok(message)) => Ok(message),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => {
                 self.waiters.lock().unwrap().remove(&id);
@@ -106,25 +106,25 @@ impl Conn {
     }
 
     pub async fn index_pull(&self, after: i64) -> Result<(i64, Vec<Entry>)> {
-        let (tx, rx) = oneshot::channel();
-        *self.index_waiter.lock().unwrap() = Some(tx);
+        let (sender, receiver) = oneshot::channel();
+        *self.index_waiter.lock().unwrap() = Some(sender);
         if !self.send_raw(&ClientMsg::IndexPull { after }) {
             bail!("offline");
         }
-        match tokio::time::timeout(Duration::from_secs(60), rx).await {
-            Ok(Ok(r)) => Ok(r),
+        match tokio::time::timeout(Duration::from_secs(60), receiver).await {
+            Ok(Ok(pulled)) => Ok(pulled),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => bail!("index pull timed out"),
         }
     }
 
     pub async fn pull(&self, doc: &str, after: i64) -> Result<PullResult> {
-        let (tx, rx) = oneshot::channel();
+        let (sender, receiver) = oneshot::channel();
         self.pulls.lock().unwrap().insert(
             doc.to_string(),
             Collector {
                 res: PullResult::default(),
-                done: Some(tx),
+                done: Some(sender),
             },
         );
         if !self.send_raw(&ClientMsg::Pull {
@@ -134,8 +134,8 @@ impl Conn {
             self.pulls.lock().unwrap().remove(doc);
             bail!("offline");
         }
-        match tokio::time::timeout(Duration::from_secs(120), rx).await {
-            Ok(Ok(r)) => Ok(r),
+        match tokio::time::timeout(Duration::from_secs(120), receiver).await {
+            Ok(Ok(reader)) => Ok(reader),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => {
                 self.pulls.lock().unwrap().remove(doc);
@@ -145,19 +145,19 @@ impl Conn {
     }
 
     pub fn is_open(&self) -> bool {
-        !self.tx.is_closed()
+        !self.outbound.is_closed()
     }
 
     /// Returns the message when nobody on the connection side claims it.
-    fn route(&self, m: ServerMsg) -> Option<ServerMsg> {
-        if let Some(id) = msg_id(&m) {
+    fn route(&self, message: ServerMsg) -> Option<ServerMsg> {
+        if let Some(id) = msg_id(&message) {
             if let Some(w) = self.waiters.lock().unwrap().remove(id) {
-                let _ = w.send(m);
+                let _ = w.send(message);
                 return None;
             }
-            return Some(m);
+            return Some(message);
         }
-        match m {
+        match message {
             ServerMsg::Index { rev, entries } => {
                 if let Some(w) = self.index_waiter.lock().unwrap().take() {
                     let _ = w.send((rev, entries));
@@ -167,26 +167,26 @@ impl Conn {
             }
             ServerMsg::Update { doc, seq, data } => {
                 let mut pulls = self.pulls.lock().unwrap();
-                if let Some(c) = pulls.get_mut(&doc) {
-                    c.res.updates.push((seq, data));
+                if let Some(collector) = pulls.get_mut(&doc) {
+                    collector.res.updates.push((seq, data));
                     return None;
                 }
                 Some(ServerMsg::Update { doc, seq, data })
             }
             ServerMsg::Snapshot { doc, upto, data } => {
                 let mut pulls = self.pulls.lock().unwrap();
-                if let Some(c) = pulls.get_mut(&doc) {
-                    c.res.snapshot = Some((upto, data));
+                if let Some(collector) = pulls.get_mut(&doc) {
+                    collector.res.snapshot = Some((upto, data));
                     return None;
                 }
                 Some(ServerMsg::Snapshot { doc, upto, data })
             }
             ServerMsg::Synced { doc, seq } => {
                 let mut pulls = self.pulls.lock().unwrap();
-                if let Some(mut c) = pulls.remove(&doc) {
-                    c.res.synced_seq = seq;
-                    if let Some(d) = c.done.take() {
-                        let _ = d.send(c.res);
+                if let Some(mut collector) = pulls.remove(&doc) {
+                    collector.res.synced_seq = seq;
+                    if let Some(dir) = collector.done.take() {
+                        let _ = dir.send(collector.res);
                     }
                     return None;
                 }
@@ -198,15 +198,15 @@ impl Conn {
 }
 
 pub fn ws_url(base: &str) -> String {
-    let b = base.trim_end_matches('/');
-    let b = if let Some(r) = b.strip_prefix("https://") {
-        format!("wss://{r}")
-    } else if let Some(r) = b.strip_prefix("http://") {
-        format!("ws://{r}")
+    let trimmed = base.trim_end_matches('/');
+    let trimmed = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
     } else {
-        b.to_string()
+        trimmed.to_string()
     };
-    format!("{b}{}", routes::WS)
+    format!("{trimmed}{}", routes::WS)
 }
 
 pub fn backoff(attempt: u32) -> Duration {
@@ -217,6 +217,148 @@ pub fn backoff(attempt: u32) -> Duration {
 
 pub const PING_EVERY: Duration = Duration::from_secs(25);
 pub const PONG_WITHIN: Duration = Duration::from_secs(10);
+
+fn debug_msg(args: std::fmt::Arguments) {
+    tracing::debug!("{args}");
+}
+
+enum Exit {
+    Lost(String),
+    Stopped,
+}
+
+/// One open, authenticated WebSocket with its timers.
+struct Link<'a> {
+    ws: Socket,
+    conn: Arc<Conn>,
+    out_rx: mpsc::UnboundedReceiver<String>,
+    refresh_at: tokio::time::Instant,
+    pong_deadline: Option<tokio::time::Instant>,
+    auth: &'a crate::auth::Auth,
+    events: &'a mpsc::UnboundedSender<Event>,
+}
+
+impl Link<'_> {
+    async fn send_text(&mut self, frame_text: String) -> Result<(), String> {
+        self.ws
+            .send(Message::text(frame_text))
+            .await
+            .map_err(|_| "send failed".to_string())
+    }
+
+    async fn refresh(&mut self) -> Result<(), String> {
+        match tokio::time::timeout(Duration::from_secs(20), self.auth.fresh()).await {
+            Ok(Ok(session)) => {
+                self.refresh_at = session.refresh_at;
+                let message = ClientMsg::Reauth {
+                    session: session.token,
+                };
+                self.send_text(serde_json::to_string(&message).unwrap()).await
+            }
+            outcome => {
+                let reason = match outcome {
+                    Err(error) => error.to_string(),
+                    Ok(result) => format!("{:#}", result.unwrap_err()),
+                };
+                tracing::warn!("session refresh failed: {reason}");
+                self.refresh_at = tokio::time::Instant::now() + Duration::from_secs(5);
+                Ok(())
+            }
+        }
+    }
+
+    fn on_text(&mut self, frame_text: &str) {
+        match serde_json::from_str::<ServerMsg>(frame_text) {
+            Ok(ServerMsg::Pong) => self.pong_deadline = None,
+            Ok(ServerMsg::Reauthed { .. }) => debug_msg(format_args!("session refreshed")),
+            Ok(message) => {
+                if let Some(message) = self.conn.route(message) {
+                    let _ = self.events.send(Event::Server(message));
+                }
+            }
+            Err(error) => debug_msg(format_args!("bad frame: {error}")),
+        }
+    }
+
+    fn on_incoming(
+        &mut self,
+        incoming: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+    ) -> Result<(), String> {
+        match incoming {
+            Some(Ok(Message::Text(frame_text))) => {
+                self.on_text(&frame_text);
+                Ok(())
+            }
+            Some(Ok(Message::Close(_))) | None => Err("closed by server".to_string()),
+            Some(Ok(_)) => Ok(()),
+            Some(Err(error)) => Err(error.to_string()),
+        }
+    }
+
+    async fn run(&mut self, stop: &mut tokio::sync::watch::Receiver<bool>) -> Exit {
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+        loop {
+            let deadline = async {
+                match self.pong_deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let step = tokio::select! {
+                _ = stop.changed() => return Exit::Stopped,
+                _ = ping.tick() => {
+                    self.pong_deadline.get_or_insert(tokio::time::Instant::now() + PONG_WITHIN);
+                    self.send_text(serde_json::to_string(&ClientMsg::Ping).unwrap()).await
+                }
+                _ = deadline => Err("no pong".to_string()),
+                _ = tokio::time::sleep_until(self.refresh_at) => self.refresh().await,
+                out = self.out_rx.recv() => match out {
+                    Some(frame_text) => self.send_text(frame_text).await,
+                    None => Err("closed".to_string()),
+                },
+                incoming = self.ws.next() => self.on_incoming(incoming),
+            };
+            if let Err(reason) = step {
+                return Exit::Lost(reason);
+            }
+        }
+    }
+}
+
+/// Runs one connection until it is lost or `stop` fires. Returns false when stopped.
+async fn serve_link(
+    connected: (Socket, i64, String, tokio::time::Instant),
+    auth: &crate::auth::Auth,
+    events: &mpsc::UnboundedSender<Event>,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    let (ws, rev, epoch, refresh_at) = connected;
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+    let connection = Arc::new(Conn::new(out_tx));
+    let _ = events.send(Event::Connected(connection.clone(), rev, epoch));
+    let mut link = Link {
+        ws,
+        conn: connection.clone(),
+        out_rx,
+        refresh_at,
+        pong_deadline: None,
+        auth,
+        events,
+    };
+    let exit = link.run(stop).await;
+    if matches!(exit, Exit::Stopped) {
+        let _ = link.ws.close(None).await;
+    }
+    connection.fail_all();
+    let _ = events.send(Event::Disconnected);
+    match exit {
+        Exit::Stopped => false,
+        Exit::Lost(reason) => {
+            tracing::info!("connection lost: {reason}");
+            true
+        }
+    }
+}
 
 /// Keeps one authenticated WebSocket open. Reports what happens as events. Stops when `stop` fires.
 pub async fn run_connection(
@@ -233,83 +375,25 @@ pub async fn run_connection(
             return;
         }
         let connect = tokio::select! {
-            r = connect_and_auth(&url, &auth, fresh) => r,
+            res = connect_and_auth(&url, &auth, fresh) => res,
             _ = stop.changed() => return,
         };
         match connect {
-            Ok((mut ws, rev, epoch, mut refresh_at)) => {
+            Ok(connected) => {
                 attempt = 0;
                 fresh = false;
-                let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-                let conn = Arc::new(Conn::new(out_tx));
-                let _ = events.send(Event::Connected(conn.clone(), rev, epoch));
-                let mut ping =
-                    tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
-                let mut pong_deadline: Option<tokio::time::Instant> = None;
-                let reason = loop {
-                    let deadline = async {
-                        match pong_deadline {
-                            Some(d) => tokio::time::sleep_until(d).await,
-                            None => std::future::pending::<()>().await,
-                        }
-                    };
-                    tokio::select! {
-                        _ = stop.changed() => {
-                            let _ = ws.close(None).await;
-                            conn.fail_all();
-                            let _ = events.send(Event::Disconnected);
-                            return;
-                        }
-                        _ = ping.tick() => {
-                            if ws.send(Message::text(serde_json::to_string(&ClientMsg::Ping).unwrap())).await.is_err() { break "send failed".to_string(); }
-                            pong_deadline.get_or_insert(tokio::time::Instant::now() + PONG_WITHIN);
-                        }
-                        _ = deadline => break "no pong".to_string(),
-                        _ = tokio::time::sleep_until(refresh_at) => {
-                            match tokio::time::timeout(Duration::from_secs(20), auth.fresh()).await {
-                                Ok(Ok(s)) => {
-                                    refresh_at = s.refresh_at;
-                                    let m = serde_json::to_string(&ClientMsg::Reauth { session: s.token }).unwrap();
-                                    if ws.send(Message::text(m)).await.is_err() { break "send failed".to_string(); }
-                                }
-                                r => {
-                                    tracing::warn!("session refresh failed: {}", r.map_or_else(|e| e.to_string(), |r| format!("{:#}", r.unwrap_err())));
-                                    refresh_at = tokio::time::Instant::now() + Duration::from_secs(5);
-                                }
-                            }
-                        }
-                        out = out_rx.recv() => {
-                            let Some(text) = out else { break "closed".to_string() };
-                            if ws.send(Message::text(text)).await.is_err() { break "send failed".to_string(); }
-                        }
-                        incoming = ws.next() => {
-                            match incoming {
-                                Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(&t) {
-                                    Ok(ServerMsg::Pong) => pong_deadline = None,
-                                    Ok(ServerMsg::Reauthed { .. }) => tracing::debug!("session refreshed"),
-                                    Ok(m) => if let Some(m) = conn.route(m) { let _ = events.send(Event::Server(m)); },
-                                    Err(e) => tracing::debug!("bad frame: {e}"),
-                                },
-                                Some(Ok(Message::Close(_))) | None => break "closed by server".to_string(),
-                                Some(Ok(_)) => {}
-                                Some(Err(e)) => break e.to_string(),
-                            }
-                        }
-                    }
-                };
-                tracing::info!("connection lost: {reason}");
-                conn.fail_all();
-                drop(out_rx);
-                let _ = events.send(Event::Disconnected);
+                if !serve_link(connected, &auth, &events, &mut stop).await {
+                    return;
+                }
             }
-            Err(e) => {
-                let _ = events.send(Event::ConnectFailed(format!("{e:#}")));
+            Err(error) => {
+                let _ = events.send(Event::ConnectFailed(format!("{error:#}")));
                 attempt += 1;
                 fresh = true;
             }
         }
         let wait = backoff(attempt);
-        tracing::debug!(?wait, "reconnecting");
+        debug_msg(format_args!("reconnecting in {wait:?}"));
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
             _ = stop.changed() => return,
@@ -317,15 +401,15 @@ pub async fn run_connection(
     }
 }
 
-type Ws =
+type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_and_auth(
     url: &str,
     auth: &crate::auth::Auth,
     fresh: bool,
-) -> Result<(Ws, i64, String, tokio::time::Instant)> {
-    let s = if fresh {
+) -> Result<(Socket, i64, String, tokio::time::Instant)> {
+    let logged_in = if fresh {
         auth.fresh().await?
     } else {
         auth.session().await?
@@ -337,21 +421,21 @@ async fn connect_and_auth(
     .await
     .map_err(|_| anyhow!("connect timed out"))??;
     ws.send(Message::text(serde_json::to_string(&ClientMsg::Auth {
-        session: s.token,
+        session: logged_in.token,
     })?))
     .await?;
-    let first = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(m) = ws.next().await {
-            if let Message::Text(t) = m? {
-                return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&t)?);
+    let welcome = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(message) = ws.next().await {
+            if let Message::Text(frame_text) = message? {
+                return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&frame_text)?);
             }
         }
         bail!("closed before ready (bad session?)")
     })
     .await
     .map_err(|_| anyhow!("no ready from server"))??;
-    match first {
-        ServerMsg::Ready { rev, epoch } => Ok((ws, rev, epoch, s.refresh_at)),
+    match welcome {
+        ServerMsg::Ready { rev, epoch } => Ok((ws, rev, epoch, logged_in.refresh_at)),
         other => bail!("unexpected first frame: {other:?}"),
     }
 }
@@ -377,25 +461,25 @@ impl Api {
     /// Sends with the current session. On 401 it logs in again and retries one time.
     async fn call(
         &self,
-        m: reqwest::Method,
+        method: reqwest::Method,
         path: &str,
         build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
         let mut fresh = false;
         loop {
-            let mut r = build(
+            let mut response = build(
                 self.http
-                    .request(m.clone(), format!("{}{}", self.base, path)),
+                    .request(method.clone(), format!("{}{}", self.base, path)),
             );
-            if let Some(a) = &self.auth {
-                let s = if fresh {
-                    a.fresh().await?
+            if let Some(provider) = &self.auth {
+                let session_token = if fresh {
+                    provider.fresh().await?
                 } else {
-                    a.session().await?
+                    provider.session().await?
                 };
-                r = r.bearer_auth(s.token);
+                response = response.bearer_auth(session_token.token);
             }
-            let resp = r.send().await?;
+            let resp = response.send().await?;
             if resp.status() == 401 && self.auth.is_some() && !fresh {
                 fresh = true;
                 continue;
@@ -404,16 +488,16 @@ impl Api {
         }
     }
 
-    async fn req(&self, m: reqwest::Method, path: &str) -> Result<reqwest::Response> {
-        self.call(m, path, |r| r).await
+    async fn req(&self, method: reqwest::Method, path: &str) -> Result<reqwest::Response> {
+        self.call(method, path, |response| response).await
     }
 
     pub async fn auth_config(&self) -> Result<AuthConfig> {
-        let r = self.req(reqwest::Method::GET, routes::AUTH_CONFIG).await?;
-        if r.status() != 200 {
-            bail!("auth config request failed ({})", r.status());
+        let response = self.req(reqwest::Method::GET, routes::AUTH_CONFIG).await?;
+        if response.status() != 200 {
+            bail!("auth config request failed ({})", response.status());
         }
-        Ok(r.json().await?)
+        Ok(response.json().await?)
     }
 
     pub async fn pair(&self, code: &str, name: &str, pubkey: &str) -> Result<PairResp> {
@@ -422,21 +506,21 @@ impl Api {
             name: name.to_string(),
             pubkey: pubkey.to_string(),
         };
-        let r = self
-            .call(reqwest::Method::POST, routes::PAIR, |r| r.json(&body))
+        let response = self
+            .call(reqwest::Method::POST, routes::PAIR, |response| response.json(&body))
             .await?;
-        if r.status() != 200 {
-            bail!("pairing failed ({})", r.status());
+        if response.status() != 200 {
+            bail!("pairing failed ({})", response.status());
         }
-        Ok(r.json().await?)
+        Ok(response.json().await?)
     }
 
     pub async fn get_vault(&self) -> Result<VaultInfo> {
-        let r = self.req(reqwest::Method::GET, routes::VAULT).await?;
-        if r.status() != 200 {
-            bail!("vault request failed ({})", r.status());
+        let response = self.req(reqwest::Method::GET, routes::VAULT).await?;
+        if response.status() != 200 {
+            bail!("vault request failed ({})", response.status());
         }
-        Ok(r.json().await?)
+        Ok(response.json().await?)
     }
 
     pub async fn put_vault(&self, salt: &str, kdf: KdfParams, key_check: &str) -> Result<bool> {
@@ -445,35 +529,35 @@ impl Api {
             kdf,
             key_check: key_check.to_string(),
         };
-        let r = self
-            .call(reqwest::Method::PUT, routes::VAULT, |r| r.json(&body))
+        let response = self
+            .call(reqwest::Method::PUT, routes::VAULT, |response| response.json(&body))
             .await?;
-        match r.status().as_u16() {
+        match response.status().as_u16() {
             204 => Ok(true),
             409 => Ok(false),
-            s => bail!("vault init failed ({s})"),
+            text => bail!("vault init failed ({text})"),
         }
     }
 
-    pub async fn blob_exists(&self, hash: &str) -> Result<bool> {
+    pub async fn blob_exists(&self, content_hash: &str) -> Result<bool> {
         Ok(self
-            .req(reqwest::Method::HEAD, &routes::blob(hash))
+            .req(reqwest::Method::HEAD, &routes::blob(content_hash))
             .await?
             .status()
             == 200)
     }
 
-    pub async fn put_blob(&self, hash: &str, data: bytes::Bytes) -> Result<()> {
-        if self.blob_exists(hash).await? {
+    pub async fn put_blob(&self, content_hash: &str, data: bytes::Bytes) -> Result<()> {
+        if self.blob_exists(content_hash).await? {
             return Ok(());
         }
-        let r = self
-            .call(reqwest::Method::PUT, &routes::blob(hash), |r| {
-                r.body(data.clone())
+        let response = self
+            .call(reqwest::Method::PUT, &routes::blob(content_hash), |response| {
+                response.body(data.clone())
             })
             .await?;
-        if r.status() != 204 {
-            bail!("blob upload failed ({})", r.status());
+        if response.status() != 204 {
+            bail!("blob upload failed ({})", response.status());
         }
         Ok(())
     }
@@ -481,20 +565,20 @@ impl Api {
     /// Downloads into one buffer. Waits for memory budget (in KiB) before it reads the body.
     pub async fn get_blob_budgeted(
         &self,
-        hash: &str,
+        content_hash: &str,
         budget: &Arc<tokio::sync::Semaphore>,
         max_kb: usize,
     ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)> {
-        let mut r = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
-        if r.status() != 200 {
-            bail!("blob download failed ({})", r.status());
+        let mut response = self.req(reqwest::Method::GET, &routes::blob(content_hash)).await?;
+        if response.status() != 200 {
+            bail!("blob download failed ({})", response.status());
         }
         let limit = MAX_BLOB_BYTES;
-        let len = blob_len(&r)?;
-        let kb = (len / 1024 + 1).min(max_kb) as u32;
-        let permit = budget.clone().acquire_many_owned(kb).await?;
+        let len = blob_len(&response)?;
+        let key_b = (len / 1024 + 1).min(max_kb) as u32;
+        let permit = budget.clone().acquire_many_owned(key_b).await?;
         let mut out = Vec::with_capacity(len);
-        while let Some(chunk) = r.chunk().await? {
+        while let Some(chunk) = response.chunk().await? {
             if out.len() + chunk.len() > limit {
                 bail!("blob is larger than {limit} bytes");
             }
@@ -503,15 +587,15 @@ impl Api {
         Ok((out, permit))
     }
 
-    pub async fn get_blob(&self, hash: &str) -> Result<Vec<u8>> {
-        let mut r = self.req(reqwest::Method::GET, &routes::blob(hash)).await?;
-        if r.status() != 200 {
-            bail!("blob download failed ({})", r.status());
+    pub async fn get_blob(&self, content_hash: &str) -> Result<Vec<u8>> {
+        let mut response = self.req(reqwest::Method::GET, &routes::blob(content_hash)).await?;
+        if response.status() != 200 {
+            bail!("blob download failed ({})", response.status());
         }
         let limit = MAX_BLOB_BYTES;
-        let len = blob_len(&r)?;
+        let len = blob_len(&response)?;
         let mut out = Vec::with_capacity(len);
-        while let Some(chunk) = r.chunk().await? {
+        while let Some(chunk) = response.chunk().await? {
             if out.len() + chunk.len() > limit {
                 bail!("blob is larger than {limit} bytes");
             }
@@ -525,8 +609,8 @@ impl Api {
 pub const MAX_BLOB_BYTES: usize = obsink_protocol::http::MAX_BLOB_BYTES + crate::crypto::OVERHEAD;
 
 /// The size of the body from `content-length`. A response without it is refused, so the memory budget uses the real size.
-fn blob_len(r: &reqwest::Response) -> Result<usize> {
-    let Some(len) = r.content_length() else {
+fn blob_len(response: &reqwest::Response) -> Result<usize> {
+    let Some(len) = response.content_length() else {
         bail!("blob response has no content-length");
     };
     let len = len as usize;
@@ -557,13 +641,13 @@ mod tests {
     #[tokio::test]
     async fn pull_collects_and_routes() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let conn = Arc::new(Conn::new(tx));
-        let c2 = conn.clone();
-        let h = tokio::spawn(async move { c2.pull("d1", 0).await.unwrap() });
+        let connection = Arc::new(Conn::new(tx));
+        let pull_connection = connection.clone();
+        let h = tokio::spawn(async move { pull_connection.pull("d1", 0).await.unwrap() });
         let sent = rx.recv().await.unwrap();
         assert!(sent.contains("\"pull\""));
         assert!(
-            conn.route(ServerMsg::Snapshot {
+            connection.route(ServerMsg::Snapshot {
                 doc: "d1".into(),
                 upto: 3,
                 data: "s".into()
@@ -571,7 +655,7 @@ mod tests {
             .is_none()
         );
         assert!(
-            conn.route(ServerMsg::Update {
+            connection.route(ServerMsg::Update {
                 doc: "d1".into(),
                 seq: 4,
                 data: "u".into()
@@ -579,7 +663,7 @@ mod tests {
             .is_none()
         );
         assert!(
-            conn.route(ServerMsg::Update {
+            connection.route(ServerMsg::Update {
                 doc: "other".into(),
                 seq: 1,
                 data: "u".into()
@@ -587,7 +671,7 @@ mod tests {
             .is_some()
         );
         assert!(
-            conn.route(ServerMsg::Synced {
+            connection.route(ServerMsg::Synced {
                 doc: "d1".into(),
                 seq: 4
             })

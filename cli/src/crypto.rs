@@ -97,8 +97,8 @@ impl Codec {
         }
     }
 
-    pub fn with_fixed_nonce(mut self, n: [u8; NONCE_LEN]) -> Self {
-        self.fixed_nonce = Some(n);
+    pub fn with_fixed_nonce(mut self, nonce: [u8; NONCE_LEN]) -> Self {
+        self.fixed_nonce = Some(nonce);
         self
     }
 
@@ -142,11 +142,11 @@ impl Codec {
     ) -> std::io::Result<(Vec<u8>, String)> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
-        let mut f = std::fs::File::open(path)?;
-        let len = f.metadata()?.len() as usize;
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len() as usize;
         let mut buf: Vec<u8> = Vec::with_capacity(1 + NONCE_LEN + len + TAG_LEN + 1);
         buf.resize(1 + NONCE_LEN, 0);
-        f.read_to_end(&mut buf)?;
+        file.read_to_end(&mut buf)?;
         let plain_hash = hex::encode(Sha256::digest(&buf[1 + NONCE_LEN..]));
         let nonce_bytes = self.nonce();
         let nonce = XNonce::from(nonce_bytes);
@@ -212,7 +212,7 @@ impl Codec {
         let Ok(raw) = B64.decode(check) else {
             return false;
         };
-        matches!(self.open(Kind::Meta, "key_check", &raw), Ok(t) if t == KEY_CHECK_TEXT.as_bytes())
+        matches!(self.open(Kind::Meta, "key_check", &raw), Ok(plain) if plain == KEY_CHECK_TEXT.as_bytes())
     }
 }
 
@@ -310,7 +310,7 @@ mod tests {
         let (_, master, _) = setup();
         let codec = Codec::new(&master);
         assert!(codec.verify_key_check(&codec.make_key_check()));
-        let other = Codec::new(&[9u8; 32]);
-        assert!(!other.verify_key_check(&codec.make_key_check()));
+        let other_codec = Codec::new(&[9u8; 32]);
+        assert!(!other_codec.verify_key_check(&codec.make_key_check()));
     }
 }

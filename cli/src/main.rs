@@ -13,16 +13,16 @@ async fn main() {
         .with_target(false)
         .init();
     let cli = Cli::parse();
-    if let Err(e) = dispatch(cli).await {
-        let code = match e.downcast_ref::<Fatal>() {
-            Some(f) => f.code,
+    if let Err(error) = dispatch(cli).await {
+        let code = match error.downcast_ref::<Fatal>() {
+            Some(fatal) => fatal.code,
             None => 1,
         };
-        let msg = match e.downcast_ref::<Fatal>() {
-            Some(f) => f.msg.clone(),
-            None => format!("{e:#}"),
+        let message = match error.downcast_ref::<Fatal>() {
+            Some(fatal) => fatal.msg.clone(),
+            None => format!("{error:#}"),
         };
-        eprintln!("error: {msg}");
+        eprintln!("error: {message}");
         std::process::exit(code);
     }
 }

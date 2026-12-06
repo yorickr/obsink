@@ -36,31 +36,31 @@ pub fn http_client() -> reqwest::Client {
         .expect("http client")
 }
 
-fn relogin<T>(msg: &str) -> Result<T> {
+fn relogin<T>(message: &str) -> Result<T> {
     Err(Fatal {
         code: 2,
-        msg: msg.to_string(),
+        msg: message.to_string(),
     }
     .into())
 }
 
 /// `POST /auth/login`. A 401 is fatal: the device must pair or log in again.
 pub async fn server_login(http: &reqwest::Client, server: &str, body: LoginReq) -> Result<Session> {
-    let r = http
+    let response = http
         .post(format!("{server}{}", routes::AUTH_LOGIN))
         .json(&body)
         .send()
         .await?;
-    if r.status() == 401 {
+    if response.status() == 401 {
         return relogin("the server refused the login. Pair or log in again.");
     }
-    if !r.status().is_success() {
-        bail!("login failed ({})", r.status());
+    if !response.status().is_success() {
+        bail!("login failed ({})", response.status());
     }
     let LoginResp {
         session: token,
         expires,
-    } = r.json().await?;
+    } = response.json().await?;
     let left = (expires - now_secs()).max(1) as u64;
     let refresh_in = left - (left / 2).min(60);
     Ok(Session {
@@ -84,10 +84,10 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn load(cfg: &Config) -> Result<Arc<Auth>> {
+    pub fn load(config: &Config) -> Result<Arc<Auth>> {
         Ok(Arc::new(Auth {
-            cfg: Config::new(Some(cfg.dir.clone())),
-            pairing: cfg.pairing()?,
+            cfg: Config::new(Some(config.dir.clone())),
+            pairing: config.pairing()?,
             http: http_client(),
             cache: tokio::sync::Mutex::new(None),
         }))
@@ -95,103 +95,103 @@ impl Auth {
 
     /// Returns the cached session, or logs in when it is near its end.
     pub async fn session(&self) -> Result<Session> {
-        let mut c = self.cache.lock().await;
-        if let Some(s) = c.as_ref()
-            && tokio::time::Instant::now() < s.refresh_at
+        let mut client = self.cache.lock().await;
+        if let Some(cached) = client.as_ref()
+            && tokio::time::Instant::now() < cached.refresh_at
         {
-            return Ok(s.clone());
+            return Ok(cached.clone());
         }
-        let s = self.login().await?;
-        *c = Some(s.clone());
-        Ok(s)
+        let cached = self.login().await?;
+        *client = Some(cached.clone());
+        Ok(cached)
     }
 
     /// Always logs in again.
     pub async fn fresh(&self) -> Result<Session> {
-        let mut c = self.cache.lock().await;
-        let s = self.login().await?;
-        *c = Some(s.clone());
-        Ok(s)
+        let mut client = self.cache.lock().await;
+        let session = self.login().await?;
+        *client = Some(session.clone());
+        Ok(session)
     }
 
     async fn login(&self) -> Result<Session> {
-        let p = &self.pairing;
-        let body = match &p.oidc {
+        let path = &self.pairing;
+        let body = match &path.oidc {
             None => {
                 let Some(hexkey) = self.cfg.secret(DEVICE_KEY) else {
                     return relogin("no device key. Run `obsink pair` first.");
                 };
-                let key = SigningKey::from_slice(&hex::decode(hexkey)?)
+                let signing_key = SigningKey::from_slice(&hex::decode(hexkey)?)
                     .map_err(|_| anyhow!("stored device key is damaged"))?;
-                let r = self
+                let response = self
                     .http
-                    .post(format!("{}{}", p.server, routes::AUTH_CHALLENGE))
+                    .post(format!("{}{}", path.server, routes::AUTH_CHALLENGE))
                     .json(&ChallengeReq {
-                        device_id: p.device_id.clone(),
+                        device_id: path.device_id.clone(),
                     })
                     .send()
                     .await?;
-                if !r.status().is_success() {
-                    bail!("challenge failed ({})", r.status());
+                if !response.status().is_success() {
+                    bail!("challenge failed ({})", response.status());
                 }
-                let nonce = b64d(&r.json::<ChallengeResp>().await?.nonce)?;
+                let nonce = b64d(&response.json::<ChallengeResp>().await?.nonce)?;
                 LoginReq::DeviceKey {
-                    device_id: p.device_id.clone(),
+                    device_id: path.device_id.clone(),
                     nonce: b64e(&nonce),
-                    sig: sign(&key, &p.device_id, &nonce),
+                    sig: sign(&signing_key, &path.device_id, &nonce),
                 }
             }
-            Some(o) => {
-                let access = self.refresh(o).await?;
+            Some(refresh_token) => {
+                let access = self.refresh(refresh_token).await?;
                 LoginReq::Oidc {
                     access_token: access,
-                    device_id: p.device_id.clone(),
-                    name: p.device_name.clone(),
+                    device_id: path.device_id.clone(),
+                    name: path.device_name.clone(),
                 }
             }
         };
-        server_login(&self.http, &p.server, body).await
+        server_login(&self.http, &path.server, body).await
     }
 
     /// Trades the stored refresh token for a new access token. Keeps a rotated refresh token.
-    async fn refresh(&self, o: &OidcCfg) -> Result<String> {
-        let Some(rt) = self.cfg.secret(REFRESH_TOKEN) else {
+    async fn refresh(&self, oidc: &OidcCfg) -> Result<String> {
+        let Some(runtime) = self.cfg.secret(REFRESH_TOKEN) else {
             return relogin("no refresh token. Run `obsink login` again.");
         };
-        let r = self
+        let response = self
             .http
-            .post(&o.token_endpoint)
+            .post(&oidc.token_endpoint)
             .form(&[
                 ("grant_type", "refresh_token"),
-                ("refresh_token", rt.as_str()),
-                ("client_id", o.client_id.as_str()),
+                ("refresh_token", runtime.as_str()),
+                ("client_id", oidc.client_id.as_str()),
             ])
             .send()
             .await?;
-        if r.status().is_client_error() {
+        if response.status().is_client_error() {
             return relogin(
                 "the identity provider refused the refresh token. Run `obsink login` again.",
             );
         }
-        if !r.status().is_success() {
-            bail!("token refresh failed ({})", r.status());
+        if !response.status().is_success() {
+            bail!("token refresh failed ({})", response.status());
         }
-        let t: TokenResp = r.json().await?;
-        if let Some(new) = t.refresh_token.filter(|n| *n != rt) {
+        let tokens: TokenResp = response.json().await?;
+        if let Some(new) = tokens.refresh_token.filter(|n| *n != runtime) {
             self.cfg.store_secret(REFRESH_TOKEN, &new)?;
         }
-        Ok(t.access_token)
+        Ok(tokens.access_token)
     }
 }
 
 // ---------- obsink login ----------
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value> {
-    let r = http.get(url).send().await?;
-    if !r.status().is_success() {
-        bail!("{url}: {}", r.status());
+    let response = http.get(url).send().await?;
+    if !response.status().is_success() {
+        bail!("{url}: {}", response.status());
     }
-    Ok(r.json().await?)
+    Ok(response.json().await?)
 }
 
 async fn token_request(
@@ -199,12 +199,12 @@ async fn token_request(
     endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<std::result::Result<TokenResp, String>> {
-    let r = http.post(endpoint).form(form).send().await?;
-    if r.status().is_success() {
-        return Ok(Ok(r.json().await?));
+    let response = http.post(endpoint).form(form).send().await?;
+    if response.status().is_success() {
+        return Ok(Ok(response.json().await?));
     }
-    let v: Value = r.json().await.unwrap_or(Value::Null);
-    Ok(Err(v["error"]
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    Ok(Err(body["error"]
         .as_str()
         .unwrap_or("unknown error")
         .to_string()))
@@ -234,12 +234,12 @@ pub async fn idp_login(
             pkce_loopback(http, auth, &token_endpoint, client_id, scopes).await?
         }
     };
-    let cfg = OidcCfg {
+    let config = OidcCfg {
         issuer: issuer.to_string(),
         client_id: client_id.to_string(),
         token_endpoint,
     };
-    Ok((cfg, tokens))
+    Ok((config, tokens))
 }
 
 async fn device_grant(
@@ -249,32 +249,32 @@ async fn device_grant(
     client_id: &str,
     scopes: &str,
 ) -> Result<TokenResp> {
-    let r = http
+    let response = http
         .post(endpoint)
         .form(&[("client_id", client_id), ("scope", scopes)])
         .send()
         .await?;
-    if !r.status().is_success() {
-        bail!("device authorization failed ({})", r.status());
+    if !response.status().is_success() {
+        bail!("device authorization failed ({})", response.status());
     }
-    let d: Value = r.json().await?;
-    let device_code = d["device_code"]
+    let doc: Value = response.json().await?;
+    let device_code = doc["device_code"]
         .as_str()
         .ok_or_else(|| anyhow!("IdP sent no device_code"))?;
-    let uri = d["verification_uri"]
+    let uri = doc["verification_uri"]
         .as_str()
-        .or(d["verification_url"].as_str())
+        .or(doc["verification_url"].as_str())
         .unwrap_or("");
     eprintln!(
         "Open {uri} and enter the code {}",
-        d["user_code"].as_str().unwrap_or("")
+        doc["user_code"].as_str().unwrap_or("")
     );
-    if let Some(full) = d["verification_uri_complete"].as_str() {
+    if let Some(full) = doc["verification_uri_complete"].as_str() {
         eprintln!("Or open {full}");
     }
-    let mut interval = d["interval"].as_u64().unwrap_or(5);
+    let mut interval = doc["interval"].as_u64().unwrap_or(5);
     let deadline =
-        tokio::time::Instant::now() + Duration::from_secs(d["expires_in"].as_u64().unwrap_or(600));
+        tokio::time::Instant::now() + Duration::from_secs(doc["expires_in"].as_u64().unwrap_or(600));
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(interval)).await;
         let form = [
@@ -283,10 +283,10 @@ async fn device_grant(
             ("client_id", client_id),
         ];
         match token_request(http, token_endpoint, &form).await? {
-            Ok(t) => return Ok(t),
-            Err(e) if e == "authorization_pending" => {}
-            Err(e) if e == "slow_down" => interval += 5,
-            Err(e) => bail!("login failed: {e}"),
+            Ok(token) => return Ok(token),
+            Err(error) if error == "authorization_pending" => {}
+            Err(error) if error == "slow_down" => interval += 5,
+            Err(error) => bail!("login failed: {error}"),
         }
     }
     bail!("login timed out")
@@ -307,6 +307,43 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
+async fn await_callback(listener: &tokio::net::TcpListener, oauth_state: &str) -> Result<String> {
+    loop {
+        let (mut sock, _) = listener.accept().await?;
+        let mut buf = vec![0u8; 8192];
+        let mut filled = 0;
+        while filled < buf.len() && !buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+            match sock.read(&mut buf[filled..]).await? {
+                0 => break,
+                key => filled += key,
+            }
+        }
+        let head = String::from_utf8_lossy(&buf[..filled]).to_string();
+        let target = head.split_whitespace().nth(1).unwrap_or("").to_string();
+        let user = reqwest::Url::parse(&format!("http://127.0.0.1{target}"))?;
+        if user.path() != "/callback" {
+            let _ = sock
+                .write_all(b"HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n")
+                .await;
+            continue;
+        }
+        let query: std::collections::HashMap<_, _> = user.query_pairs().into_owned().collect();
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nLogin done. You can close this window.\n")
+            .await;
+        if query.get("state").map(String::as_str) != Some(oauth_state) {
+            bail!("login failed: the state does not match");
+        }
+        if let Some(error) = query.get("error") {
+            bail!("login failed: {error}");
+        }
+        return query
+            .get("code")
+            .cloned()
+            .ok_or_else(|| anyhow!("login failed: no code"));
+    }
+}
+
 async fn pkce_loopback(
     http: &reqwest::Client,
     auth_endpoint: &str,
@@ -321,7 +358,7 @@ async fn pkce_loopback(
     );
     let verifier = B64U.encode(rand::random::<[u8; 32]>());
     let challenge = B64U.encode(Sha256::digest(verifier.as_bytes()));
-    let state = hex::encode(rand::random::<[u8; 16]>());
+    let oauth_state = hex::encode(rand::random::<[u8; 16]>());
     let url = reqwest::Url::parse_with_params(
         auth_endpoint,
         &[
@@ -329,51 +366,16 @@ async fn pkce_loopback(
             ("client_id", client_id),
             ("redirect_uri", &redirect),
             ("scope", scopes),
-            ("state", &state),
+            ("state", &oauth_state),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ],
     )?;
     eprintln!("Open this URL to log in:\n{url}");
     open_browser(url.as_str());
-    let code = tokio::time::timeout(Duration::from_secs(600), async {
-        loop {
-            let (mut sock, _) = listener.accept().await?;
-            let mut buf = vec![0u8; 8192];
-            let mut n = 0;
-            while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-                match sock.read(&mut buf[n..]).await? {
-                    0 => break,
-                    k => n += k,
-                }
-            }
-            let head = String::from_utf8_lossy(&buf[..n]).to_string();
-            let target = head.split_whitespace().nth(1).unwrap_or("").to_string();
-            let u = reqwest::Url::parse(&format!("http://127.0.0.1{target}"))?;
-            if u.path() != "/callback" {
-                let _ = sock
-                    .write_all(b"HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n")
-                    .await;
-                continue;
-            }
-            let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nLogin done. You can close this window.\n")
-                .await;
-            if q.get("state") != Some(&state) {
-                bail!("login failed: the state does not match");
-            }
-            if let Some(e) = q.get("error") {
-                bail!("login failed: {e}");
-            }
-            return q
-                .get("code")
-                .cloned()
-                .ok_or_else(|| anyhow!("login failed: no code"));
-        }
-    })
-    .await
-    .map_err(|_| anyhow!("login timed out"))??;
+    let code = tokio::time::timeout(Duration::from_secs(600), await_callback(&listener, &oauth_state))
+        .await
+        .map_err(|_| anyhow!("login timed out"))??;
     let form = [
         ("grant_type", "authorization_code"),
         ("code", code.as_str()),
@@ -383,5 +385,5 @@ async fn pkce_loopback(
     ];
     token_request(http, token_endpoint, &form)
         .await?
-        .map_err(|e| anyhow!("code exchange failed: {e}"))
+        .map_err(|error| anyhow!("code exchange failed: {error}"))
 }

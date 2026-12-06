@@ -82,7 +82,6 @@ jobs:
         run: cargo clippy -p obsink-server --no-deps --features obsink-protocol/testkit
 
       - name: Rust lint cli
-        continue-on-error: true
         run: cargo clippy -p obsink --no-deps --features obsink-protocol/testkit
 
       - name: Plugin lint
