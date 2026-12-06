@@ -1724,7 +1724,16 @@ export class SyncEngine {
     return handled;
   }
 
-  async scan(): Promise<void> {
+  private scanChain: Promise<void> = Promise.resolve();
+
+  /** Runs one scan at a time, so two scans never both ask about the same deletes. */
+  scan(): Promise<void> {
+    const run = this.scanChain.then(() => this.scanOnce());
+    this.scanChain = run.catch(() => {});
+    return run;
+  }
+
+  private async scanOnce(): Promise<void> {
     const paths = await this.o.fs.list();
     const seen = new Set<string>();
     const bundles = new Set<string>();
