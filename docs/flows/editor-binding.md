@@ -43,7 +43,7 @@ The CM6 document is the frontmatter block followed by `body`. The binding keeps 
 
 `attachEditor` runs under the per-file lock. It loads the Y.Doc, runs `reconcileInner` so that disk and Y.Doc agree, and then calls `createNoteBinding`. It also creates one `Awareness` object for the Y.Doc.
 
-On detach, the engine clears the awareness state, stores a hash of the rendered file, and schedules a reconcile.
+On detach, the engine clears the awareness state, stores a hash of the rendered file, records the disk hash as the mark for the doc, and schedules a reconcile. The mark is recorded at detach, before any other reconcile can run. While the disk hash still equals the mark, the reconcile writes the Y.Doc to disk and does not apply the disk copy to the Y.Doc, because Obsidian may not have saved the editor text yet. If the disk changed after detach, the reconcile applies the disk copy as usual. The mark is removed after a successful write, on delete, and when a reconcile stops early.
 
 ## Two directions
 
