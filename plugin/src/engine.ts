@@ -203,6 +203,8 @@ export class SyncEngine {
   private tags = new Map<string, { hash: string; until: number }>();
   private selfOps = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Docs whose open editor ended before Obsidian saved it. Maps the doc to the disk hash at detach (null if no file). */
+  private editorNewer = new Map<string, string | null>();
   private dlFails = new Map<string, { blob: string; n: number }>();
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
@@ -1594,6 +1596,7 @@ export class SyncEngine {
   /** Marks the file deleted and sends the delete to the server. */
   private async tombstone(rec: FileRec): Promise<void> {
     rec.deleted = true;
+    this.clearEditorNewer(rec.file);
     await this.clearConflictsOf(rec.file);
     this.clearDirty(rec.file);
     if (this.byPathKey.get(rec.pathKey) === rec.file) this.byPathKey.delete(rec.pathKey);
@@ -1834,26 +1837,31 @@ export class SyncEngine {
     return this.lock(id, () => this.reconcileInner(id));
   }
 
+  private clearEditorNewer(id: string): void {
+    this.editorNewer.delete(id);
+  }
+
   private async reconcileInner(id: string): Promise<void> {
     const rec = this.files.get(id);
-    if (!rec || rec.deleted || this.stopped) return;
+    if (!rec || rec.deleted || this.stopped) return this.clearEditorNewer(id);
     if (!isDocType(rec.type)) return this.reconcileBlob(rec);
-    if (!classify(rec.path, this.o.settings())) return;
-    if (this.collisionHold.has(id)) return;
+    if (!classify(rec.path, this.o.settings())) return this.clearEditorNewer(id);
+    if (this.collisionHold.has(id)) return this.clearEditorNewer(id);
     const st = await this.load(id);
     if (st.bound) return;
     const exists = !!(await this.o.fs.stat(rec.path));
     if (!exists) {
       if (this.lastHash.has(id)) return this.localDeleted(rec);
-      if (!this.cursors.has(id)) return;
+      if (!this.cursors.has(id)) return this.clearEditorNewer(id);
     }
-    if (exists && !this.cursors.has(id)) return;
+    if (exists && !this.cursors.has(id)) return this.clearEditorNewer(id);
     const unknownHash = !this.lastHash.has(id);
-    if (exists && unknownHash && this.pulling.has(id)) return;
+    if (exists && unknownHash && this.pulling.has(id)) return this.clearEditorNewer(id);
     let disk: string | null = null;
     if (exists) disk = await this.o.fs.read(rec.path);
     const format = rec.format ?? "text";
-    if (disk !== null && fastHash(disk) !== this.lastHash.get(id)) {
+    const keptNewer = disk !== null && this.editorNewer.get(id) === fastHash(disk);
+    if (disk !== null && fastHash(disk) !== this.lastHash.get(id) && !keptNewer) {
       const remote = renderFileAt(st.ydoc, rec.path, format, disk);
       if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
         const alt = this.uniquePath(rec.path);
@@ -1869,7 +1877,7 @@ export class SyncEngine {
             this.invalid.add(id);
             this.emit("error", { path: rec.path, message: "file is not valid, not synced until it is" });
           }
-          return;
+          return this.clearEditorNewer(id);
         }
         this.invalid.delete(id);
       }
@@ -1878,7 +1886,7 @@ export class SyncEngine {
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));
     } else if (rendered !== disk) {
-      if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return;
+      if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return this.clearEditorNewer(id);
       this.tag(rec.path, rendered);
       if (!(await this.o.fs.write(rec.path, rendered, disk ?? undefined))) {
         if (disk === null || !(await this.writeMerged(rec, st, format, disk, rendered))) this.scheduleReconcile(id);
@@ -1889,6 +1897,7 @@ export class SyncEngine {
     } else {
       this.setLastHash(id, fastHash(rendered));
     }
+    this.clearEditorNewer(id);
     const s = await this.o.fs.stat(rec.path);
     if (s) this.setStat(id, s);
     if (rec.path === SHARED_PLUGINS) void this.sharedWritten().catch((e) => this.log("shared plugin list failed", e));
@@ -2253,6 +2262,7 @@ export class SyncEngine {
         origDestroy();
         st.bound = null;
         awareness.setLocalState(null);
+        this.editorNewer.set(rec.file, this.lastHash.get(rec.file) ?? null);
         this.setLastHash(rec.file, fastHash(renderFile(st.ydoc, "md", null)));
         this.scheduleReconcile(rec.file);
       };
