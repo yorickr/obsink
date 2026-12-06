@@ -147,6 +147,18 @@ describe("undecryptable update on the server", () => {
   });
 });
 
+describe("index revision", () => {
+  it("is stored when the server acks an index put", async () => {
+    const [a] = await cl.pairOf();
+    a.fs.userWrite("rev.md", "one");
+    await waitFor(() => indexed(a, "rev.md"), "indexed");
+    await settle(300);
+    const rev = (a.engine as any).indexRev;
+    expect(rev).toBeGreaterThan(0);
+    expect(await (a.engine as any).o.kv.get("meta:indexRev")).toBe(rev);
+  });
+});
+
 describe("cursor persistence", () => {
   it("cursor_is_written_after_doc_state", async () => {
     const [a, b] = await cl.pairOf();
