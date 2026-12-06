@@ -104,7 +104,7 @@ Client to server:
 
 `blob_versions` lists the older and current blobs of one file, also when the file is deleted. Only blobs that the server still holds are listed. The client downloads a listed blob with `GET` on the blob route.
 
-`epoch` is 16 random hex characters in the `vault` table. The server creates it on first start. `obsink-server restore <backup-dir>` replaces the database and blobs with the backup and sets a new `epoch`. A database file copied back by hand does not change the `epoch`. A client stores the last `epoch` it saw. If the stored `epoch` differs from the received one, the client sets its index rev to 0 and pulls the whole index again.
+`epoch` is 16 random hex characters in the `vault` table. The server creates it on first start. `obsink-server restore <backup-dir>` replaces the database and blobs with the backup and sets a new `epoch`. A database file copied back by hand does not change the `epoch`. A client stores the last `epoch` it saw. If the stored `epoch` differs from the received one, the client sets its index rev to 0 and pulls the whole index again. Then it queues the local files that the index does not have, as new files, and sends its local deletes again.
 
 Server to client (unsolicited): `update {doc, seq, data}`, `index_entry {entry}`, `awareness {from, data}`. `from` is the session device of the sender.
 
