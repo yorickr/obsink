@@ -517,8 +517,48 @@ impl Engine {
         self.index_rev = 0;
         self.store.meta_set("index_rev", "0")?;
         self.store.reset_file_revs()?;
-        for r in self.files.values_mut() {
-            r.rev = 0;
+        let tombstones: Vec<String> = self
+            .files
+            .values_mut()
+            .filter_map(|r| {
+                r.rev = 0;
+                r.deleted.then(|| r.file.clone())
+            })
+            .collect();
+        for id in tombstones {
+            self.mark_index_pending(&id)?;
+        }
+        Ok(())
+    }
+
+    /// Queues the live files that the server index does not have (rev 0, nothing
+    /// queued yet), the same way a new local file is queued.
+    async fn queue_unknown_files(&mut self) -> Result<()> {
+        let ids: Vec<String> = self
+            .files
+            .values()
+            .filter(|r| {
+                !r.deleted && r.rev == 0 && !r.blob_pending && !self.pending_idx.contains(&r.file)
+            })
+            .map(|r| r.file.clone())
+            .collect();
+        for id in ids {
+            let rec = self.files[&id].clone();
+            if self.root.stat(&rec.path).is_none() {
+                continue;
+            }
+            if !rec.ftype.is_doc() {
+                self.upload_blob_now(&id).await?;
+                continue;
+            }
+            self.load_doc(&id)?;
+            let st = self.docs.get_mut(&id).unwrap();
+            if st.has_cursor {
+                st.acked = empty_sv();
+                st.dirty = true;
+                self.persist_doc(&id)?;
+            }
+            self.mark_index_pending(&id)?;
         }
         Ok(())
     }
@@ -922,6 +962,7 @@ impl Engine {
                 },
             );
         }
+        self.queue_unknown_files().await?;
         self.send_pending_index().await?;
         self.flush_blob_uploads().await?;
         self.scan_inner(true).await?;
@@ -1319,10 +1360,15 @@ impl Engine {
         }
     }
 
-    async fn put_index(&mut self, id: &str) -> Result<()> {
+    fn mark_index_pending(&mut self, id: &str) -> Result<()> {
         self.persist_rec(id)?;
         self.store.add_pending("index_put", id)?;
         self.pending_idx.insert(id.to_string());
+        Ok(())
+    }
+
+    async fn put_index(&mut self, id: &str) -> Result<()> {
+        self.mark_index_pending(id)?;
         if self.conn.is_some() {
             Box::pin(self.send_index_put(id)).await?;
         }

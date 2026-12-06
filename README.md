@@ -76,7 +76,7 @@ Server settings, all environment variables:
 | `OBSINK_OIDC_SCOPES` | `openid offline_access` | scopes that clients ask for |
 | `OBSINK_OIDC_ALLOWED_SUBS` | none | comma-separated `sub` values that may log in |
 
-To restore a backup, stop the server and run `obsink-server restore <backup-dir>`. The directory holds `sync.db` and `blobs/`. Clients then pull the whole index again.
+To restore a backup, stop the server and run `obsink-server restore <backup-dir>`. The directory holds `sync.db` and `blobs/`. Clients then pull the whole index again and send the local files that the restored index lacks.
 
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
 
