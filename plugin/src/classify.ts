@@ -13,8 +13,10 @@ export type PluginOverride = "on" | "off";
 /** True when a plugin runs on this device: "on" here, or no override and in the shared list. `blocked`: a desktop-only plugin on mobile. */
 export function runsHere(id: string, shared: ReadonlySet<string>, overrides: Record<string, PluginOverride>, blocked = false): boolean {
   if (blocked) return false;
-  const o = overrides[id];
-  return o === "on" || (o !== "off" && shared.has(id));
+
+  const pluginOverride = overrides[id];
+
+  return pluginOverride === "on" || (pluginOverride !== "off" && shared.has(id));
 }
 
 export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
@@ -43,67 +45,84 @@ const PER_DEVICE = new Set([
 
 const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);
 
-export function enableTypes(...t: FileType[]): void {
-  for (const x of t) SUPPORTED.add(x);
+export function enableTypes(...fileTypes: FileType[]): void {
+  for (const fileType of fileTypes) SUPPORTED.add(fileType);
 }
 
 export function classify(rawPath: string, opts: ClassifyOptions): Classified | null {
-  let p: string;
+  let path: string;
+
   try {
-    p = normalizePath(rawPath);
+    path = normalizePath(rawPath);
   } catch {
     return null;
   }
-  const r = classifyInner(p, opts);
-  return r && SUPPORTED.has(r.type) ? r : null;
+
+  const classified = classifyInner(path, opts);
+
+  return classified && SUPPORTED.has(classified.type) ? classified : null;
 }
 
-function classifyInner(p: string, opts: ClassifyOptions): Classified | null {
-  const segs = p.split("/");
-  const name = segs[segs.length - 1];
-  if (name === ".DS_Store" || name === "Thumbs.db" || name.endsWith(".tmp")) return null;
-  if (segs[0] === ".obsidian") return classifyConfig(p, segs, opts);
-  if (segs.some((s) => s.startsWith("."))) return null;
-  switch (extOf(p)) {
-    case "md":
-      return { type: "note", format: "md" };
-    case "canvas":
-      return { type: "canvas", format: "canvas" };
-    case "base":
-    case "yaml":
-    case "yml":
-      return { type: "data", format: "yaml" };
-    case "json":
-      return { type: "data", format: "json" };
-    default:
-      return { type: "blob", format: null };
-  }
+const BY_EXTENSION = new Map<string, Classified>([
+  ["md", { type: "note", format: "md" }],
+  ["canvas", { type: "canvas", format: "canvas" }],
+  ["base", { type: "data", format: "yaml" }],
+  ["yaml", { type: "data", format: "yaml" }],
+  ["yml", { type: "data", format: "yaml" }],
+  ["json", { type: "data", format: "json" }],
+]);
+
+const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db"]);
+
+function classifyInner(path: string, opts: ClassifyOptions): Classified | null {
+  const segs = path.split("/");
+  const seg = segs[segs.length - 1];
+
+  if (IGNORED_NAMES.has(seg) || seg.endsWith(".tmp")) return null;
+
+  if (segs[0] === ".obsidian") return classifyConfig(path, segs, opts);
+
+  if (segs.some((segment) => segment.startsWith("."))) return null;
+
+  return BY_EXTENSION.get(extOf(path)) ?? { type: "blob", format: null };
 }
 
-function classifyConfig(p: string, segs: string[], opts: ClassifyOptions): Classified | null {
-  if (PER_DEVICE.has(p)) return null;
-  const ext = extOf(p);
-  if (segs[1] === "plugins") {
-    const id = segs[2];
-    if (!id || segs.length < 4 || id === PLUGIN_ID) return null;
-    if (segs.slice(3, -1).some((s) => PLUGIN_SKIP_DIRS.has(s))) return null;
-    if (segs.slice(3).join("/") === "data.json") return { type: "config", format: "json" };
-    return opts.pluginSync(id) ? { type: "blob", format: null } : null;
-  }
-  if (segs.length === 2 && ext === "json") return { type: "config", format: "json" };
+function classifyPlugin(segs: string[], opts: ClassifyOptions): Classified | null {
+  const id = segs[2];
+
+  if (!id || segs.length < 4 || id === PLUGIN_ID) return null;
+
+  if (segs.slice(3, -1).some((segment) => PLUGIN_SKIP_DIRS.has(segment))) return null;
+
+  if (segs.slice(3).join("/") === "data.json") return { type: "config", format: "json" };
+
+  return opts.pluginSync(id) ? { type: "blob", format: null } : null;
+}
+
+function classifyConfig(path: string, segs: string[], opts: ClassifyOptions): Classified | null {
+  if (PER_DEVICE.has(path)) return null;
+
+  if (segs[1] === "plugins") return classifyPlugin(segs, opts);
+
+  const ext = extOf(path);
+
+  if (ext === "json" && (segs.length === 2 || segs[1] === "themes")) return { type: "config", format: "json" };
+
   if ((segs[1] === "snippets" || segs[1] === "themes") && ext === "css") return { type: "config", format: "text" };
-  if (segs[1] === "themes" && ext === "json") return { type: "config", format: "json" };
+
   return null;
 }
 
 /** A file in a plugin folder other than `data.json`: part of the plugin bundle. */
-export function pluginFileOf(p: string): { id: string; file: string } | null {
-  const m = /^\.obsidian\/plugins\/([^/]+)\/(.+)$/.exec(p);
-  return m && m[1] !== PLUGIN_ID && m[2] !== "data.json" ? { id: m[1], file: m[2] } : null;
+export function pluginFileOf(path: string): { id: string; file: string } | null {
+  const match = /^\.obsidian\/plugins\/([^/]+)\/(.+)$/.exec(path);
+
+  return match && match[1] !== PLUGIN_ID && match[2] !== "data.json" ? { id: match[1], file: match[2] } : null;
 }
 
 /** The plugin ID of `.obsidian/plugins/<id>/data.json`. */
-export function pluginSettingsOf(p: string): string | null {
-  const m = /^\.obsidian\/plugins\/([^/]+)\/data\.json$/.exec(p);
-  return m && m[1] !== PLUGIN_ID ? m[1] : null;
+export function pluginSettingsOf(path: string): string | null {
+  const match = /^\.obsidian\/plugins\/([^/]+)\/data\.json$/.exec(path);
+
+  return match && match[1] !== PLUGIN_ID ? match[1] : null;
 }

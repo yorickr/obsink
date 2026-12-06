@@ -1,28 +1,35 @@
-export function normalizePath(p: string): string {
-  let s = p.replace(/\\/g, "/").normalize("NFC");
-  s = s.replace(/\/+/g, "/");
-  while (s.startsWith("./")) s = s.slice(2);
-  s = s.replace(/^\/+/, "").replace(/\/+$/, "");
-  const segs = s.split("/");
-  if (s === "" || segs.some((x) => x === "" || x === ".." || x === ".")) throw new Error(`invalid path: ${p}`);
-  return s;
+export function normalizePath(path: string): string {
+  let normalizedPath = path.replace(/\\/g, "/").normalize("NFC");
+
+  normalizedPath = normalizedPath.replace(/\/+/g, "/");
+
+  while (normalizedPath.startsWith("./")) normalizedPath = normalizedPath.slice(2);
+
+  normalizedPath = normalizedPath.replace(/^\/+/, "").replace(/\/+$/, "");
+  const segs = normalizedPath.split("/");
+
+  if (normalizedPath === "" || segs.some((seg) => seg === "" || seg === ".." || seg === ".")) throw new Error(`invalid path: ${path}`);
+
+  return normalizedPath;
 }
 
-export function foldPath(p: string): string {
-  return normalizePath(p).toLowerCase().normalize("NFC");
+export function foldPath(path: string): string {
+  return normalizePath(path).toLowerCase().normalize("NFC");
 }
 
-export function extOf(p: string): string {
-  const base = p.slice(p.lastIndexOf("/") + 1);
+export function extOf(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
   const i = base.lastIndexOf(".");
+
   return i <= 0 ? "" : base.slice(i + 1).toLowerCase();
 }
 
-export function dirOf(p: string): string {
-  const i = p.lastIndexOf("/");
-  return i < 0 ? "" : p.slice(0, i);
+export function dirOf(path: string): string {
+  const i = path.lastIndexOf("/");
+
+  return i < 0 ? "" : path.slice(0, i);
 }
 
-export function baseOf(p: string): string {
-  return p.slice(p.lastIndexOf("/") + 1);
+export function baseOf(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
 }

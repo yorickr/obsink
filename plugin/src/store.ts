@@ -1,52 +1,58 @@
+// eslint-disable-next-line id-length
 export class KV {
   private constructor(private db: IDBDatabase) {}
 
   static open(name: string): Promise<KV> {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(name, 1);
+
       req.onupgradeneeded = () => req.result.createObjectStore("kv");
       req.onsuccess = () => resolve(new KV(req.result));
       req.onerror = () => reject(req.error);
     });
   }
 
-  private tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  private txn<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     return new Promise((resolve, reject) => {
-      const t = this.db.transaction("kv", mode);
-      const r = fn(t.objectStore("kv"));
-      t.oncomplete = () => resolve(r.result);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error);
+      const transaction = this.db.transaction("kv", mode);
+      const request = run(transaction.objectStore("kv"));
+
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
-  get<T>(key: string): Promise<T | undefined> {
-    return this.tx("readonly", (s) => s.get(key));
+  get<T>(storeKey: string): Promise<T | undefined> {
+    return this.txn("readonly", (store) => store.get(storeKey));
   }
 
-  async set(key: string, value: unknown): Promise<void> {
-    await this.tx("readwrite", (s) => s.put(value, key));
+  async set(storeKey: string, value: unknown): Promise<void> {
+    await this.txn("readwrite", (store) => store.put(value, storeKey));
   }
 
-  async del(key: string): Promise<void> {
-    await this.tx("readwrite", (s) => s.delete(key));
+  async del(storeKey: string): Promise<void> {
+    await this.txn("readwrite", (store) => store.delete(storeKey));
   }
 
   async entries<T>(prefix: string): Promise<[string, T][]> {
     return new Promise((resolve, reject) => {
       const out: [string, T][] = [];
-      const t = this.db.transaction("kv", "readonly");
+      const transaction = this.db.transaction("kv", "readonly");
       const range = IDBKeyRange.bound(prefix, prefix + "￿");
-      const req = t.objectStore("kv").openCursor(range);
+      const req = transaction.objectStore("kv").openCursor(range);
+
       req.onsuccess = () => {
-        const c = req.result;
-        if (c) {
-          out.push([c.key as string, c.value as T]);
-          c.continue();
+        const cursor = req.result;
+
+        if (cursor) {
+          out.push([cursor.key as string, cursor.value as T]);
+          cursor.continue();
         }
       };
-      t.oncomplete = () => resolve(out);
-      t.onerror = () => reject(t.error);
+
+      transaction.oncomplete = () => resolve(out);
+      transaction.onerror = () => reject(transaction.error);
     });
   }
 

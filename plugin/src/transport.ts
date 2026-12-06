@@ -43,13 +43,17 @@ export class Transport {
 
   stop(): void {
     this.stopped = true;
+
     if (this.retry) clearTimeout(this.retry);
+
     this.teardown();
   }
 
   reconnectNow(): void {
     if (this.stopped) return;
+
     if (this.retry) clearTimeout(this.retry);
+
     this.teardown();
     this.attempt = 0;
     void this.open();
@@ -57,85 +61,119 @@ export class Transport {
 
   private teardown(): void {
     this.gen++;
+
     if (this.timer) clearInterval(this.timer);
+
     this.timer = null;
+
     if (this.reauthTimer) clearTimeout(this.reauthTimer);
+
     this.reauthTimer = null;
     const ws = this.ws;
+
     this.ws = null;
     const wasReady = this.ready;
+
     this.ready = false;
+
     if (ws) {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+
       try {
         ws.close();
       } catch {}
     }
-    for (const w of this.waiters.values()) w.reject(new Error("disconnected"));
+
+    for (const waiter of this.waiters.values()) waiter.reject(new Error("disconnected"));
+
     this.waiters.clear();
+
     if (wasReady || ws) this.o.onClose(this.failsBeforeReady >= 3);
   }
 
   private retryLater(): void {
     if (this.stopped) return;
+
     const delay = Math.min(30000, 500 * 2 ** this.attempt++);
+
     this.retry = setTimeout(() => void this.open(), delay);
   }
 
-  private authFailed(e: unknown): boolean {
-    if (!(e instanceof LoginRequired)) return false;
-    this.o.onLoginRequired?.(e);
+  private authFailed(error: unknown): boolean {
+    if (!(error instanceof LoginRequired)) return false;
+
+    this.o.onLoginRequired?.(error);
+
     return true;
   }
 
   private async open(): Promise<void> {
     const gen = ++this.gen;
     let session: string;
+
     try {
       session = await this.o.auth.session(this.needFresh);
-    } catch (e) {
+    } catch (error) {
       if (gen !== this.gen || this.stopped) return;
-      if (!this.authFailed(e)) this.retryLater();
+
+      if (!this.authFailed(error)) this.retryLater();
+
       return;
     }
+
     if (gen !== this.gen || this.stopped) return;
+
     const Ctor = this.o.WebSocketCtor ?? WebSocket;
     const ws = new Ctor(this.o.url);
+
     this.ws = ws;
-    ws.onopen = () => ws.send(JSON.stringify({ t: "auth", session }));
-    ws.onmessage = (ev) => {
+    ws.onopen = () => ws.send(JSON.stringify({ "t": "auth", session }));
+
+    ws.onmessage = (messageEvent) => {
       this.lastSeen = Date.now();
-      const m = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer));
-      if (m.t === "pong") return;
-      if (m.t === "reauthed") return this.scheduleReauth();
-      if (m.t === "ready" && !this.ready) {
+      const serverMessage = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
+
+      if (serverMessage.t === "pong") return;
+
+      if (serverMessage.t === "reauthed") return this.scheduleReauth();
+
+      if (serverMessage.t === "ready" && !this.ready) {
         this.ready = true;
         this.attempt = 0;
         this.failsBeforeReady = 0;
         this.needFresh = false;
         this.startPing();
         this.scheduleReauth();
-        this.o.onMessage(m);
+        this.o.onMessage(serverMessage);
         this.o.onOpen();
+
         return;
       }
-      if (m.id !== undefined && m.id !== "" && this.waiters.has(m.id)) {
-        const w = this.waiters.get(m.id)!;
-        this.waiters.delete(m.id);
-        w.resolve(m);
+
+      if (serverMessage.id !== undefined && serverMessage.id !== "" && this.waiters.has(serverMessage.id)) {
+        const waiter = this.waiters.get(serverMessage.id)!;
+
+        this.waiters.delete(serverMessage.id);
+        waiter.resolve(serverMessage);
+
         return;
       }
-      this.o.onMessage(m);
+
+      this.o.onMessage(serverMessage);
     };
+
     const lost = () => {
       if (this.ws !== ws) return;
+
       if (!this.ready) {
         this.failsBeforeReady++;
         this.needFresh = true;
       }
+
       this.teardown();
       this.retryLater();
     };
+
     ws.onclose = lost;
     ws.onerror = lost;
   }
@@ -143,15 +181,18 @@ export class Transport {
   /** Logs in again about 60 s before the session ends and sends `reauth` on the open socket. */
   private scheduleReauth(): void {
     if (this.reauthTimer) clearTimeout(this.reauthTimer);
+
     const gen = this.gen;
     const run = async () => {
       try {
         const session = await this.o.auth.session(true);
-        if (gen === this.gen) this.send({ t: "reauth", session });
-      } catch (e) {
-        if (gen === this.gen && !this.authFailed(e)) this.reauthTimer = setTimeout(() => void run(), 5000);
+
+        if (gen === this.gen) this.send({ "t": "reauth", session });
+      } catch (error) {
+        if (gen === this.gen && !this.authFailed(error)) this.reauthTimer = setTimeout(() => void run(), 5000);
       }
     };
+
     this.reauthTimer = setTimeout(() => void run(), Math.max(500, this.o.auth.refreshAt - Date.now()));
   }
 
@@ -159,27 +200,34 @@ export class Transport {
     this.lastSeen = Date.now();
     const every = this.o.pingMs ?? 20000;
     const dead = this.o.deadMs ?? 50000;
+
     this.timer = setInterval(() => {
       if (Date.now() - this.lastSeen > dead) {
         this.ws?.close();
         this.ws?.onclose?.(new Event("close") as any);
+
         return;
       }
-      this.send({ t: "ping" });
+
+      this.send({ "t": "ping" });
     }, every);
   }
 
-  send(m: unknown): boolean {
+  send(match: unknown): boolean {
     if (!this.ws || this.ws.readyState !== 1) return false;
-    this.ws.send(JSON.stringify(m));
+
+    this.ws.send(JSON.stringify(match));
+
     return true;
   }
 
-  request(m: Record<string, unknown>): Promise<any> {
+  request(requestMessage: Record<string, unknown>): Promise<any> {
     const id = String(++this.reqId);
+
     return new Promise((resolve, reject) => {
       this.waiters.set(id, { resolve, reject });
-      if (!this.send({ ...m, id })) {
+
+      if (!this.send({ ...requestMessage, id })) {
         this.waiters.delete(id);
         reject(new Error("offline"));
       }

@@ -1,4 +1,4 @@
-import * as Y from "yjs";
+import * as YDoc from "yjs";
 import { Annotation, Compartment, StateEffect, Transaction, type Extension, type ChangeSpec } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { yRemoteSelectionsTheme } from "y-codemirror.next";
@@ -18,24 +18,29 @@ class Caret extends WidgetType {
   constructor(private color: string, private name: string) {
     super();
   }
-  eq(o: Caret): boolean {
-    return o.color === this.color && o.name === this.name;
+  // eslint-disable-next-line id-length
+  eq(caret: Caret): boolean {
+    return caret.color === this.color && caret.name === this.name;
   }
   toDOM(): HTMLElement {
     const span = document.createElement("span");
+
     span.className = "cm-ySelectionCaret";
     span.style.backgroundColor = this.color;
     span.style.borderColor = this.color;
     span.appendChild(document.createTextNode("⁠"));
     const dot = document.createElement("div");
+
     dot.className = "cm-ySelectionCaretDot";
     span.appendChild(dot);
     span.appendChild(document.createTextNode("⁠"));
     const info = document.createElement("div");
+
     info.className = "cm-ySelectionInfo";
     info.textContent = this.name;
     span.appendChild(info);
     span.appendChild(document.createTextNode("⁠"));
+
     return span;
   }
   ignoreEvent(): boolean {
@@ -43,8 +48,63 @@ class Caret extends WidgetType {
   }
 }
 
-function remoteSelections(ytext: Y.Text, awareness: Awareness, fmLen: () => number): Extension {
+function publishCursor(awareness: Awareness, ytext: YDoc.Text, update: ViewUpdate, off: number): void {
+  const local = awareness.getLocalState();
+
+  if (!local) return;
+
+  const hasFocus = update.view.hasFocus;
+
+  if (!hasFocus) return;
+
+  const sel = update.state.selection.main;
+  const anchor = YDoc.createRelativePositionFromTypeIndex(ytext, Math.max(0, sel.anchor - off));
+  const head = YDoc.createRelativePositionFromTypeIndex(ytext, Math.max(0, sel.head - off));
+  const cur = local.cursor;
+  const same = cur && YDoc.compareRelativePositions(YDoc.createRelativePositionFromJSON(cur.anchor), anchor) && YDoc.compareRelativePositions(YDoc.createRelativePositionFromJSON(cur.head), head);
+
+  if (!same) awareness.setLocalStateField("cursor", { anchor, head });
+}
+
+function cursorStyle(user: any): { color: string; colorLight: string; name: string } {
+  const color = user?.color ?? "#30bced";
+
+  return { color, colorLight: user?.colorLight ?? color + "33", name: user?.name ?? "Anonymous" };
+}
+
+function decorateCursor(awarenessState: any, ydoc: YDoc.Doc, ytext: YDoc.Text, len: number, off: number): any[] {
+  const anchorPosition = YDoc.createAbsolutePositionFromRelativePosition(awarenessState.cursor.anchor, ydoc);
+  const headPosition = YDoc.createAbsolutePositionFromRelativePosition(awarenessState.cursor.head, ydoc);
+
+  if (!anchorPosition || !headPosition || anchorPosition.type !== ytext || headPosition.type !== ytext) return [];
+
+  const { color, colorLight, name } = cursorStyle(awarenessState.user);
+  const start = Math.min(len, Math.min(anchorPosition.index, headPosition.index) + off);
+  const end = Math.min(len, Math.max(anchorPosition.index, headPosition.index) + off);
+  const out: any[] = [];
+
+  if (start !== end) out.push(Decoration.mark({ attributes: { style: `background-color: ${colorLight}` }, class: "cm-ySelection" }).range(start, end));
+
+  out.push(Decoration.widget({ widget: new Caret(color, name), side: headPosition.index - anchorPosition.index > 0 ? 1 : -1 }).range(Math.min(len, headPosition.index + off)));
+
+  return out;
+}
+
+function remoteDecorations(awareness: Awareness, ydoc: YDoc.Doc, ytext: YDoc.Text, len: number, off: number): any[] {
+  const decos: any[] = [];
+
+  awareness.getStates().forEach((clientState: any, id: number) => {
+    if (id === ydoc.clientID || !clientState.cursor?.anchor || !clientState.cursor?.head) return;
+
+    decos.push(...decorateCursor(clientState, ydoc, ytext, len, off));
+  });
+
+  return decos;
+}
+
+function remoteSelections(ytext: YDoc.Text, awareness: Awareness, fmLen: () => number): Extension {
   const ydoc = ytext.doc!;
+
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet = Decoration.none;
@@ -55,161 +115,185 @@ function remoteSelections(ytext: Y.Text, awareness: Awareness, fmLen: () => numb
             queueMicrotask(() => view.dispatch({ annotations: [redraw.of(true)] }));
           }
         };
+
         awareness.on("change", this.listener);
       }
       destroy() {
         awareness.off("change", this.listener);
       }
-      update(u: ViewUpdate) {
-        const local = awareness.getLocalState();
-        if (local) {
-          const hasFocus = u.view.hasFocus;
-          const sel = hasFocus ? u.state.selection.main : null;
-          const off = fmLen();
-          if (sel) {
-            const anchor = Y.createRelativePositionFromTypeIndex(ytext, Math.max(0, sel.anchor - off));
-            const head = Y.createRelativePositionFromTypeIndex(ytext, Math.max(0, sel.head - off));
-            const cur = local.cursor;
-            if (!cur || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(cur.anchor), anchor) || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(cur.head), head)) {
-              awareness.setLocalStateField("cursor", { anchor, head });
-            }
-          } else if (local.cursor && hasFocus) {
-            awareness.setLocalStateField("cursor", null);
-          }
-        }
-        const decos: any[] = [];
-        const off = fmLen();
-        const len = u.state.doc.length;
-        awareness.getStates().forEach((state: any, id: number) => {
-          if (id === ydoc.clientID || !state.cursor?.anchor || !state.cursor?.head) return;
-          const a = Y.createAbsolutePositionFromRelativePosition(state.cursor.anchor, ydoc);
-          const h = Y.createAbsolutePositionFromRelativePosition(state.cursor.head, ydoc);
-          if (!a || !h || a.type !== ytext || h.type !== ytext) return;
-          const color = state.user?.color ?? "#30bced";
-          const colorLight = state.user?.colorLight ?? color + "33";
-          const name = state.user?.name ?? "Anonymous";
-          const start = Math.min(len, Math.min(a.index, h.index) + off);
-          const end = Math.min(len, Math.max(a.index, h.index) + off);
-          if (start !== end) decos.push(Decoration.mark({ attributes: { style: `background-color: ${colorLight}` }, class: "cm-ySelection" }).range(start, end));
-          decos.push(Decoration.widget({ widget: new Caret(color, name), side: h.index - a.index > 0 ? 1 : -1 }).range(Math.min(len, h.index + off)));
-        });
-        this.decorations = Decoration.set(decos, true);
+      update(update: ViewUpdate) {
+        publishCursor(awareness, ytext, update, fmLen());
+        this.decorations = Decoration.set(remoteDecorations(awareness, ydoc, ytext, update.state.doc.length, fmLen()), true);
       }
     },
-    { decorations: (v) => v.decorations },
+    { decorations: (pluginValue) => pluginValue.decorations },
   );
 }
 
 export const bindingHost: Extension = bindingCompartment.of([]);
 
-export function createNoteBinding(view: EditorView, ydoc: Y.Doc, awareness: Awareness, onActivity: () => void, stillValid: () => boolean = () => true): NoteBindingHandle {
+function deltaToChanges(delta: YDoc.YTextEvent["delta"], fmLen: number): { changes: ChangeSpec[]; pos: number } {
+  const changes: ChangeSpec[] = [];
+  let pos = fmLen;
+
+  for (const dir of delta) {
+    if (dir.retain !== undefined) pos += dir.retain;
+    else if (dir.insert !== undefined) changes.push({ from: pos, to: pos, insert: dir.insert as string });
+    else if (dir.delete !== undefined) {
+      changes.push({ from: pos, to: pos + dir.delete, insert: "" });
+      pos += dir.delete;
+    }
+  }
+
+  return { changes, pos };
+}
+
+function touchesFrontMatter(transaction: Transaction, fmLen: number): boolean {
+  let slow = false;
+
+  transaction.changes.iterChanges((fromA) => {
+    if (fromA < fmLen || (fmLen === 0 && fromA < 4)) slow = true;
+  });
+
+  return slow || (fmLen === 0 && transaction.state.doc.sliceString(0, 3) === "---");
+}
+
+/** Writes one local editor transaction into the doc. Returns the new front matter length. */
+function mirrorLocal(transaction: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text, fmLen: number): number {
+  if (touchesFrontMatter(transaction, fmLen)) {
+    const doc = transaction.state.doc.toString();
+
+    applyFile(ydoc, "md", doc, EDITOR);
+
+    return splitNote(doc).fmLen;
+  }
+
+  ydoc.transact(() => {
+    let adj = 0;
+
+    transaction.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
+      const insertedText = ins.sliceString(0, ins.length, "\n");
+
+      if (toA > fromA) ytext.delete(fromA - fmLen + adj, toA - fromA);
+
+      if (insertedText.length) ytext.insert(fromA - fmLen + adj, insertedText);
+
+      adj += insertedText.length - (toA - fromA);
+    });
+  }, EDITOR);
+
+  return fmLen;
+}
+
+function installExtension(view: EditorView, extension: Extension): void {
+  try {
+    view.dispatch({ effects: bindingCompartment.reconfigure(extension) });
+  } catch {
+    view.dispatch({ effects: StateEffect.appendConfig.of(extension) });
+  }
+}
+
+function replaceFrontMatter(view: EditorView, ydoc: YDoc.Doc, fmLen: number): number {
+  const cur = view.state.doc.sliceString(0, fmLen);
+  const block = noteFmBlock(ydoc, cur);
+
+  if (block === cur) return fmLen;
+
+  view.dispatch({ changes: textChanges(cur, block), annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
+
+  return block.length;
+}
+
+function replaceFromDoc(view: EditorView, ydoc: YDoc.Doc, ytext: YDoc.Text): number {
+  const cur = view.state.doc.toString();
+  const curBlock = cur.slice(0, splitNote(cur).fmLen);
+  const target = noteFmBlock(ydoc, curBlock) + ytext.toString();
+
+  if (target === cur) return splitNote(cur).fmLen;
+
+  view.dispatch({ changes: textChanges(cur, target), annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
+
+  return splitNote(target).fmLen;
+}
+
+export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: Awareness, onActivity: () => void, stillValid: () => boolean = () => true): NoteBindingHandle {
   const ytext = ydoc.getText("body");
-  const fm = ydoc.getMap("fm");
+  const frontMatter = ydoc.getMap("fm");
   let fmLen = 0;
   let destroyed = false;
   let handle: NoteBindingHandle;
 
   const valid = (): boolean => {
     if (destroyed) return false;
+
     if (stillValid()) return true;
+
     handle.destroy();
+
     return false;
   };
 
   const syncAllFromDoc = () => {
     if (!valid()) return;
-    const cur = view.state.doc.toString();
-    const curBlock = cur.slice(0, splitNote(cur).fmLen);
-    const target = noteFmBlock(ydoc, curBlock) + ytext.toString();
-    if (target === cur) {
-      fmLen = splitNote(cur).fmLen;
-      return;
-    }
-    view.dispatch({ changes: textChanges(cur, target), annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
-    fmLen = splitNote(target).fmLen;
+
+    fmLen = replaceFromDoc(view, ydoc, ytext);
   };
 
-  const bodyObserver = (e: Y.YTextEvent, tr: Y.Transaction) => {
-    if (tr.origin === EDITOR || !valid()) return;
-    const changes: ChangeSpec[] = [];
-    let pos = fmLen;
-    for (const d of e.delta) {
-      if (d.retain !== undefined) pos += d.retain;
-      else if (d.insert !== undefined) changes.push({ from: pos, to: pos, insert: d.insert as string });
-      else if (d.delete !== undefined) {
-        changes.push({ from: pos, to: pos + d.delete, insert: "" });
-        pos += d.delete;
-      }
-    }
+  const bodyObserver = (textEvent: YDoc.YTextEvent, transaction: YDoc.Transaction) => {
+    if (transaction.origin === EDITOR || !valid()) return;
+
+    const { changes, pos } = deltaToChanges(textEvent.delta, fmLen);
+
     if (pos > view.state.doc.length) return syncAllFromDoc();
+
     view.dispatch({ changes, annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
   };
 
-  const fmObserver = (_: Y.YEvent<any>[], tr: Y.Transaction) => {
-    if (tr.origin === EDITOR || !valid()) return;
-    const cur = view.state.doc.sliceString(0, fmLen);
-    const block = noteFmBlock(ydoc, cur);
-    if (block === cur) return;
-    view.dispatch({ changes: textChanges(cur, block), annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
-    fmLen = block.length;
+  const fmObserver = (_: YDoc.YEvent<any>[], transaction: YDoc.Transaction) => {
+    if (transaction.origin === EDITOR || !valid()) return;
+
+    fmLen = replaceFrontMatter(view, ydoc, fmLen);
   };
 
-  const onLocal = (u: ViewUpdate) => {
-    if (!u.docChanged || !valid()) return;
-    for (const tr of u.transactions) {
-      if (!tr.docChanged || tr.annotation(fromRemote)) continue;
+  const onLocal = (update: ViewUpdate) => {
+    if (!update.docChanged || !valid()) return;
+
+    for (const transaction of update.transactions) {
+      if (!transaction.docChanged || transaction.annotation(fromRemote)) continue;
+
       onActivity();
-      let slow = false;
-      tr.changes.iterChanges((fromA) => {
-        if (fromA < fmLen || (fmLen === 0 && fromA < 4)) slow = true;
-      });
-      if (!slow && fmLen === 0 && tr.state.doc.sliceString(0, 3) === "---") slow = true;
-      if (slow) {
-        const text = tr.state.doc.toString();
-        applyFile(ydoc, "md", text, EDITOR);
-        fmLen = splitNote(text).fmLen;
-        continue;
-      }
-      const off = fmLen;
-      ydoc.transact(() => {
-        let adj = 0;
-        tr.changes.iterChanges((fromA, toA, _fb, _tb, ins) => {
-          const text = ins.sliceString(0, ins.length, "\n");
-          if (toA > fromA) ytext.delete(fromA - off + adj, toA - fromA);
-          if (text.length) ytext.insert(fromA - off + adj, text);
-          adj += text.length - (toA - fromA);
-        });
-      }, EDITOR);
+      fmLen = mirrorLocal(transaction, ydoc, ytext, fmLen);
     }
   };
 
   const ext: Extension = [yRemoteSelectionsTheme, remoteSelections(ytext, awareness, () => fmLen), EditorView.updateListener.of(onLocal)];
-  const install = (e: Extension) => {
-    try {
-      view.dispatch({ effects: bindingCompartment.reconfigure(e) });
-    } catch {
-      view.dispatch({ effects: StateEffect.appendConfig.of(e) });
-    }
-  };
+  const install = (extension: Extension) => installExtension(view, extension);
+
   handle = {
     destroy() {
       if (destroyed) return;
+
       destroyed = true;
       ytext.unobserve(bodyObserver);
-      fm.unobserveDeep(fmObserver);
+      frontMatter.unobserveDeep(fmObserver);
+
       try {
         install([]);
       } catch {}
     },
   };
+
   if (!stillValid()) {
     destroyed = true;
+
     return handle;
   }
+
   syncAllFromDoc();
   install(ext);
   ytext.observe(bodyObserver);
-  fm.observeDeep(fmObserver);
+  frontMatter.observeDeep(fmObserver);
+
   return handle;
 }
 
@@ -231,37 +315,45 @@ export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: E
       constructor(view: EditorView) {
         this.sync(view);
       }
-      update(u: ViewUpdate) {
-        this.sync(u.view);
+      update(url: ViewUpdate) {
+        this.sync(url.view);
       }
       sync(view: EditorView) {
-        const e = engine();
+        const editorAttacher = engine();
         const path = pathOf(view);
-        if (path === this.path && (this.detach || this.attaching || !e)) return;
+
+        if (path === this.path && (this.detach || this.attaching || !editorAttacher)) return;
+
         if (path === this.path && this.path === null) return;
+
         this.teardown();
         this.path = path;
-        if (!e || !path || !path.endsWith(".md")) return;
-        const t = ++this.token;
-        const stillValid = () => t === this.token && pathOf(view) === path;
+
+        if (!editorAttacher || !path || !path.endsWith(".md")) return;
+
+        const token = ++this.token;
+        const stillValid = () => token === this.token && pathOf(view) === path;
+
         this.attaching = true;
-        void e
+        void editorAttacher
           .attachEditor(path, view, user(), stillValid)
-          .then((d) => {
-            if (t !== this.token) return d?.();
+          .then((data) => {
+            if (token !== this.token) return data?.();
+
             this.attaching = false;
-            this.detach = d;
+            this.detach = data;
           })
           .catch(() => {
-            if (t === this.token) this.attaching = false;
+            if (token === this.token) this.attaching = false;
           });
       }
       teardown() {
         this.token++;
         this.attaching = false;
-        const d = this.detach;
+        const detach = this.detach;
+
         this.detach = null;
-        d?.();
+        detach?.();
       }
       destroy() {
         this.teardown();

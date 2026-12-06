@@ -10,50 +10,72 @@ export interface Http {
   request(method: string, url: string, opts?: { headers?: Record<string, string>; body?: Uint8Array | string; maxBytes?: number }): Promise<HttpResponse>;
 }
 
+function tooLarge(max: number): Error {
+  return new Error(`response is larger than ${max} bytes`);
+}
+
+async function readLimited(response: Response, max: number): Promise<Uint8Array> {
+  const body = response.body!;
+
+  if (Number(response.headers.get("content-length") ?? 0) > max) {
+    await body.cancel();
+
+    throw tooLarge(max);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = body.getReader();
+
+  for (;;) {
+    const { done, value } = await reader.read();
+
+    if (done) break;
+
+    size += value.length;
+
+    if (size > max) {
+      await reader.cancel();
+
+      throw tooLarge(max);
+    }
+
+    chunks.push(value);
+  }
+
+  const bodyBytes = new Uint8Array(size);
+  let at = 0;
+
+  for (const chunk of chunks) {
+    bodyBytes.set(chunk, at);
+    at += chunk.length;
+  }
+
+  return bodyBytes;
+}
+
+function requestBody(headers: Record<string, string>, body: Uint8Array | string | undefined): BodyInit | undefined {
+  if (typeof body === "string") {
+    headers["content-type"] ??= "application/json";
+
+    return body;
+  }
+
+  return body ? (new Uint8Array(body).buffer as ArrayBuffer) : undefined;
+}
+
 export const fetchHttp: Http = {
   async request(method, url, opts) {
     const headers = { ...(opts?.headers ?? {}) };
-    let body: BodyInit | undefined;
-    if (typeof opts?.body === "string") {
-      headers["content-type"] ??= "application/json";
-      body = opts.body;
-    } else if (opts?.body) {
-      body = new Uint8Array(opts.body).buffer as ArrayBuffer;
-    }
-    const r = await fetch(url, { method, headers, body });
+    const body = requestBody(headers, opts?.body);
+    const response = await fetch(url, { method, headers, body });
     const max = opts?.maxBytes;
-    let bytes: Uint8Array;
-    if (max === undefined || !r.body) {
-      bytes = new Uint8Array(await r.arrayBuffer());
-    } else {
-      if (Number(r.headers.get("content-length") ?? 0) > max) {
-        await r.body.cancel();
-        throw new Error(`response is larger than ${max} bytes`);
-      }
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      const reader = r.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > max) {
-          await reader.cancel();
-          throw new Error(`response is larger than ${max} bytes`);
-        }
-        chunks.push(value);
-      }
-      bytes = new Uint8Array(size);
-      let at = 0;
-      for (const c of chunks) {
-        bytes.set(c, at);
-        at += c.length;
-      }
-    }
+    const bodyBytes = max === undefined || !response.body ? new Uint8Array(await response.arrayBuffer()) : await readLimited(response, max);
+
     return {
-      status: r.status,
-      bytes,
-      json: () => JSON.parse(new TextDecoder().decode(bytes)),
+      status: response.status,
+      bytes: bodyBytes,
+      json: () => JSON.parse(new TextDecoder().decode(bodyBytes)),
     };
   },
 };
@@ -64,42 +86,53 @@ const SEAL_OVERHEAD = 1 + 24 + 16;
 export class Api {
   constructor(private http: Http, private base: string, private auth: Auth | null) {}
 
-  private url(p: string): string {
-    return this.base.replace(/\/+$/, "") + p;
+  private url(path: string): string {
+    return this.base.replace(/\/+$/, "") + path;
   }
 
   /** Sends with the current session. On 401 it logs in again and retries one time. */
-  private async call(method: string, p: string, body?: Uint8Array | string, maxBytes?: number): Promise<HttpResponse> {
+  private async call(method: string, path: string, body?: Uint8Array | string, maxBytes?: number): Promise<HttpResponse> {
     for (let fresh = false; ; fresh = true) {
       const headers: Record<string, string> = this.auth ? { authorization: `Bearer ${await this.auth.session(fresh)}` } : {};
-      const r = await this.http.request(method, this.url(p), { headers, body, maxBytes });
-      if (r.status !== 401 || !this.auth || fresh) return r;
+      const response = await this.http.request(method, this.url(path), { headers, body, maxBytes });
+
+      if (response.status !== 401 || !this.auth || fresh) return response;
     }
   }
 
   async getVault(): Promise<{ initialized: boolean; salt: string | null; kdf: { opslimit: number; memlimit: number } | null; key_check: string | null }> {
-    const r = await this.call("GET", "/vault");
-    if (r.status !== 200) throw new Error(`vault request failed (${r.status})`);
-    return r.json();
+    const response = await this.call("GET", "/vault");
+
+    if (response.status !== 200) throw new Error(`vault request failed (${response.status})`);
+
+    return response.json();
   }
 
-  async putVault(v: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
-    const r = await this.call("PUT", "/vault", JSON.stringify(v));
-    if (r.status === 409) return false;
-    if (r.status !== 204) throw new Error(`vault init failed (${r.status})`);
+  async putVault(vault: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
+    const response = await this.call("PUT", "/vault", JSON.stringify(vault));
+
+    if (response.status === 409) return false;
+
+    if (response.status !== 204) throw new Error(`vault init failed (${response.status})`);
+
     return true;
   }
 
-  async putBlob(hash: string, data: Uint8Array): Promise<void> {
-    const head = await this.call("HEAD", `/blob/${hash}`);
+  async putBlob(blobHash: string, blobBytes: Uint8Array): Promise<void> {
+    const head = await this.call("HEAD", `/blob/${blobHash}`);
+
     if (head.status === 200) return;
-    const r = await this.call("PUT", `/blob/${hash}`, data);
-    if (r.status !== 204) throw new Error(`blob upload failed (${r.status})`);
+
+    const response = await this.call("PUT", `/blob/${blobHash}`, blobBytes);
+
+    if (response.status !== 204) throw new Error(`blob upload failed (${response.status})`);
   }
 
-  async getBlob(hash: string, maxBytes = MAX_BLOB_BYTES): Promise<Uint8Array> {
-    const r = await this.call("GET", `/blob/${hash}`, undefined, maxBytes + SEAL_OVERHEAD);
-    if (r.status !== 200) throw new Error(`blob download failed (${r.status})`);
-    return r.bytes;
+  async getBlob(blobHash: string, maxBytes = MAX_BLOB_BYTES): Promise<Uint8Array> {
+    const response = await this.call("GET", `/blob/${blobHash}`, undefined, maxBytes + SEAL_OVERHEAD);
+
+    if (response.status !== 200) throw new Error(`blob download failed (${response.status})`);
+
+    return response.bytes;
   }
 }

@@ -21,23 +21,29 @@ export const SALT_LEN = 16;
 /** Checks values that the server sent before they go to the key derivation. */
 export function validateKdf(kdf: KdfParams | null, saltLen: number): void {
   if (!kdf || !Number.isInteger(kdf.opslimit) || !Number.isInteger(kdf.memlimit)) throw new Error("server sent no kdf parameters");
+
   if (saltLen !== SALT_LEN) throw new Error("server sent a salt of the wrong length");
+
   if (kdf.opslimit < KDF_MIN_OPS || kdf.opslimit > KDF_MAX_OPS) throw new Error("server sent kdf opslimit out of range");
+
   if (kdf.memlimit < KDF_MIN_MEM || kdf.memlimit > KDF_MAX_MEM) throw new Error("server sent kdf memlimit out of range");
 }
 
 export async function defaultKdf(): Promise<KdfParams> {
   await sodium.ready;
+
   return { opslimit: sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE, memlimit: sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE };
 }
 
 export async function randomSalt(): Promise<Uint8Array> {
   await sodium.ready;
+
   return sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
 }
 
 export async function deriveMasterKey(passphrase: string, salt: Uint8Array, kdf: KdfParams): Promise<Uint8Array> {
   await sodium.ready;
+
   return sodium.crypto_pwhash(32, passphrase, salt, kdf.opslimit, kdf.memlimit, sodium.crypto_pwhash_ALG_ARGON2ID13);
 }
 
@@ -53,27 +59,32 @@ export class SodiumCodec implements Codec {
 
   static async create(master: Uint8Array): Promise<SodiumCodec> {
     await sodium.ready;
+
     return new SodiumCodec(master);
   }
 
-  useFixedNonceForTests(n: Uint8Array): void {
-    this.fixedNonce = n;
+  useFixedNonceForTests(nonceBytes: Uint8Array): void {
+    this.fixedNonce = nonceBytes;
   }
 
-  seal(kind: SealKind, id: string, data: Uint8Array): Uint8Array {
+  seal(sealKind: SealKind, id: string, plainBytes: Uint8Array): Uint8Array {
     const nonce = this.fixedNonce ?? sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-    const ct = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(data, `${kind}:${id}`, null, nonce, this.contentKey);
-    const out = new Uint8Array(1 + nonce.length + ct.length);
+    const content = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plainBytes, `${sealKind}:${id}`, null, nonce, this.contentKey);
+    const out = new Uint8Array(1 + nonce.length + content.length);
+
     out[0] = VERSION;
     out.set(nonce, 1);
-    out.set(ct, 1 + nonce.length);
+    out.set(content, 1 + nonce.length);
+
     return out;
   }
 
-  open(kind: SealKind, id: string, data: Uint8Array): Uint8Array {
-    if (data.length < 1 + 24 + 16 || data[0] !== VERSION) throw new Error("bad envelope");
-    const nonce = data.subarray(1, 25);
-    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, data.subarray(25), `${kind}:${id}`, nonce, this.contentKey);
+  open(sealKind: SealKind, id: string, sealedBytes: Uint8Array): Uint8Array {
+    if (sealedBytes.length < 1 + 24 + 16 || sealedBytes[0] !== VERSION) throw new Error("bad envelope");
+
+    const nonce = sealedBytes.subarray(1, 25);
+
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealedBytes.subarray(25), `${sealKind}:${id}`, nonce, this.contentKey);
   }
 
   pathKey(path: string): string {

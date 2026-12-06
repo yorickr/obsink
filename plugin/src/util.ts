@@ -1,31 +1,38 @@
 import diff from "fast-diff";
-import type * as Y from "yjs";
+import type * as YDoc from "yjs";
 
-export function b64enc(u8: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000));
-  return btoa(s);
+export function b64enc(rawBytes: Uint8Array): string {
+  let binaryString = "";
+
+  for (let i = 0; i < rawBytes.length; i += 0x8000) binaryString += String.fromCharCode(...rawBytes.subarray(i, i + 0x8000));
+
+  return btoa(binaryString);
 }
 
-export function b64dec(s: string): Uint8Array {
-  const bin = atob(s);
+export function b64dec(encodedText: string): Uint8Array {
+  const bin = atob(encodedText);
   const out = new Uint8Array(bin.length);
+
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+
   return out;
 }
 
-export function toHex(u8: Uint8Array): string {
-  return Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
+export function toHex(rawBytes: Uint8Array): string {
+  return Array.from(rawBytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function fromHex(s: string): Uint8Array {
-  const out = new Uint8Array(s.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+export function fromHex(hexText: string): Uint8Array {
+  const out = new Uint8Array(hexText.length / 2);
+
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hexText.slice(i * 2, i * 2 + 2), 16);
+
   return out;
 }
 
-export async function sha256Hex(data: Uint8Array): Promise<string> {
-  const buf = new Uint8Array(data).buffer as ArrayBuffer;
+export async function sha256Hex(rawBytes: Uint8Array): Promise<string> {
+  const buf = new Uint8Array(rawBytes).buffer as ArrayBuffer;
+
   return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
 }
 
@@ -33,85 +40,120 @@ export function newFileId(): string {
   return toHex(crypto.getRandomValues(new Uint8Array(16)));
 }
 
-export function fastHash(s: string): string {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
+export function fastHash(inputText: string): string {
+  let hashLow = 0xdeadbeef;
+  let hashHigh = 0x41c6ce57;
+
+  for (let i = 0; i < inputText.length; i++) {
+    const change = inputText.charCodeAt(i);
+
+    hashLow = Math.imul(hashLow ^ change, 2654435761);
+    hashHigh = Math.imul(hashHigh ^ change, 1597334677);
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36) + ":" + s.length;
+
+  hashLow = Math.imul(hashLow ^ (hashLow >>> 16), 2246822507) ^ Math.imul(hashHigh ^ (hashHigh >>> 13), 3266489909);
+  hashHigh = Math.imul(hashHigh ^ (hashHigh >>> 16), 2246822507) ^ Math.imul(hashLow ^ (hashLow >>> 13), 3266489909);
+
+  return (4294967296 * (2097151 & hashHigh) + (hashLow >>> 0)).toString(36) + ":" + inputText.length;
 }
 
-export function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a as object);
-  const kb = Object.keys(b as object);
-  if (ka.length !== kb.length) return false;
-  return ka.every((k) => deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+export function deepEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
+
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+
+  const keysFirst = Object.keys(left as object);
+  const keysSecond = Object.keys(right as object);
+
+  if (keysFirst.length !== keysSecond.length) return false;
+
+  return keysFirst.every((fieldKey) => deepEqual((left as Record<string, unknown>)[fieldKey], (right as Record<string, unknown>)[fieldKey]));
 }
 
 const DIFF_LIMIT = 400_000;
 
-export function applyTextDiff(ytext: Y.Text, next: string): boolean {
+/** Lengths of the common prefix and of the common suffix after it. */
+function commonAffixes(prev: string, next: string): { head: number; tail: number } {
+  const max = Math.min(prev.length, next.length);
+  let head = 0;
+
+  while (head < max && prev.charCodeAt(head) === next.charCodeAt(head)) head++;
+
+  let tail = 0;
+
+  while (tail < max - head && prev.charCodeAt(prev.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail)) tail++;
+
+  return { head, tail };
+}
+
+function applyOneEdit(ytext: YDoc.Text, prev: string, next: string): void {
+  const { head, tail } = commonAffixes(prev, next);
+
+  if (prev.length - head - tail > 0) ytext.delete(head, prev.length - head - tail);
+
+  if (next.length - head - tail > 0) ytext.insert(head, next.slice(head, next.length - tail));
+}
+
+export function applyTextDiff(ytext: YDoc.Text, next: string): boolean {
   const prev = ytext.toString();
+
   if (prev === next) return false;
+
   if (prev.length + next.length > DIFF_LIMIT) {
-    let s = 0;
-    const max = Math.min(prev.length, next.length);
-    while (s < max && prev.charCodeAt(s) === next.charCodeAt(s)) s++;
-    let e = 0;
-    while (e < max - s && prev.charCodeAt(prev.length - 1 - e) === next.charCodeAt(next.length - 1 - e)) e++;
-    if (prev.length - s - e > 0) ytext.delete(s, prev.length - s - e);
-    if (next.length - s - e > 0) ytext.insert(s, next.slice(s, next.length - e));
+    applyOneEdit(ytext, prev, next);
+
     return true;
   }
+
   let pos = 0;
-  for (const [op, text] of diff(prev, next)) {
-    if (op === diff.EQUAL) pos += text.length;
-    else if (op === diff.DELETE) ytext.delete(pos, text.length);
+
+  for (const [operation, diffText] of diff(prev, next)) {
+    if (operation === diff.EQUAL) pos += diffText.length;
+    else if (operation === diff.DELETE) ytext.delete(pos, diffText.length);
     else {
-      ytext.insert(pos, text);
-      pos += text.length;
+      ytext.insert(pos, diffText);
+      pos += diffText.length;
     }
   }
+
   return true;
 }
 
-export function textChanges(prev: string, next: string): { from: number; to: number; insert: string }[] {
-  const out: { from: number; to: number; insert: string }[] = [];
+type TextChange = { from: number; to: number; insert: string };
+
+export function textChanges(prev: string, next: string): TextChange[] {
+  if (prev.length + next.length > DIFF_LIMIT) {
+    const { head, tail } = commonAffixes(prev, next);
+
+    return [{ from: head, to: prev.length - tail, insert: next.slice(head, next.length - tail) }];
+  }
+
+  const out: TextChange[] = [];
   let pos = 0;
-  let pending: { from: number; to: number; insert: string } | null = null;
+  let pending: TextChange | null = null;
   const flush = () => {
     if (pending) out.push(pending);
+
     pending = null;
   };
-  if (prev.length + next.length > DIFF_LIMIT) {
-    let s = 0;
-    const max = Math.min(prev.length, next.length);
-    while (s < max && prev.charCodeAt(s) === next.charCodeAt(s)) s++;
-    let e = 0;
-    while (e < max - s && prev.charCodeAt(prev.length - 1 - e) === next.charCodeAt(next.length - 1 - e)) e++;
-    return [{ from: s, to: prev.length - e, insert: next.slice(s, next.length - e) }];
-  }
-  for (const [op, text] of diff(prev, next)) {
-    if (op === diff.EQUAL) {
+
+  for (const [operation, diffText] of diff(prev, next)) {
+    if (operation === diff.EQUAL) {
       flush();
-      pos += text.length;
-    } else if (op === diff.DELETE) {
+      pos += diffText.length;
+    } else if (operation === diff.DELETE) {
       pending ??= { from: pos, to: pos, insert: "" };
-      pending.to += text.length;
-      pos += text.length;
+      pending.to += diffText.length;
+      pos += diffText.length;
     } else {
       pending ??= { from: pos, to: pos, insert: "" };
-      pending.insert += text;
+      pending.insert += diffText;
     }
   }
+
   flush();
+
   return out;
 }

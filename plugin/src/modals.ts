@@ -3,27 +3,34 @@ import type { ActivityEvent, ConflictChoice, FileInfo, PendingConflict, SyncEngi
 import { diffLines } from "./linediff";
 import { auditText, type AuditEntry } from "./audit";
 
-function css(el: HTMLElement, s: Partial<CSSStyleDeclaration>): void {
-  Object.assign(el.style, s);
+function css(element: HTMLElement, styles: Partial<CSSStyleDeclaration>): void {
+  Object.assign(element.style, styles);
 }
 
 function stamp(sec: number): string {
   return new Date(sec).toLocaleString();
 }
 
-function eventText(e: ActivityEvent): string {
-  const parts = [new Date(e.time).toLocaleTimeString(), e.kind];
-  if (e.path) parts.push(e.path);
-  if (e.size !== undefined) parts.push(`${e.size} bytes`);
-  if (e.seq !== undefined) parts.push(`seq ${e.seq}`);
-  if (e.message) parts.push(e.message);
+function eventText(activityEvent: ActivityEvent): string {
+  const parts = [new Date(activityEvent.time).toLocaleTimeString(), activityEvent.kind];
+
+  if (activityEvent.path) parts.push(activityEvent.path);
+
+  if (activityEvent.size !== undefined) parts.push(`${activityEvent.size} bytes`);
+
+  if (activityEvent.seq !== undefined) parts.push(`seq ${activityEvent.seq}`);
+
+  if (activityEvent.message) parts.push(activityEvent.message);
+
   return parts.join("  ");
 }
 
-function eventRow(parent: HTMLElement, e: ActivityEvent): void {
-  const row = parent.createDiv({ text: eventText(e) });
+function eventRow(parent: HTMLElement, activityEvent: ActivityEvent): void {
+  const row = parent.createDiv({ text: eventText(activityEvent) });
+
   css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
-  if (e.kind === "error") row.style.color = "var(--text-error)";
+
+  if (activityEvent.kind === "error") row.style.color = "var(--text-error)";
 }
 
 export class ActivityModal extends Modal {
@@ -50,16 +57,21 @@ export class ActivityModal extends Modal {
     css(this.modalEl, { width: "min(1000px, 95vw)", maxWidth: "95vw", height: "min(800px, 90vh)", maxHeight: "90vh", display: "flex", flexDirection: "column" });
     css(this.contentEl, { flex: "1", minHeight: "0", display: "flex", flexDirection: "column" });
     const tabs = this.contentEl.createDiv();
+
     css(tabs, { display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "8px" });
+
     for (const [id, label] of [["local", "This device"], ["shared", "Shared audit log"]] as const) {
-      const b = tabs.createEl("button", { text: label });
-      b.addEventListener("click", () => {
+      const button = tabs.createEl("button", { text: label });
+
+      button.addEventListener("click", () => {
         this.tab = id;
         this.render();
       });
     }
+
     const bar = this.contentEl.createEl("label");
     const box = bar.createEl("input", { type: "checkbox" });
+
     bar.createSpan({ text: " Errors only" });
     box.addEventListener("change", () => {
       this.errorsOnly = box.checked;
@@ -74,13 +86,16 @@ export class ActivityModal extends Modal {
   onClose(): void {
     this.off?.();
     this.off = null;
+
     if (this.timer) clearTimeout(this.timer);
+
     this.timer = null;
     this.contentEl.empty();
   }
 
   private schedule(): void {
     if (this.timer) return;
+
     this.timer = setTimeout(() => {
       this.timer = null;
       this.render();
@@ -89,31 +104,41 @@ export class ActivityModal extends Modal {
 
   private render(): void {
     if (!this.listEl) return;
+
     if (this.tab === "shared") return void this.renderShared(this.listEl);
+
     this.listEl.empty();
-    const list = this.events().filter((e) => !this.errorsOnly || e.kind === "error");
-    if (!list.length) this.listEl.createDiv({ text: "No events" });
-    for (const e of list) eventRow(this.listEl, e);
+    const events = this.events().filter((activityEvent) => !this.errorsOnly || activityEvent.kind === "error");
+
+    if (!events.length) this.listEl.createDiv({ text: "No events" });
+
+    for (const activityEvent of events) eventRow(this.listEl, activityEvent);
   }
 
-  private renderShared(el: HTMLElement): void {
+  private renderShared(element: HTMLElement): void {
     const token = ++this.token;
-    el.empty();
-    el.createDiv({ text: "Loading" });
+
+    element.empty();
+    element.createDiv({ text: "Loading" });
     this.shared().then(
       (rows) => {
         if (token !== this.token || this.tab !== "shared") return;
-        el.empty();
-        const list = rows.filter((e) => !this.errorsOnly || e.kind === "error" || e.kind === "auth_fail" || e.kind === "reauth_fail");
-        if (!list.length) el.createDiv({ text: "No events" });
-        for (const e of list) {
-          const row = el.createDiv({ text: auditText(e) });
+
+        element.empty();
+        const shown = rows.filter((entry) => !this.errorsOnly || entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail");
+
+        if (!shown.length) element.createDiv({ text: "No events" });
+
+        for (const entry of shown) {
+          const row = element.createDiv({ text: auditText(entry) });
+
           css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
-          if (e.kind === "error" || e.kind === "auth_fail" || e.kind === "reauth_fail") row.style.color = "var(--text-error)";
+
+          if (entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail") row.style.color = "var(--text-error)";
         }
       },
-      (e) => {
-        if (token === this.token) el.setText("Cannot load the audit log: " + (e as Error).message);
+      (error) => {
+        if (token === this.token) element.setText("Cannot load the audit log: " + (error as Error).message);
       },
     );
   }
@@ -129,26 +154,35 @@ export class FileInfoModal extends Modal {
 
   onOpen(): void {
     const i = this.info;
+
     this.titleEl.setText("Sync info");
-    const el = this.contentEl;
-    el.createEl("p", { text: i.path });
-    const table = el.createEl("table");
-    const row = (k: string, v: string) => {
-      const tr = table.createEl("tr");
-      tr.createEl("td", { text: k });
-      tr.createEl("td", { text: v });
+    const element = this.contentEl;
+
+    element.createEl("p", { text: i.path });
+    const table = element.createEl("table");
+    const row = (label: string, value: string) => {
+      const trace = table.createEl("tr");
+
+      trace.createEl("td", { text: label });
+      trace.createEl("td", { text: value });
     };
+
     row("Type", i.type);
     row("State", i.state);
     row("Server sequence reached", i.cursor === null ? "none" : String(i.cursor));
     row("Last snapshot", i.snapshot === null ? "none" : String(i.snapshot));
-    el.createEl("h4", { text: "Server versions" });
-    if (i.versionsError) el.createDiv({ text: `Cannot list versions: ${i.versionsError}` });
-    else if (!i.versions.length) el.createDiv({ text: "No versions" });
-    for (const v of [...i.versions].reverse()) el.createDiv({ text: `${stamp(v.created * 1000)}  ${v.size} bytes  seq ${v.upto}` });
-    el.createEl("h4", { text: "Recent activity" });
-    if (!i.events.length) el.createDiv({ text: "No events" });
-    for (const e of i.events) eventRow(el, e);
+    element.createEl("h4", { text: "Server versions" });
+
+    if (i.versionsError) element.createDiv({ text: `Cannot list versions: ${i.versionsError}` });
+    else if (!i.versions.length) element.createDiv({ text: "No versions" });
+
+    for (const versionInfo of [...i.versions].reverse()) element.createDiv({ text: `${stamp(versionInfo.created * 1000)}  ${versionInfo.size} bytes  seq ${versionInfo.upto}` });
+
+    element.createEl("h4", { text: "Recent activity" });
+
+    if (!i.events.length) element.createDiv({ text: "No events" });
+
+    for (const activityEvent of i.events) eventRow(element, activityEvent);
   }
 
   onClose(): void {
@@ -177,14 +211,16 @@ export class RestoreModal extends Modal {
     this.titleEl.setText("Restore file to an earlier version");
     css(this.modalEl, { width: "min(1000px, 95vw)" });
     const body = this.contentEl.createDiv();
+
     css(body, { display: "flex", gap: "12px", height: "60vh" });
     this.listEl = body.createDiv();
     css(this.listEl, { width: "260px", flexShrink: "0", overflowY: "auto", borderRight: "1px solid var(--background-modifier-border)", paddingRight: "8px" });
-    const right = body.createDiv();
-    css(right, { flex: "1", display: "flex", flexDirection: "column", minWidth: "0" });
-    this.diffEl = right.createDiv();
+    const element = body.createDiv();
+
+    css(element, { flex: "1", display: "flex", flexDirection: "column", minWidth: "0" });
+    this.diffEl = element.createDiv();
     css(this.diffEl, { flex: "1", overflow: "auto" });
-    this.button = right.createEl("button", { text: "Restore this version" });
+    this.button = element.createEl("button", { text: "Restore this version" });
     this.button.classList.add("mod-cta");
     this.button.disabled = true;
     this.button.addEventListener("click", () => void this.restore());
@@ -199,66 +235,92 @@ export class RestoreModal extends Modal {
 
   private renderList(): void {
     if (!this.listEl) return;
+
     this.listEl.empty();
-    for (const v of [...this.versions].reverse()) {
-      const item = this.listEl.createDiv({ text: `${stamp(v.created * 1000)} (${v.size} bytes)` });
-      css(item, { padding: "4px 6px", cursor: "pointer", borderRadius: "var(--radius-s)" });
-      if (v.upto === this.selected) item.style.background = "var(--background-modifier-hover)";
-      item.addEventListener("click", () => void this.select(v.upto));
+
+    for (const value of [...this.versions].reverse()) {
+      const element = this.listEl.createDiv({ text: `${stamp(value.created * 1000)} (${value.size} bytes)` });
+
+      css(element, { padding: "4px 6px", cursor: "pointer", borderRadius: "var(--radius-s)" });
+
+      if (value.upto === this.selected) element.style.background = "var(--background-modifier-hover)";
+
+      element.addEventListener("click", () => void this.select(value.upto));
     }
   }
 
   private async select(upto: number): Promise<void> {
     this.selected = upto;
     const token = ++this.token;
+
     this.renderList();
+
     if (this.button) this.button.disabled = true;
+
     this.diffEl?.setText("Loading");
+
     try {
       let old = this.cache.get(upto);
+
       if (old === undefined) {
         old = await this.engine.versionText(this.path, upto);
         this.cache.set(upto, old);
       }
+
       const current = await this.engine.currentText(this.path);
+
       if (token !== this.token) return;
+
       this.showDiff(current, old);
-    } catch (e) {
+    } catch (error) {
       if (token !== this.token) return;
+
       this.diffEl?.empty();
-      const err = this.diffEl?.createDiv({ text: (e as Error).message });
-      if (err) err.style.color = "var(--text-error)";
+      const element = this.diffEl?.createDiv({ text: (error as Error).message });
+
+      if (element) element.style.color = "var(--text-error)";
     }
   }
 
   private showDiff(current: string, old: string): void {
-    const el = this.diffEl;
-    if (!el) return;
-    el.empty();
+    const element = this.diffEl;
+
+    if (!element) return;
+
+    element.empty();
     const lines = diffLines(current, old);
+
     if (current === old) {
-      el.createDiv({ text: "This version is the same as the current file" });
+      element.createDiv({ text: "This version is the same as the current file" });
+
       if (this.button) this.button.disabled = true;
+
       return;
     }
+
     if (this.button) this.button.disabled = false;
-    for (const l of lines) {
-      const mark = l.op === "add" ? "+ " : l.op === "remove" ? "- " : "  ";
-      const row = el.createDiv({ text: mark + l.text });
+
+    for (const line of lines) {
+      const mark = line.op === "add" ? "+ " : line.op === "remove" ? "- " : "  ";
+      const row = element.createDiv({ text: mark + line.text });
+
       css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", whiteSpace: "pre-wrap", wordBreak: "break-all" });
-      if (l.op === "add") row.style.background = "var(--background-modifier-success)";
-      if (l.op === "remove") row.style.background = "var(--background-modifier-error)";
+
+      if (line.op === "add") row.style.background = "var(--background-modifier-success)";
+
+      if (line.op === "remove") row.style.background = "var(--background-modifier-error)";
     }
   }
 
   private async restore(): Promise<void> {
     if (this.selected === null) return;
+
     try {
       await this.engine.restoreVersion(this.path, this.selected);
       new Notice("Restored " + this.path);
       this.close();
-    } catch (e) {
-      new Notice("Restore failed: " + (e as Error).message);
+    } catch (error) {
+      new Notice("Restore failed: " + (error as Error).message);
     }
   }
 }
@@ -274,24 +336,29 @@ export class DeletedModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Restore a deleted file");
-    const list = this.contentEl.createDiv();
-    css(list, { maxHeight: "60vh", overflowY: "auto" });
-    for (const f of this.files) {
-      const row = list.createDiv();
+    const element = this.contentEl.createDiv();
+
+    css(element, { maxHeight: "60vh", overflowY: "auto" });
+
+    for (const file of this.files) {
+      const row = element.createDiv();
+
       css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
-      const name = row.createDiv({ text: f.path });
+      const name = row.createDiv({ text: file.path });
+
       css(name, { flex: "1", wordBreak: "break-all" });
       const btn = row.createEl("button", { text: "Restore" });
+
       btn.addEventListener("click", () => {
         btn.disabled = true;
-        void this.engine.restoreDeleted(f.file).then(
+        void this.engine.restoreDeleted(file.file).then(
           (path) => {
             new Notice("Restored " + path);
             this.close();
           },
-          (e) => {
+          (error) => {
             btn.disabled = false;
-            new Notice("Restore failed: " + (e as Error).message);
+            new Notice("Restore failed: " + (error as Error).message);
           },
         );
       });
@@ -315,24 +382,29 @@ export class BlobVersionsModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Restore " + this.path);
-    const list = this.contentEl.createDiv();
-    css(list, { maxHeight: "60vh", overflowY: "auto" });
-    for (const v of this.versions) {
-      const row = list.createDiv();
+    const element = this.contentEl.createDiv();
+
+    css(element, { maxHeight: "60vh", overflowY: "auto" });
+
+    for (const version of this.versions) {
+      const row = element.createDiv();
+
       css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
-      const label = row.createDiv({ text: `${stamp(v.created * 1000)}, ${v.device ?? "unknown device"} (${v.size} bytes)` });
+      const label = row.createDiv({ text: `${stamp(version.created * 1000)}, ${version.device ?? "unknown device"} (${version.size} bytes)` });
+
       css(label, { flex: "1" });
       const btn = row.createEl("button", { text: "Restore" });
+
       btn.addEventListener("click", () => {
         btn.disabled = true;
-        void this.engine.restoreBlobVersion(this.path, v.rev).then(
+        void this.engine.restoreBlobVersion(this.path, version.rev).then(
           () => {
             new Notice("Restored " + this.path);
             this.close();
           },
-          (e) => {
+          (error) => {
             btn.disabled = false;
-            new Notice("Restore failed: " + (e as Error).message);
+            new Notice("Restore failed: " + (error as Error).message);
           },
         );
       });
@@ -368,57 +440,81 @@ export class ConflictModal extends Modal {
 
   private async render(): Promise<void> {
     const token = ++this.token;
-    const el = this.contentEl;
-    el.empty();
+    const element = this.contentEl;
+
+    element.empty();
     const list = this.engine.pendingConflicts();
+
     if (!list.length) {
-      el.createDiv({ text: "No pending conflicts" });
+      element.createDiv({ text: "No pending conflicts" });
+
       return;
     }
+
     if (this.index >= list.length) this.index = 0;
-    const c = list[this.index];
-    el.createDiv({ text: `${this.index + 1} of ${list.length}: ${c.origPath}` });
-    el.createDiv({ text: `Mine is ${c.path}. Theirs is ${c.origPath}.` });
-    const diffEl = el.createDiv();
+
+    const chunk = list[this.index];
+
+    element.createDiv({ text: `${this.index + 1} of ${list.length}: ${chunk.origPath}` });
+    element.createDiv({ text: `Mine is ${chunk.path}. Theirs is ${chunk.origPath}.` });
+    const diffEl = element.createDiv();
+
     css(diffEl, { maxHeight: "50vh", overflow: "auto", margin: "8px 0" });
-    const row = el.createDiv({ cls: "modal-button-container" });
+    const row = element.createDiv({ cls: "modal-button-container" });
     const choices: [string, ConflictChoice][] = [["Keep mine", "mine"], ["Keep theirs", "theirs"], ["Keep both", "both"]];
+
     for (const [label, choice] of choices) {
-      row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(c, choice));
+      row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(chunk, choice));
     }
+
+    await this.renderDiff(diffEl, chunk, token);
+  }
+
+  private async renderDiff(diffEl: HTMLElement, chunk: ReturnType<SyncEngine["pendingConflicts"]>[number], token: number): Promise<void> {
     try {
-      if (c.kind === "blob") {
-        const i = await this.engine.conflictInfo(c.file);
+      if (chunk.kind === "blob") {
+        const i = await this.engine.conflictInfo(chunk.file);
+
         if (token !== this.token) return;
+
         diffEl.createDiv({ text: `Mine: ${i.mine.device}, ${new Date(i.mine.mtime).toLocaleString()}, ${i.mine.size} bytes` });
         diffEl.createDiv({ text: `Theirs: ${i.theirs.device ?? "another device"}, ${i.theirs.size} bytes` });
+
         return;
       }
-      const t = await this.engine.conflictTexts(c.file);
+
+      const texts = await this.engine.conflictTexts(chunk.file);
+
       if (token !== this.token) return;
-      this.showDiff(diffEl, t.theirs, t.mine);
-    } catch (e) {
+
+      this.showDiff(diffEl, texts.theirs, texts.mine);
+    } catch (error) {
       if (token !== this.token) return;
-      diffEl.setText((e as Error).message);
+
+      diffEl.setText((error as Error).message);
     }
   }
 
-  private showDiff(el: HTMLElement, theirs: string, mine: string): void {
-    for (const l of diffLines(theirs, mine)) {
-      const mark = l.op === "add" ? "+ " : l.op === "remove" ? "- " : "  ";
-      const row = el.createDiv({ text: mark + l.text });
+  private showDiff(element: HTMLElement, theirs: string, mine: string): void {
+    for (const line of diffLines(theirs, mine)) {
+      const mark = line.op === "add" ? "+ " : line.op === "remove" ? "- " : "  ";
+      const row = element.createDiv({ text: mark + line.text });
+
       css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", whiteSpace: "pre-wrap", wordBreak: "break-all" });
-      if (l.op === "add") row.style.background = "var(--background-modifier-success)";
-      if (l.op === "remove") row.style.background = "var(--background-modifier-error)";
+
+      if (line.op === "add") row.style.background = "var(--background-modifier-success)";
+
+      if (line.op === "remove") row.style.background = "var(--background-modifier-error)";
     }
   }
 
-  private async resolve(c: PendingConflict, choice: ConflictChoice): Promise<void> {
+  private async resolve(conflict: PendingConflict, choice: ConflictChoice): Promise<void> {
     try {
-      await this.engine.resolveConflict(c.file, choice);
-    } catch (e) {
-      new Notice("Resolve failed: " + (e as Error).message);
+      await this.engine.resolveConflict(conflict.file, choice);
+    } catch (error) {
+      new Notice("Resolve failed: " + (error as Error).message);
     }
+
     await this.render();
   }
 }
@@ -437,20 +533,27 @@ export class OldCopyModal extends Modal {
   }
 
   private render(): void {
-    const el = this.contentEl;
-    el.empty();
+    const element = this.contentEl;
+
+    element.empty();
     const list = this.engine.pendingOldCopies();
+
     if (!list.length) {
-      el.createDiv({ text: "No pending files" });
+      element.createDiv({ text: "No pending files" });
+
       return;
     }
-    el.createEl("p", { text: "These files have the same content as files deleted on the server. They are not synced until you choose." });
-    for (const f of list) {
-      const row = el.createDiv({ cls: "modal-button-container" });
-      row.createSpan({ text: f.path });
+
+    element.createEl("p", { text: "These files have the same content as files deleted on the server. They are not synced until you choose." });
+
+    for (const item of list) {
+      const row = element.createDiv({ cls: "modal-button-container" });
+
+      row.createSpan({ text: item.path });
       const choices: [string, "remove" | "keep"][] = [["Remove local copy", "remove"], ["Keep and sync as new file", "keep"]];
+
       for (const [label, choice] of choices) {
-        row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(f.path, choice));
+        row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(item.path, choice));
       }
     }
   }
@@ -458,27 +561,32 @@ export class OldCopyModal extends Modal {
   private async resolve(path: string, choice: "remove" | "keep"): Promise<void> {
     try {
       await this.engine.resolveOldCopy(path, choice);
-    } catch (e) {
-      new Notice("Resolve failed: " + (e as Error).message);
+    } catch (error) {
+      new Notice("Resolve failed: " + (error as Error).message);
     }
+
     this.render();
   }
 }
 
 /** An in-app yes/no question. The native `confirm()` takes the focus away from the Obsidian window. */
-export function ask(app: App, text: string, action: string): Promise<boolean> {
+export function ask(app: App, question: string, action: string): Promise<boolean> {
   return new Promise((resolve) => {
     let answer = false;
-    const m = new Modal(app);
-    m.contentEl.createEl("p", { text });
-    const row = m.contentEl.createDiv({ cls: "modal-button-container" });
-    row.createEl("button", { text: "Cancel" }).onclick = () => m.close();
+    const modal = new Modal(app);
+
+    modal.contentEl.createEl("p", { text: question });
+    const row = modal.contentEl.createDiv({ cls: "modal-button-container" });
+
+    row.createEl("button", { text: "Cancel" }).onclick = () => modal.close();
     const ok = row.createEl("button", { text: action, cls: "mod-warning" });
+
     ok.onclick = () => {
       answer = true;
-      m.close();
+      modal.close();
     };
-    m.onClose = () => resolve(answer);
-    m.open();
+
+    modal.onClose = () => resolve(answer);
+    modal.open();
   });
 }
