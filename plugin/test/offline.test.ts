@@ -329,6 +329,18 @@ describe("plugin mass-delete guard", () => {
     return next;
   }
 
+  it("asks once when two scans run at the same time", async () => {
+    const [a] = await synced();
+    await a.stop();
+    for (const n of names) a.fs.files.delete(n);
+    const calls: unknown[][] = [];
+    const a2 = await restartWith(a, true, calls);
+    await waitFor(() => a2.engine.connected, "connected");
+    await Promise.all([a2.engine.scan(), a2.engine.scan(), a2.engine.scan()]);
+    await settle(500);
+    expect(calls.length).toBe(1);
+  });
+
   for (const answer of [false, true]) {
     it(`local_mass_delete_asks: answer ${answer}`, async () => {
       const [a, b] = await synced();
