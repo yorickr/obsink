@@ -136,6 +136,111 @@ fn server_restored_from_old_backup_pulls_new_entries() {
 }
 
 #[test]
+fn restored_backup_resends_files_the_backup_does_not_have() {
+    let (mut s, a, b) = pair();
+    a.write("base.md", "base\n");
+    a.once();
+    b.once();
+    s.stop();
+    let backup = s.snapshot();
+    s.restart();
+
+    a.write("post-a.md", "written on A after the backup\n");
+    b.write("post-b.md", "written on B after the backup\n");
+    a.once();
+    b.once();
+
+    s.stop();
+    s.restore(&backup);
+    s.restart();
+
+    a.once();
+    b.once();
+
+    let c = Dev::new(&s, "C");
+    c.once();
+    assert_eq!(
+        c.read("post-a.md").as_deref(),
+        Some("written on A after the backup\n")
+    );
+    assert_eq!(
+        c.read("post-b.md").as_deref(),
+        Some("written on B after the backup\n")
+    );
+
+    a.write("post-a.md", "edited on A after the restore\n");
+    a.once();
+    b.once();
+    assert_eq!(
+        b.read("post-a.md").as_deref(),
+        Some("edited on A after the restore\n")
+    );
+}
+
+#[test]
+fn restored_backup_does_not_bring_back_a_file_deleted_after_it() {
+    let (mut s, a, b) = pair();
+    a.write("base.md", "base\n");
+    a.write("gone.md", "gone\n");
+    a.once();
+    b.once();
+    s.stop();
+    let backup = s.snapshot();
+    s.restart();
+
+    std::fs::remove_file(a.path("gone.md")).unwrap();
+    a.once();
+
+    s.stop();
+    s.restore(&backup);
+    s.restart();
+
+    a.once();
+    b.once();
+    assert!(b.exists("base.md"));
+    assert!(!a.exists("gone.md"));
+    assert!(!b.exists("gone.md"));
+    let c = Dev::new(&s, "C");
+    c.once();
+    assert!(!c.exists("gone.md"));
+}
+
+#[test]
+fn interrupted_reannounce_is_finished_on_next_sync() {
+    let (mut s, a, b) = pair();
+    a.write("base.md", "base\n");
+    a.once();
+    b.once();
+    s.stop();
+    let backup = s.snapshot();
+    s.restart();
+
+    a.write("post-a.md", "written on A after the backup\n");
+    a.once();
+    s.stop();
+    s.restore(&backup);
+    s.restart();
+
+    let db = rusqlite::Connection::open(find_state_db(a.cfg.path()).expect("state.db")).unwrap();
+    db.execute("UPDATE files SET rev = 0", []).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES('index_rev', '0')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    a.once();
+    let c = Dev::new(&s, "C");
+    c.once();
+    assert_eq!(
+        c.read("post-a.md").as_deref(),
+        Some("written on A after the backup\n")
+    );
+    assert!(b.exists("base.md"));
+}
+
+#[test]
 fn first_run_on_non_empty_folder_without_yes_fails_in_scripts() {
     let (_s, a, b) = pair();
     a.write("a.md", "x\n");

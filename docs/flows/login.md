@@ -194,10 +194,11 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    A[ready received] --> A2["epoch differs from the stored one, or rev below indexRev: reset indexRev to 0"]
+    A[ready received] --> A2["epoch differs from the stored one, or rev below indexRev: reset indexRev to 0, queue index_put for local tombstones"]
     A2 --> B["index_pull {after: indexRev}"]
     B --> C[apply entries, decrypt meta to get path]
-    C --> D[send pending index_put]
+    C --> C2["files with rev 0, not queued: doc gets acked = empty and dirty, blob is uploaded, index_put is queued"]
+    C2 --> D[send pending index_put]
     D --> E[upload pending blobs]
     E --> F[scan vault for new or changed files]
     F --> G["push encodeStateAsUpdate(doc, ackedSV) for each dirty doc"]

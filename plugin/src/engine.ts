@@ -796,6 +796,29 @@ export class SyncEngine {
     for (const rec of this.files.values()) {
       rec.rev = 0;
       await this.persistRec(rec);
+      if (rec.deleted) await this.markIndexPending(rec);
+    }
+  }
+
+  /** Queues the live files that the server index does not have (rev 0, nothing queued yet), as if they were new. */
+  private async queueUnknownFiles(): Promise<void> {
+    for (const rec of [...this.files.values()]) {
+      if (rec.deleted || rec.rev > 0 || this.pendingIdx.has(rec.file) || this.blobPending.has(rec.file)) continue;
+      if (!(await this.o.fs.stat(rec.path))) continue;
+      if (!isDocType(rec.type)) {
+        await this.lock(rec.file, async () => {
+          if (await this.uploadBlob(rec)) await this.markIndexPending(rec);
+        });
+        continue;
+      }
+      if (this.lastHash.has(rec.file)) {
+        const st = await this.load(rec.file);
+        st.acked = EMPTY_SV;
+        await this.o.kv.set("sv:" + rec.file, EMPTY_SV);
+        this.dirty.add(rec.file);
+        await this.o.kv.set("dirty:" + rec.file, true);
+      }
+      await this.markIndexPending(rec);
     }
   }
 
@@ -819,6 +842,8 @@ export class SyncEngine {
       if (!this.ready) {
         this.ready = true;
       }
+      await this.queueUnknownFiles();
+      if (!alive()) return;
       const unpushed = new Set([...this.dirty, ...this.pendingIdx, ...this.blobPending]).size;
       if (unpushed > 0) this.audit("resync", { message: `${unpushed} unpushed files after reconnect` });
       await this.sendPendingIndex();
@@ -865,12 +890,17 @@ export class SyncEngine {
     return b64enc(this.o.codec.seal("meta", rec.file, enc.encode(JSON.stringify({ path: rec.path, dev: this.o.deviceName }))));
   }
 
-  private async putIndex(rec: FileRec): Promise<void> {
+  private async markIndexPending(rec: FileRec): Promise<number> {
     await this.persistRec(rec);
     const ver = (this.pendingIdxVer.get(rec.file) ?? 0) + 1;
     this.pendingIdxVer.set(rec.file, ver);
     this.pendingIdx.add(rec.file);
     await this.o.kv.set("pidx:" + rec.file, ver);
+    return ver;
+  }
+
+  private async putIndex(rec: FileRec): Promise<void> {
+    const ver = await this.markIndexPending(rec);
     if (this.tr.connected) void this.sendIndexPut(rec, ver);
   }
 
