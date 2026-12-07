@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { ensureBinaries, issuerBin } from "./binaries";
+import { issuerBin } from "./binaries";
 
 export interface TestIssuer {
   url: string;
@@ -8,7 +8,6 @@ export interface TestIssuer {
 
 /** Starts the mock OpenID Connect issuer from `server/examples/mock_issuer.rs`. */
 export async function startIssuer(): Promise<TestIssuer> {
-  ensureBinaries();
   const proc = spawn(issuerBin, [], { stdio: ["ignore", "pipe", "inherit"] });
   const url = await new Promise<string>((resolve, reject) => {
     let buf = "";
