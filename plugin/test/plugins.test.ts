@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FakeFS } from "./support/fs";
 import { backupData, restoreData, sql } from "./support/server";
 import { waitFor, settle, type ClientOptions, type TestClient } from "./support/client";
-import { useCluster } from "./support/cluster";
+import { useCluster, clashBetween } from "./support/cluster";
 import { ENABLED_PLUGINS, SHARED_PLUGINS, type PluginOverride } from "../src/classify";
 import { cmpVersion, type PluginHooks } from "../src/engine";
 
@@ -281,6 +281,13 @@ describe("shared plugin list", () => {
     const pk = (key: string) => sql(cl.server, `SELECT COUNT(*) FROM files WHERE path_key = '${(a.engine as any).o.codec.pathKey(key)}'`);
     expect(pk(SHARED_PLUGINS)).toBe("1");
     expect(pk(ENABLED_PLUGINS)).toBe("0");
+  });
+
+  it("keeps the IDs of both devices when each one creates the shared list", async () => {
+    const [a, b] = await cl.pairOf();
+    await clashBetween(a, b, SHARED_PLUGINS, '["foo"]', '["bar"]');
+    const ids = (c: TestClient) => (JSON.parse(c.fs.text(SHARED_PLUGINS)!) as string[]).sort().join();
+    await waitFor(() => ids(a) === "bar,foo" && ids(b) === "bar,foo", "both IDs on both devices");
   });
 
   it("creates the shared list from community-plugins.json on the first start", async () => {
