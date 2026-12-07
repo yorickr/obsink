@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { ensureBinaries, serverBin } from "./binaries";
+import { serverBin } from "./binaries";
 
 export interface TestServer {
   url: string;
@@ -27,7 +27,6 @@ function freePort(): Promise<number> {
 }
 
 export async function startServer(env: Record<string, string> = {}, at: { dir?: string; port?: number } = {}): Promise<TestServer> {
-  ensureBinaries();
   const dir = at.dir ?? mkdtempSync(join(tmpdir(), "obsink-test-"));
   const port = at.port ?? (await freePort());
   const proc = spawn(serverBin, [], { env: { ...process.env, OBSINK_DATA: dir, OBSINK_BIND: `127.0.0.1:${port}`, ...env }, stdio: ["ignore", "pipe", "inherit"] });

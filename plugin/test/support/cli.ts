@@ -2,7 +2,7 @@ import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { cliBin, ensureBinaries, serverBin } from "./binaries";
+import { cliBin, serverBin } from "./binaries";
 import { waitFor } from "./client";
 import type { Cluster } from "./cluster";
 
@@ -20,7 +20,6 @@ export interface Cli {
 
 /** Pairs or logs in a CLI device, unlocks it with `master` and waits for its first sync. It stops with the cluster. */
 export async function startCli(cl: Cluster, master: Uint8Array, method: "device_key" | "oidc" = "device_key", seed: Record<string, string> = {}): Promise<Cli> {
-  ensureBinaries();
   const server = cl.server;
   const cfg = mkdtempSync(join(tmpdir(), "obsink-cli-cfg-"));
   const folder = mkdtempSync(join(tmpdir(), "obsink-cli-vault-"));
