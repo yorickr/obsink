@@ -2117,6 +2117,7 @@ export class SyncEngine {
   /** Marks the file deleted and sends the delete to the server. */
   private async tombstone(fileRecord: FileRec): Promise<void> {
     fileRecord.deleted = true;
+    this.docs.get(fileRecord.file)?.bound?.handle.destroy();
     this.clearEditorNewer(fileRecord.file);
     await this.clearConflictsOf(fileRecord.file);
     this.clearDirty(fileRecord.file);
