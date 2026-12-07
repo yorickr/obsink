@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { withOidc } from "./support/issuer";
-import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed } from "./support/client";
+import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed, fileId } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { FakeFS } from "./support/fs";
 import { LoginRequired } from "../src/auth";
+import { KV } from "../src/store";
+import { fastHash } from "../src/util";
 
 const cl = useCluster();
 
@@ -326,6 +328,68 @@ describe("reconnect and recovery", () => {
     }, "both versions kept");
     const texts = [...b.fs.files.entries()].filter(([p]) => p.startsWith("same")).map(([, f]) => new TextDecoder().decode(f.data)).sort();
     expect(texts).toEqual(["from A", "from B"]);
+  });
+});
+
+describe("a saved record without a format", () => {
+  const layout = (name: string) => `{\n  "active": "${name}"\n}\n`;
+  const active = (c: TestClient, path: string) => JSON.parse(c.fs.text(path) || "{}").active;
+
+  async function syncedPair(paths: string[]): Promise<[TestClient, TestClient]> {
+    const [a, b] = await cl.pairOf();
+    for (const path of paths) a.fs.userWrite(path, layout("a"));
+    await waitFor(() => paths.every((path) => active(b, path) === "a"), "layouts on B");
+    await settle(300);
+    await b.stop();
+    return [a, b];
+  }
+
+  async function dropFormat(kv: KV, c: TestClient, path: string): Promise<string> {
+    const id = fileId(c, path);
+    await kv.set("index:" + id, { ...(await kv.get<object>("index:" + id)), format: null });
+    return id;
+  }
+
+  async function expectLaterChanges(a: TestClient, b: TestClient, paths: string[]): Promise<void> {
+    for (const path of paths) a.fs.userWrite(path, layout("a2"));
+    await waitFor(() => paths.every((path) => active(b, path) === "a2"), "later layouts on B");
+  }
+
+  it("takes the other device's layout and keeps its own as a conflict copy", async () => {
+    const path = ".obsidian/workspace.json";
+    const [a, b1] = await syncedPair([path]);
+    const kv = await KV.open(`kv-${b1.vaultId}`);
+    const id = await dropFormat(kv, b1, path);
+    for (const key of ["lh:", "st:", "cur:"]) await kv.del(key + id);
+    kv.close();
+    indexedDB.deleteDatabase(`${b1.vaultId}:doc:${id}`);
+    b1.fs.userWrite(path, layout("b"));
+
+    const b = await cl.restartAs(b1, b1.fs);
+
+    await waitFor(() => active(b, path) === "a", "layout of A on B");
+    const copies = b.fs.paths().filter((p) => p !== path && p.startsWith(".obsidian/workspace"));
+    expect(copies.map((p) => b.fs.text(p))).toEqual([layout("b")]);
+    await expectLaterChanges(a, b, [path]);
+  });
+
+  it("takes the other device's layout after it synced the file as text", async () => {
+    const own = new Map([[".obsidian/workspace.json", layout("b")], [".obsidian/workspace-mobile.json", ""]]);
+    const paths = [...own.keys()];
+    const [a, b1] = await syncedPair(paths);
+    const kv = await KV.open(`kv-${b1.vaultId}`);
+    for (const [path, text] of own) {
+      const id = await dropFormat(kv, b1, path);
+      b1.fs.userWrite(path, text);
+      await kv.set("lh:" + id, fastHash(text));
+      await kv.set("st:" + id, await b1.fs.stat(path));
+    }
+    kv.close();
+
+    const b = await cl.restartAs(b1, b1.fs);
+
+    await waitFor(() => paths.every((path) => active(b, path) === "a"), "layouts of A on B");
+    await expectLaterChanges(a, b, paths);
   });
 });
 

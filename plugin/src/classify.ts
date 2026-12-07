@@ -1,5 +1,5 @@
-import { extOf, normalizePath } from "./paths";
-import type { FileType, Format } from "./models";
+import { Ext, extOf, normalizePath } from "./paths";
+import { FileType, Format } from "./models";
 
 export const PLUGIN_ID = "obsink";
 
@@ -39,7 +39,7 @@ const PER_DEVICE = new Set([
   ENABLED_PLUGINS,
 ]);
 
-const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);
+const SUPPORTED: Set<FileType> = new Set<FileType>(Object.values(FileType));
 
 export function enableTypes(...fileTypes: FileType[]): void {
   for (const fileType of fileTypes) SUPPORTED.add(fileType);
@@ -54,23 +54,39 @@ export function classify(rawPath: string, opts: ClassifyOptions): Classified | n
     return null;
   }
 
-  const classified = classifyInner(path, opts);
+  const type = classifyInner(path, opts);
 
-  return classified && SUPPORTED.has(classified.type) ? classified : null;
+  return type && SUPPORTED.has(type) ? { type, format: formatFor(path, type) } : null;
 }
 
-const BY_EXTENSION = new Map<string, Classified>([
-  ["md", { type: "note", format: "md" }],
-  ["canvas", { type: "canvas", format: "canvas" }],
-  ["base", { type: "data", format: "yaml" }],
-  ["yaml", { type: "data", format: "yaml" }],
-  ["yml", { type: "data", format: "yaml" }],
-  ["json", { type: "data", format: "json" }],
+const BY_EXTENSION = new Map<string, FileType>([
+  [Ext.Md, FileType.Note],
+  [Ext.Canvas, FileType.Canvas],
+  [Ext.Base, FileType.Data],
+  [Ext.Yaml, FileType.Data],
+  [Ext.Yml, FileType.Data],
+  [Ext.Json, FileType.Data],
 ]);
+
+/** The format of a synced file, from its path and type. */
+export function formatFor(path: string, type: FileType): Format | null {
+  switch (type) {
+    case FileType.Blob:
+      return null;
+    case FileType.Note:
+      return Format.Markdown;
+    case FileType.Canvas:
+      return Format.Canvas;
+    case FileType.Data:
+      return extOf(path) === Ext.Json ? Format.Json : Format.Yaml;
+    case FileType.Config:
+      return extOf(path) === Ext.Css ? Format.Text : Format.Json;
+  }
+}
 
 const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db"]);
 
-function classifyInner(path: string, opts: ClassifyOptions): Classified | null {
+function classifyInner(path: string, opts: ClassifyOptions): FileType | null {
   const segs = path.split("/");
   const seg = segs[segs.length - 1];
 
@@ -80,31 +96,31 @@ function classifyInner(path: string, opts: ClassifyOptions): Classified | null {
 
   if (segs.some((segment) => segment.startsWith("."))) return null;
 
-  return BY_EXTENSION.get(extOf(path)) ?? { type: "blob", format: null };
+  return BY_EXTENSION.get(extOf(path)) ?? FileType.Blob;
 }
 
-function classifyPlugin(segs: string[], opts: ClassifyOptions): Classified | null {
+function classifyPlugin(segs: string[], opts: ClassifyOptions): FileType | null {
   const id = segs[2];
 
   if (!id || segs.length < 4 || id === PLUGIN_ID) return null;
 
   if (segs.slice(3, -1).some((segment) => PLUGIN_SKIP_DIRS.has(segment))) return null;
 
-  if (segs.slice(3).join("/") === "data.json") return { type: "config", format: "json" };
+  if (segs.slice(3).join("/") === "data.json") return FileType.Config;
 
-  return opts.pluginSync(id) ? { type: "blob", format: null } : null;
+  return opts.pluginSync(id) ? FileType.Blob : null;
 }
 
-function classifyConfig(path: string, segs: string[], opts: ClassifyOptions): Classified | null {
+function classifyConfig(path: string, segs: string[], opts: ClassifyOptions): FileType | null {
   if (PER_DEVICE.has(path)) return null;
 
   if (segs[1] === "plugins") return classifyPlugin(segs, opts);
 
   const ext = extOf(path);
 
-  if (ext === "json" && (segs.length === 2 || segs[1] === "themes")) return { type: "config", format: "json" };
+  if (ext === Ext.Json && (segs.length === 2 || segs[1] === "themes")) return FileType.Config;
 
-  if ((segs[1] === "snippets" || segs[1] === "themes") && ext === "css") return { type: "config", format: "text" };
+  if ((segs[1] === "snippets" || segs[1] === "themes") && ext === Ext.Css) return FileType.Config;
 
   return null;
 }
