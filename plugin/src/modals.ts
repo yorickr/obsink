@@ -25,12 +25,14 @@ function eventText(activityEvent: ActivityEvent): string {
   return parts.join("  ");
 }
 
-function eventRow(parent: HTMLElement, activityEvent: ActivityEvent): void {
+function eventRow(parent: HTMLElement, activityEvent: ActivityEvent): HTMLElement {
   const row = parent.createDiv({ text: eventText(activityEvent) });
 
   css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
 
   if (activityEvent.kind === "error") row.style.color = "var(--text-error)";
+
+  return row;
 }
 
 export class ActivityModal extends Modal {
@@ -38,7 +40,7 @@ export class ActivityModal extends Modal {
   private tab: "local" | "shared";
   private token = 0;
   private listEl: HTMLElement | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private newest: ActivityEvent | null = null;
   private off: (() => void) | null = null;
 
   constructor(
@@ -69,6 +71,12 @@ export class ActivityModal extends Modal {
       });
     }
 
+    tabs.createEl("button", { text: "Copy all" }).addEventListener("click", () => {
+      if (!this.listEl) return;
+
+      void navigator.clipboard.writeText([...this.listEl.children].map((row) => row.textContent).join("\n")).then(() => new Notice("Copied"));
+    });
+
     const bar = this.contentEl.createEl("label");
     const box = bar.createEl("input", { type: "checkbox" });
 
@@ -78,28 +86,34 @@ export class ActivityModal extends Modal {
       this.render();
     });
     this.listEl = this.contentEl.createDiv();
-    css(this.listEl, { flex: "1", minHeight: "0", overflowY: "auto", marginTop: "8px" });
+    css(this.listEl, { flex: "1", minHeight: "0", overflowY: "auto", marginTop: "8px", userSelect: "text" });
     this.render();
-    this.off = this.subscribe(() => this.schedule());
+    this.off = this.subscribe(() => this.append());
   }
 
   onClose(): void {
     this.off?.();
     this.off = null;
-
-    if (this.timer) clearTimeout(this.timer);
-
-    this.timer = null;
     this.contentEl.empty();
   }
 
-  private schedule(): void {
-    if (this.timer) return;
+  private filtered(): ActivityEvent[] {
+    return this.events().filter((activityEvent) => !this.errorsOnly || activityEvent.kind === "error");
+  }
 
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.render();
-    }, 250);
+  private append(): void {
+    if (!this.listEl || this.tab !== "local") return;
+
+    const events = this.filtered();
+    const index = this.newest ? events.indexOf(this.newest) : -1;
+
+    if (index < 0) return this.render();
+
+    for (let i = index - 1; i >= 0; i--) this.listEl.prepend(eventRow(this.listEl, events[i]));
+
+    this.newest = events[0];
+
+    while (this.listEl.childElementCount > events.length) this.listEl.lastElementChild?.remove();
   }
 
   private render(): void {
@@ -108,7 +122,9 @@ export class ActivityModal extends Modal {
     if (this.tab === "shared") return void this.renderShared(this.listEl);
 
     this.listEl.empty();
-    const events = this.events().filter((activityEvent) => !this.errorsOnly || activityEvent.kind === "error");
+    const events = this.filtered();
+
+    this.newest = events[0] ?? null;
 
     if (!events.length) this.listEl.createDiv({ text: "No events" });
 
