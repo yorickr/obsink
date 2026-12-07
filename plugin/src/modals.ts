@@ -342,47 +342,120 @@ export class RestoreModal extends Modal {
 }
 
 export class DeletedModal extends Modal {
+  private deletions = new Map<string, AuditEntry>();
+  private rows = new Map<string, { row: HTMLElement; detail: HTMLElement }>();
+  private query = "";
+  private listEl: HTMLElement | null = null;
+
   constructor(
     app: App,
     private files: { file: string; path: string }[],
-    private engine: Pick<SyncEngine, "restoreDeleted">,
+    private engine: Pick<SyncEngine, "restoreDeleted" | "auditLog">,
   ) {
     super(app);
   }
 
   onOpen(): void {
     this.titleEl.setText("Restore a deleted file");
-    const element = this.contentEl.createDiv();
+    const search = this.contentEl.createEl("input", { type: "search" });
 
-    css(element, { maxHeight: "60vh", overflowY: "auto" });
+    search.placeholder = "Search deleted files...";
+    css(search, { width: "100%", marginBottom: "8px" });
+    search.addEventListener("input", () => {
+      this.query = search.value.toLowerCase();
+      this.render();
+    });
+    this.listEl = this.contentEl.createDiv();
+    css(this.listEl, { maxHeight: "60vh", overflowY: "auto" });
 
-    for (const file of this.files) {
-      const row = element.createDiv();
+    for (const file of this.files) this.rows.set(file.file, this.buildRow(this.listEl, file));
 
-      css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
-      const name = row.createDiv({ text: file.path });
+    this.render();
+    search.focus();
+    void this.engine.auditLog().then(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.kind === "delete" && entry.message === "local" && entry.doc && !this.deletions.has(entry.doc)) this.deletions.set(entry.doc, entry);
+        }
 
-      css(name, { flex: "1", wordBreak: "break-all" });
-      const btn = row.createEl("button", { text: "Restore" });
-
-      btn.addEventListener("click", () => {
-        btn.disabled = true;
-        void this.engine.restoreDeleted(file.file).then(
-          (path) => {
-            new Notice("Restored " + path);
-            this.close();
-          },
-          (error) => {
-            btn.disabled = false;
-            new Notice("Restore failed: " + (error as Error).message);
-          },
-        );
-      });
-    }
+        this.render();
+      },
+      () => {},
+    );
   }
 
   onClose(): void {
+    this.listEl = null;
+    this.rows.clear();
     this.contentEl.empty();
+  }
+
+  private buildRow(parent: HTMLElement, file: { file: string; path: string }): { row: HTMLElement; detail: HTMLElement } {
+    const row = parent.createDiv();
+
+    css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
+    const label = row.createDiv();
+
+    css(label, { flex: "1", minWidth: "0", wordBreak: "break-all" });
+    label.createDiv({ text: file.path.slice(file.path.lastIndexOf("/") + 1).replace(/\.md$/, "") });
+    const detail = label.createDiv();
+
+    css(detail, { color: "var(--text-muted)", fontSize: "var(--font-smallest)" });
+    const btn = row.createEl("button", { text: "Restore" });
+
+    btn.addEventListener("click", () => {
+      btn.disabled = true;
+      void this.engine.restoreDeleted(file.file).then(
+        (path) => {
+          new Notice("Restored " + path);
+          this.close();
+        },
+        (error) => {
+          btn.disabled = false;
+          new Notice("Restore failed: " + (error as Error).message);
+        },
+      );
+    });
+
+    return { row, detail };
+  }
+
+  private render(): void {
+    const list = this.listEl;
+
+    if (!list) return;
+
+    list.empty();
+    const time = (file: { file: string }) => this.deletions.get(file.file)?.time ?? 0;
+    const shown = this.files.filter((file) => file.path.toLowerCase().includes(this.query)).sort((left, right) => time(right) - time(left) || left.path.localeCompare(right.path));
+
+    if (!shown.length) list.createDiv({ text: "No matches" });
+
+    const today = new Date().setHours(0, 0, 0, 0);
+    let group = "";
+
+    for (const file of shown) {
+      const deletion = this.deletions.get(file.file);
+      const isToday = time(file) >= today;
+      const heading = isToday ? "Today" : "Earlier";
+
+      if (heading !== group) {
+        group = heading;
+        css(list.createDiv({ text: heading }), { fontWeight: "var(--font-semibold)", marginTop: "8px" });
+      }
+
+      const { row, detail } = this.rows.get(file.file)!;
+      const parts = [file.path.slice(0, Math.max(file.path.lastIndexOf("/"), 0))];
+
+      if (deletion) {
+        const date = new Date(deletion.time);
+
+        parts.push(deletion.deviceName, isToday ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : date.toLocaleDateString([], { day: "numeric", month: "short" }));
+      }
+
+      detail.setText(parts.filter(Boolean).join(" · "));
+      list.appendChild(row);
+    }
   }
 }
 
