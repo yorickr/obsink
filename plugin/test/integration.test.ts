@@ -198,28 +198,24 @@ describe("two clients and the real server", () => {
     await waitFor(async () => [...(await b.fs.readBinary("img/pic.png"))].join() === [...bytes2].join(), "updated blob on B");
   });
 
-  it("syncs .obsidian config per key but never per-device files", async () => {
+  it("syncs .obsidian config, workspace and graph files", async () => {
     const [a, b] = await cl.pairOf();
-    a.fs.userWrite(".obsidian/appearance.json", '{\n  "theme": "obsidian"\n}\n');
-    a.fs.userWrite(".obsidian/workspace.json", '{"main":1}');
-    a.fs.userWrite(".obsidian/plugins/foo/data.json", '{"x":1}');
-    await waitFor(() => !!b.fs.text(".obsidian/appearance.json") && !!b.fs.text(".obsidian/plugins/foo/data.json"), "config on B");
-    await settle(400);
-    expect(b.fs.files.has(".obsidian/workspace.json")).toBe(false);
+    const files = ["appearance", "workspace", "workspace-mobile", "workspaces", "graph"].map((n) => `.obsidian/${n}.json`);
+    files.push(".obsidian/plugins/foo/data.json");
+    for (const path of files) a.fs.userWrite(path, '{\n  "x": 1\n}\n');
+    await waitFor(() => files.every((path) => !!b.fs.text(path)), "config on B");
   });
 
-  it("keeps graph.json and mobileToolbarCommands on the device", async () => {
+  it("keeps mobileToolbarCommands on the device", async () => {
     const [a, b] = await cl.pairOf();
     b.fs.userWrite(".obsidian/app.json", '{\n  "showLineNumber": false,\n  "mobileToolbarCommands": ["b"]\n}\n');
     await waitFor(() => indexed(b, ".obsidian/app.json") && !!a.fs.text(".obsidian/app.json"), "app.json on A");
     expect(a.fs.text(".obsidian/app.json")).not.toContain("mobileToolbarCommands");
-    a.fs.userWrite(".obsidian/graph.json", '{"scale":1}');
     a.fs.userWrite(".obsidian/app.json", '{\n  "showLineNumber": true,\n  "mobileToolbarCommands": ["a"]\n}\n');
     await waitFor(() => JSON.parse(b.fs.text(".obsidian/app.json") ?? "{}").showLineNumber === true, "shared key on B");
     await settle(400);
     expect(JSON.parse(b.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["b"]);
     expect(JSON.parse(a.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["a"]);
-    expect(b.fs.files.has(".obsidian/graph.json")).toBe(false);
   });
 
   it("does not sync plugin code unless enabled", async () => {

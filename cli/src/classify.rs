@@ -13,14 +13,7 @@ pub struct Classified {
     pub format: Option<Format>,
 }
 
-const PER_DEVICE: [&str; 6] = [
-    ".obsidian/workspace.json",
-    ".obsidian/workspace-mobile.json",
-    ".obsidian/workspaces.json",
-    ".obsidian/cache",
-    ".obsidian/community-plugins.json",
-    ".obsidian/graph.json",
-];
+const PER_DEVICE: [&str; 2] = [".obsidian/cache", ".obsidian/community-plugins.json"];
 
 pub fn is_editor_temp(name: &str) -> bool {
     name == ".DS_Store"
@@ -194,10 +187,10 @@ mod tests {
         assert!(classify(".obsidian/plugins/foo/.git/HEAD").is_none());
         assert!(classify(".obsidian/plugins/obsink/main.js").is_none());
         assert!(classify(".obsidian/plugins/obsink/data.json").is_none());
-        assert!(classify(".obsidian/workspace.json").is_none());
-        assert!(classify(".obsidian/workspace-mobile.json").is_none());
-        assert!(classify(".obsidian/workspaces.json").is_none());
-        assert!(classify(".obsidian/graph.json").is_none());
+        for n in ["workspace", "workspace-mobile", "workspaces", "graph"] {
+            let p = format!(".obsidian/{n}.json");
+            assert_eq!(classify(&p).unwrap().ftype, FileType::Config, "{p}");
+        }
         assert!(classify(".obsidian/cache/x.json").is_none());
         assert!(classify(".obsidian/community-plugins.json").is_none());
         assert_eq!(

@@ -35,12 +35,8 @@ export interface Classified {
 }
 
 const PER_DEVICE = new Set([
-  ".obsidian/workspace.json",
-  ".obsidian/workspace-mobile.json",
-  ".obsidian/workspaces.json",
   ".obsidian/cache",
   ENABLED_PLUGINS,
-  ".obsidian/graph.json",
 ]);
 
 const SUPPORTED: Set<FileType> = new Set<FileType>(["note", "canvas", "data", "blob", "config"]);
