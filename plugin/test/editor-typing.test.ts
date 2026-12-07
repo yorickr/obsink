@@ -6,7 +6,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { bindingHost, editorHost } from "../src/editor";
 import { useCluster, type Cluster } from "./support/cluster";
-import { indexed, settle, waitFor, type TestClient } from "./support/client";
+import { fileId, indexed, settle, waitFor, type TestClient } from "./support/client";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const g = globalThis as Record<string, unknown>;
@@ -121,5 +121,30 @@ describe("typing next to a remote edit on a linked note", () => {
     await settle(800);
     expect(second.state.doc.toString()).toContain("DISK");
     second.destroy();
+  });
+});
+
+describe("restore of a note deleted while open in the editor", () => {
+  const cl: Cluster = useCluster();
+
+  it("keeps the restored note when the editor detaches after the delete", async () => {
+    const [a, b] = await cl.pairOf();
+    await indexedNote(a, "keep me\n");
+    await waitFor(() => b.fs.text(path) === "keep me\n", "note on B");
+    const id = fileId(a, path);
+
+    const view = newView(a);
+    const detach = await attach(a, view);
+    a.fs.userRemove(path);
+    await waitFor(() => a.engine.listDeleted().some((d) => d.file === id) && b.fs.text(path) === undefined, "deleted");
+    detach?.();
+    view.destroy();
+    await settle(300);
+
+    expect(await a.engine.restoreDeleted(id)).toBe(path);
+    await settle(2000);
+    expect(a.engine.listDeleted().some((d) => d.file === id)).toBe(false);
+    expect(a.fs.text(path)).toBe("keep me\n");
+    expect(b.fs.text(path)).toBe("keep me\n");
   });
 });
