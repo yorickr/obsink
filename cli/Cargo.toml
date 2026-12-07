@@ -46,7 +46,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 unicode-normalization = "0.1.26"
 yaml-rust2 = "0.13.2"
-yaml-splice = "0.4.1"
+yaml-splice = "0.5.0"
 yrs = "0.28.2"
 
 [dev-dependencies]
