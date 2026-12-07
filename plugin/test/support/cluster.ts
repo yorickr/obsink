@@ -19,6 +19,9 @@ export interface Cluster {
   reset(): Promise<void>;
 }
 
+/** Connected, and the first index pull is done, so the engine takes local writes. */
+const synced = (c: TestClient): boolean => c.engine.connected && (c.engine as any).ready;
+
 /** Starts a server and a master key before each test. Stops the clients, then the server, after each test. */
 export function useCluster(opts: { serverEnv?: Record<string, string> } = {}): Cluster {
   let server: TestServer | undefined;
@@ -57,7 +60,7 @@ export function useCluster(opts: { serverEnv?: Record<string, string> } = {}): C
     async client(name, o = {}) {
       const c = await makeClient(server!, name, master!, o);
       clients.push(c);
-      await waitFor(() => c.engine.connected, name + " connected");
+      await waitFor(() => synced(c), name + " connected");
       return c;
     },
     track(...cs) {
@@ -67,7 +70,7 @@ export function useCluster(opts: { serverEnv?: Record<string, string> } = {}): C
       const a = await makeClient(server!, "A", master!);
       const b = await makeClient(server!, "B", master!);
       clients.push(a, b);
-      await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
+      await waitFor(() => synced(a) && synced(b), "both connected");
       return [a, b];
     },
     async group(names, fss = []) {
