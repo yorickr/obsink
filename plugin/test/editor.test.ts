@@ -5,7 +5,7 @@ import { Awareness } from "y-protocols/awareness";
 import { EditorState, EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { bindingHost, createNoteBinding, editorHost, isNestedEditor, type NoteBindingHandle } from "../src/editor";
-import { applyFile, REMOTE, renderFile } from "../src/models";
+import { applyFile, Format, REMOTE, renderFile } from "../src/models";
 
 const views: EditorView[] = [];
 const handles: NoteBindingHandle[] = [];
@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 function open(doc: Y.Doc, text: string): EditorView {
-  applyFile(doc, "md", text);
+  applyFile(doc, Format.Markdown, text);
   const view = new EditorView({ state: EditorState.create({ doc: text, extensions: [bindingHost] }), parent: document.body });
   views.push(view);
   handles.push(createNoteBinding(view, doc, new Awareness(doc), () => {}));
@@ -41,7 +41,7 @@ describe("note editor binding", () => {
   it("does not write another note's text into the doc when the view switches files", () => {
     const doc = new Y.Doc();
     let valid = true;
-    applyFile(doc, "md", "note A");
+    applyFile(doc, Format.Markdown, "note A");
     const view = new EditorView({ state: EditorState.create({ doc: "note A", extensions: [bindingHost] }), parent: document.body });
     views.push(view);
     handles.push(createNoteBinding(view, doc, new Awareness(doc), () => {}, () => valid));
@@ -99,7 +99,7 @@ describe("note editor binding", () => {
     b.getMap("fm").set("title", "Q");
     view.dispatch({ changes: { from: view.state.doc.length, insert: " more" } });
     expect(view.state.doc.toString()).toBe("---\ntitle: Q\n---\nbody more");
-    expect(renderFile(a, "md", null)).toBe(renderFile(b, "md", null));
+    expect(renderFile(a, Format.Markdown, null)).toBe(renderFile(b, Format.Markdown, null));
   });
 
   it("creates frontmatter when the user types a new block", () => {
@@ -133,7 +133,7 @@ describe("note editor binding", () => {
 describe("editor host", () => {
   it("attaches once and keeps the binding while the user types", async () => {
     const doc = new Y.Doc();
-    applyFile(doc, "md", "hello\n");
+    applyFile(doc, Format.Markdown, "hello\n");
     let attaches = 0;
     const engine = {
       async attachEditor(_path: string, view: EditorView, _user: unknown, stillValid: () => boolean) {

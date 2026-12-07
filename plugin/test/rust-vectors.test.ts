@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { readFileSync } from "node:fs";
-import { applyFile, renderFile, contentEqual } from "../src/models";
+import { applyFile, renderFile, contentEqual, Format } from "../src/models";
 import { b64dec } from "../src/util";
 
 const dir = new URL("../../protocol/vectors/", import.meta.url);
@@ -23,8 +23,8 @@ describe("updates written by the Rust CLI", () => {
       Y.applyUpdate(doc, b64dec(r.update_base));
       same(c, renderFile(doc, c.format, null), c.rendered_base);
       Y.applyUpdate(doc, b64dec(r.update_edit));
-      expect(contentEqual(c.format, renderFile(doc, c.format, c.base), c.edited) || c.name === "json-set" || c.format === "text").toBe(true);
-      if (c.format === "text") expect(renderFile(doc, c.format, null)).toBe(c.edited);
+      expect(contentEqual(c.format, renderFile(doc, c.format, c.base), c.edited) || c.name === "json-set" || c.format === Format.Text).toBe(true);
+      if (c.format === Format.Text) expect(renderFile(doc, c.format, null)).toBe(c.edited);
     });
   }
 });

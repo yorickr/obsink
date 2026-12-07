@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { applyFile, contentEqual, jsonEqual, mapToObject, renderFile, splitNote, REMOTE, type Format } from "../src/models";
+import { applyFile, contentEqual, jsonEqual, mapToObject, renderFile, splitNote, REMOTE, Format } from "../src/models";
 import { normalizePath, foldPath } from "../src/paths";
 import { readFileSync } from "node:fs";
 
@@ -33,28 +33,28 @@ function merge(format: Format, base: string, a: string, b: string): string {
 
 describe("note body", () => {
   it("merges concurrent edits at character level", () => {
-    expect(merge("md", "hello world", "hello brave world", "hello world!")).toBe("hello brave world!");
+    expect(merge(Format.Markdown, "hello world", "hello brave world", "hello world!")).toBe("hello brave world!");
   });
 
   it("merges edits on separate lines", () => {
-    expect(merge("md", "a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n")).toBe("A\nb\nC\n");
+    expect(merge(Format.Markdown, "a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n")).toBe("A\nb\nC\n");
   });
 
   it("applies external edits as small ops, not a rewrite", () => {
     const d = new Y.Doc();
     const text = "word ".repeat(400);
-    applyFile(d, "md", text);
+    applyFile(d, Format.Markdown, text);
     const before = Y.encodeStateVector(d);
     const next = text.replace("word word", "word 2");
-    applyFile(d, "md", next);
+    applyFile(d, Format.Markdown, next);
     const diff = Y.encodeStateAsUpdate(d, before);
     expect(diff.length).toBeLessThan(60);
-    expect(renderFile(d, "md", null)).toBe(next);
+    expect(renderFile(d, Format.Markdown, null)).toBe(next);
   });
 
   it("keeps a concurrent remote edit when an external edit touches another place", () => {
     const base = "first line\nsecond line\nthird line\n";
-    const out = merge("md", base, "FIRST line\nsecond line\nthird line\n", "first line\nsecond line\nthird LINE\n");
+    const out = merge(Format.Markdown, base, "FIRST line\nsecond line\nthird line\n", "first line\nsecond line\nthird LINE\n");
     expect(out).toBe("FIRST line\nsecond line\nthird LINE\n");
   });
 });
@@ -63,19 +63,19 @@ describe("frontmatter map", () => {
   const base = "---\ntitle: A\ntags:\n  - x\nstatus: draft\n---\nbody\n";
 
   it("keeps changes to different properties from both sides", () => {
-    const out = merge("md", base, base.replace("title: A", "title: B"), base.replace("status: draft", "status: done"));
+    const out = merge(Format.Markdown, base, base.replace("title: A", "title: B"), base.replace("status: draft", "status: done"));
     const s = splitNote(out);
     expect(s.fm).toEqual({ title: "B", tags: ["x"], status: "done" });
     expect(s.body).toBe("body\n");
   });
 
   it("resolves the same property to one value on both sides", () => {
-    const out = merge("md", base, base.replace("title: A", "title: B"), base.replace("title: A", "title: C"));
+    const out = merge(Format.Markdown, base, base.replace("title: A", "title: B"), base.replace("title: A", "title: C"));
     expect(["B", "C"]).toContain(splitNote(out).fm!.title);
   });
 
   it("merges a frontmatter edit with a body edit", () => {
-    const out = merge("md", base, base.replace("draft", "done"), base.replace("body", "body text"));
+    const out = merge(Format.Markdown, base, base.replace("draft", "done"), base.replace("body", "body text"));
     expect(out).toContain("status: done");
     expect(out.endsWith("body text\n")).toBe(true);
   });
@@ -83,33 +83,33 @@ describe("frontmatter map", () => {
   it("preserves yaml comments and formatting for untouched keys", () => {
     const withComment = "---\n# note\ntitle: A   # inline\nstatus: draft\n---\nx";
     const d = new Y.Doc();
-    applyFile(d, "md", withComment);
-    expect(renderFile(d, "md", withComment)).toBe(withComment);
+    applyFile(d, Format.Markdown, withComment);
+    expect(renderFile(d, Format.Markdown, withComment)).toBe(withComment);
     d.getMap("fm").set("status", "done");
-    expect(renderFile(d, "md", withComment)).toBe("---\n# note\ntitle: A # inline\nstatus: done\n---\nx");
+    expect(renderFile(d, Format.Markdown, withComment)).toBe("---\n# note\ntitle: A # inline\nstatus: done\n---\nx");
   });
 
   it("keeps the original property order on a device that has no local copy", () => {
     const text = "---\nzeta: 1\nalpha: 2\nmid: 3\n---\nbody";
     const src = new Y.Doc();
-    applyFile(src, "md", text);
+    applyFile(src, Format.Markdown, text);
     const fresh = fork(src);
-    expect(renderFile(fresh, "md", null)).toBe(text);
+    expect(renderFile(fresh, Format.Markdown, null)).toBe(text);
   });
 
   it("removes the block when all properties are deleted", () => {
     const d = new Y.Doc();
-    applyFile(d, "md", base);
-    applyFile(d, "md", "body\n");
-    expect(renderFile(d, "md", base)).toBe("body\n");
+    applyFile(d, Format.Markdown, base);
+    applyFile(d, Format.Markdown, "body\n");
+    expect(renderFile(d, Format.Markdown, base)).toBe("body\n");
   });
 
   it("treats invalid yaml as body text", () => {
     const bad = "---\na: [unclosed\n---\ntext";
     expect(splitNote(bad).fm).toBeNull();
     const d = new Y.Doc();
-    applyFile(d, "md", bad);
-    expect(renderFile(d, "md", bad)).toBe(bad);
+    applyFile(d, Format.Markdown, bad);
+    expect(renderFile(d, Format.Markdown, bad)).toBe(bad);
   });
 });
 
@@ -120,13 +120,13 @@ describe("canvas", () => {
 
   it("keeps nodes added on both sides", () => {
     const base = canvas([n("a", 0)]);
-    const out = JSON.parse(merge("canvas", base, canvas([n("a", 0), n("b", 10)]), canvas([n("a", 0), n("c", 20)])));
+    const out = JSON.parse(merge(Format.Canvas, base, canvas([n("a", 0), n("b", 10)]), canvas([n("a", 0), n("c", 20)])));
     expect(out.nodes.map((x: any) => x.id).sort()).toEqual(["a", "b", "c"]);
   });
 
   it("merges a move and a text edit of the same node", () => {
     const base = canvas([n("a", 0, "old")]);
-    const out = JSON.parse(merge("canvas", base, canvas([n("a", 99, "old")]), canvas([n("a", 0, "new")])));
+    const out = JSON.parse(merge(Format.Canvas, base, canvas([n("a", 99, "old")]), canvas([n("a", 0, "new")])));
     expect(out.nodes[0].x).toBe(99);
     expect(out.nodes[0].text).toBe("new");
   });
@@ -134,7 +134,7 @@ describe("canvas", () => {
   it("applies edge additions and node deletes", () => {
     const base = canvas([n("a", 0), n("b", 1)]);
     const edge = { id: "e1", fromNode: "a", toNode: "b" };
-    const out = JSON.parse(merge("canvas", base, canvas([n("a", 0)]), canvas([n("a", 0), n("b", 1)], [edge])));
+    const out = JSON.parse(merge(Format.Canvas, base, canvas([n("a", 0)]), canvas([n("a", 0), n("b", 1)], [edge])));
     expect(out.nodes.map((x: any) => x.id)).toEqual(["a"]);
     expect(out.edges).toEqual([edge]);
   });
@@ -142,61 +142,61 @@ describe("canvas", () => {
   it("is semantically stable across render", () => {
     const base = canvas([n("a", 0), n("b", 5)], [{ id: "e", fromNode: "a", toNode: "b" }]);
     const d = new Y.Doc();
-    applyFile(d, "canvas", base);
-    expect(contentEqual("canvas", renderFile(d, "canvas", base), base)).toBe(true);
+    applyFile(d, Format.Canvas, base);
+    expect(contentEqual(Format.Canvas, renderFile(d, Format.Canvas, base), base)).toBe(true);
   });
 
   it("rejects invalid json without touching the doc", () => {
     const d = new Y.Doc();
-    expect(applyFile(d, "canvas", "{ nope")).toBe(false);
+    expect(applyFile(d, Format.Canvas, "{ nope")).toBe(false);
   });
 });
 
 describe("json and yaml key-level maps", () => {
   it("merges different keys in json", () => {
     const base = '{\n  "a": 1,\n  "b": 2\n}\n';
-    const out = JSON.parse(merge("json", base, '{\n  "a": 10,\n  "b": 2\n}\n', '{\n  "a": 1,\n  "b": 20\n}\n'));
+    const out = JSON.parse(merge(Format.Json, base, '{\n  "a": 10,\n  "b": 2\n}\n', '{\n  "a": 1,\n  "b": 20\n}\n'));
     expect(out).toEqual({ a: 10, b: 20 });
   });
 
   it("merges nested keys", () => {
     const base = '{"x":{"p":1,"q":1}}';
-    const out = JSON.parse(merge("json", base, '{"x":{"p":2,"q":1}}', '{"x":{"p":1,"q":3}}'));
+    const out = JSON.parse(merge(Format.Json, base, '{"x":{"p":2,"q":1}}', '{"x":{"p":1,"q":3}}'));
     expect(out).toEqual({ x: { p: 2, q: 3 } });
   });
 
   it("keeps indentation and key order", () => {
     const base = '{\n\t"z": 1,\n\t"a": 2\n}\n';
     const d = new Y.Doc();
-    applyFile(d, "json", base);
-    expect(renderFile(d, "json", base)).toBe(base);
+    applyFile(d, Format.Json, base);
+    expect(renderFile(d, Format.Json, base)).toBe(base);
   });
 
   it("merges a root string array as a set", () => {
     const base = '["a","b"]';
-    const out = JSON.parse(merge("json", base, '["a","b","c"]', '["a"]'));
+    const out = JSON.parse(merge(Format.Json, base, '["a","b","c"]', '["a"]'));
     expect(out).toEqual(["a", "c"]);
   });
 
   it("merges yaml keys and keeps comments", () => {
     const base = "# base\nfilters:\n  and: []\nname: x\n";
-    const out = merge("yaml", base, base.replace("name: x", "name: y"), base.replace("and: []", "and: [a]"));
+    const out = merge(Format.Yaml, base, base.replace("name: x", "name: y"), base.replace("and: []", "and: [a]"));
     expect(out).toContain("# base");
     expect(out).toContain("name: y");
-    expect(contentEqual("yaml", out, "# base\nfilters:\n  and: [a]\nname: y\n")).toBe(true);
+    expect(contentEqual(Format.Yaml, out, "# base\nfilters:\n  and: [a]\nname: y\n")).toBe(true);
   });
 
   it("renders a deleted key as removed", () => {
     const d = new Y.Doc();
-    applyFile(d, "json", '{"a":1,"b":2}');
-    applyFile(d, "json", '{"a":1}');
+    applyFile(d, Format.Json, '{"a":1,"b":2}');
+    applyFile(d, Format.Json, '{"a":1}');
     expect(mapToObject(d.getMap("root"))).toEqual({ a: 1 });
   });
 });
 
 describe("text format", () => {
   it("merges css as text", () => {
-    expect(merge("text", "a{}\nb{}\n", "A{}\nb{}\n", "a{}\nB{}\n")).toBe("A{}\nB{}\n");
+    expect(merge(Format.Text, "a{}\nb{}\n", "A{}\nb{}\n", "a{}\nB{}\n")).toBe("A{}\nB{}\n");
   });
 });
 
@@ -216,20 +216,20 @@ describe("path vectors", () => {
 describe("same value", () => {
   it("same_value_writes_nothing", () => {
     const d = new Y.Doc();
-    applyFile(d, "json", '{"x":"y","n":{"a":[1]}}');
+    applyFile(d, Format.Json, '{"x":"y","n":{"a":[1]}}');
     const before = Y.decodeStateVector(Y.encodeStateVector(d));
-    applyFile(d, "json", '{"n":{"a":[1]},"x":"y"}');
+    applyFile(d, Format.Json, '{"n":{"a":[1]},"x":"y"}');
     expect(Y.decodeStateVector(Y.encodeStateVector(d))).toEqual(before);
   });
   it("concurrent_same_value_is_noop", () => {
     const a = new Y.Doc();
     const b = new Y.Doc();
-    applyFile(a, "json", '{"x":"y"}');
-    applyFile(b, "json", '{"x":"y"}');
+    applyFile(a, Format.Json, '{"x":"y"}');
+    applyFile(b, Format.Json, '{"x":"y"}');
     sync(a, b);
     expect(mapToObject(a.getMap("root"))).toEqual({ x: "y" });
     expect(Y.decodeStateVector(Y.encodeStateVector(a))).toEqual(Y.decodeStateVector(Y.encodeStateVector(b)));
-    expect(renderFile(a, "json", null)).toBe(renderFile(b, "json", null));
+    expect(renderFile(a, Format.Json, null)).toBe(renderFile(b, Format.Json, null));
   });
   it("jsonEqual ignores key order, not array order", () => {
     expect(jsonEqual({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBe(true);

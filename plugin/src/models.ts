@@ -2,8 +2,21 @@ import * as YDoc from "yjs";
 import * as YAML from "yaml";
 import { applyTextDiff, deepEqual } from "./util";
 
-export type Format = "md" | "canvas" | "json" | "yaml" | "text";
-export type FileType = "note" | "canvas" | "data" | "blob" | "config";
+export enum Format {
+  Markdown = "md",
+  Canvas = "canvas",
+  Json = "json",
+  Yaml = "yaml",
+  Text = "text",
+}
+
+export enum FileType {
+  Note = "note",
+  Canvas = "canvas",
+  Data = "data",
+  Blob = "blob",
+  Config = "config",
+}
 type Obj = Record<string, any>;
 
 export const LOCAL = "local";
@@ -293,11 +306,11 @@ function renderCanvas(doc: YDoc.Doc, hint: string | null): string {
 
 // ---------- json / yaml ----------
 
-function applyData(doc: YDoc.Doc, format: "json" | "yaml", raw: string, origin: string): boolean {
+function applyData(doc: YDoc.Doc, format: Format.Json | Format.Yaml, raw: string, origin: string): boolean {
   let parsedValue: any;
 
   try {
-    parsedValue = format === "json" ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
+    parsedValue = format === Format.Json ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
   } catch {
     return false;
   }
@@ -310,21 +323,21 @@ function applyData(doc: YDoc.Doc, format: "json" | "yaml", raw: string, origin: 
   return true;
 }
 
-function parseHint(format: "json" | "yaml", hint: string | null): any {
+function parseHint(format: Format.Json | Format.Yaml, hint: string | null): any {
   if (!hint) return undefined;
 
   try {
-    return format === "json" ? JSON.parse(hint) : YAML.parse(hint);
+    return format === Format.Json ? JSON.parse(hint) : YAML.parse(hint);
   } catch {
     return undefined;
   }
 }
 
-function renderData(doc: YDoc.Doc, format: "json" | "yaml", hint: string | null): string {
+function renderData(doc: YDoc.Doc, format: Format.Json | Format.Yaml, hint: string | null): string {
   const hintValue = parseHint(format, hint);
   const root = getRoot(doc.getMap<any>("root"), hintValue, doc.getArray<string>("rootOrder").toArray());
 
-  if (format === "json") {
+  if (format === Format.Json) {
     const out = JSON.stringify(root, null, indentOf(hint));
 
     return hint?.endsWith("\n") ? out + "\n" : out;
@@ -339,12 +352,12 @@ function renderData(doc: YDoc.Doc, format: "json" | "yaml", hint: string | null)
 
 export function applyFile(doc: YDoc.Doc, format: Format, raw: string, origin: string = LOCAL): boolean {
   switch (format) {
-    case "md":
+    case Format.Markdown:
       return applyNote(doc, raw, origin);
-    case "canvas":
+    case Format.Canvas:
       return applyCanvas(doc, raw, origin);
-    case "json":
-    case "yaml":
+    case Format.Json:
+    case Format.Yaml:
       return applyData(doc, format, raw, origin);
     default:
       doc.transact(() => applyTextDiff(doc.getText("body"), raw), origin);
@@ -355,12 +368,12 @@ export function applyFile(doc: YDoc.Doc, format: Format, raw: string, origin: st
 
 export function renderFile(doc: YDoc.Doc, format: Format, hint: string | null): string {
   switch (format) {
-    case "md":
+    case Format.Markdown:
       return renderNote(doc, hint);
-    case "canvas":
+    case Format.Canvas:
       return renderCanvas(doc, hint);
-    case "json":
-    case "yaml":
+    case Format.Json:
+    case Format.Yaml:
       return renderData(doc, format, hint);
     default:
       return doc.getText("body").toString();
@@ -382,10 +395,10 @@ function mergeValues(remote: unknown, local: unknown): unknown {
  * For a key in both, `local` wins. null when the format has no keys or a text does not parse.
  */
 export function mergeData(format: Format, remote: string, local: string): string | null {
-  if (format !== "json" && format !== "yaml") return null;
+  if (format !== Format.Json && format !== Format.Yaml) return null;
 
   try {
-    const parse = (rawText: string): unknown => (format === "json" ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {}));
+    const parse = (rawText: string): unknown => (format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {}));
     const remoteValue = parse(remote);
     const line = parse(local);
 
@@ -393,7 +406,7 @@ export function mergeData(format: Format, remote: string, local: string): string
 
     const mergedValue = mergeValues(remoteValue, line);
 
-    if (format === "yaml") return YAML.stringify(mergedValue);
+    if (format === Format.Yaml) return YAML.stringify(mergedValue);
 
     const out = JSON.stringify(mergedValue, null, indentOf(local));
 
@@ -478,12 +491,12 @@ export function contentEqual(format: Format, leftText: string, rightText: string
 
   try {
     switch (format) {
-      case "md":
+      case Format.Markdown:
         return notesEqual(leftText, rightText);
-      case "canvas":
-      case "json":
+      case Format.Canvas:
+      case Format.Json:
         return deepEqual(JSON.parse(leftText), JSON.parse(rightText));
-      case "yaml":
+      case Format.Yaml:
         return deepEqual(YAML.parse(leftText) ?? {}, YAML.parse(rightText) ?? {});
       default:
         return false;

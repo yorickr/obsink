@@ -3,7 +3,7 @@ import { Annotation, Compartment, StateEffect, Transaction, type Extension, type
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { yRemoteSelectionsTheme } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
-import { EDITOR, applyFile, noteFmBlock, splitNote } from "./models";
+import { EDITOR, Format, applyFile, noteFmBlock, splitNote } from "./models";
 import { textChanges } from "./util";
 
 export const bindingCompartment = new Compartment();
@@ -163,7 +163,7 @@ function mirrorLocal(transaction: Transaction, ydoc: YDoc.Doc, ytext: YDoc.Text,
   if (touchesFrontMatter(transaction, fmLen)) {
     const doc = transaction.state.doc.toString();
 
-    applyFile(ydoc, "md", doc, EDITOR);
+    applyFile(ydoc, Format.Markdown, doc, EDITOR);
 
     return splitNote(doc).fmLen;
   }

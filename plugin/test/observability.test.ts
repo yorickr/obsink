@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeClient, waitFor, settle, type TestClient, indexed } from "./support/client";
 import { useCluster } from "./support/cluster";
+import { FileType } from "../src/models";
 
 const cl = useCluster();
 
@@ -94,7 +95,7 @@ describe("per-file info", () => {
     await waitFor(async () => (await a.engine.fileInfo("info.md"))?.state === "unpushed edits", "unpushed edits");
     expect(a.engine.summary().unsynced).toBe(1);
     const offline = (await a.engine.fileInfo("info.md"))!;
-    expect(offline.type).toBe("note");
+    expect(offline.type).toBe(FileType.Note);
     expect(offline.versionsError).not.toBeNull();
     a.engine.resume();
     await waitFor(async () => (await a.engine.fileInfo("info.md"))?.state === "synced", "synced again");

@@ -17,6 +17,16 @@ export function foldPath(path: string): string {
   return normalizePath(path).toLowerCase().normalize("NFC");
 }
 
+export enum Ext {
+  Md = "md",
+  Canvas = "canvas",
+  Base = "base",
+  Yaml = "yaml",
+  Yml = "yml",
+  Json = "json",
+  Css = "css",
+}
+
 export function extOf(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);
   const i = base.lastIndexOf(".");

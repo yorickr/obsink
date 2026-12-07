@@ -4,9 +4,9 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
+import { classify, formatFor, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
-import { applyFile, applyFileAt, renderFile, renderFileAt, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, type FileType, type Format } from "./models";
+import { applyFile, applyFileAt, renderFile, renderFileAt, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -154,7 +154,7 @@ const dec = new TextDecoder();
 const enc = new TextEncoder();
 
 function isDocType(fileType: FileType): boolean {
-  return fileType !== "blob";
+  return fileType !== FileType.Blob;
 }
 
 function svMerge(base: Uint8Array, otherVector: Uint8Array): Uint8Array {
@@ -189,7 +189,7 @@ function encodeSv(vector: Map<number, number>): Uint8Array {
 type ScanFresh = { path: string; type: FileType; format: Format | null };
 
 function adoptsWithoutCompare(cur: FileRec): boolean {
-  return cur.type === "data" || cur.type === "config" || (cur.type === "blob" && cur.rev === 0);
+  return cur.type === FileType.Data || cur.type === FileType.Config || (cur.type === FileType.Blob && cur.rev === 0);
 }
 
 /** The union of two JSON arrays of plugin IDs, or null when one side is not an array. */
@@ -451,7 +451,14 @@ export class SyncEngine {
 
   /** Reads the saved state of the engine from the local store. */
   private async loadState(kvStore: KV): Promise<void> {
+    const reformatted: string[] = [];
+
     for (const [, storedRecord] of await kvStore.entries<FileRec>("index:")) {
+      const format = formatFor(storedRecord.path, storedRecord.type);
+
+      if (storedRecord.format !== format) reformatted.push(storedRecord.file);
+
+      storedRecord.format = format;
       this.files.set(storedRecord.file, storedRecord);
 
       if (!storedRecord.deleted) this.byPathKey.set(storedRecord.pathKey, storedRecord.file);
@@ -462,6 +469,9 @@ export class SyncEngine {
     for (const [storeKey, storedHash] of await kvStore.entries<string>("lh:")) this.lastHash.set(storeKey.slice(3), storedHash);
 
     for (const [storeKey, storedStat] of await kvStore.entries<{ mtime: number; size: number }>("st:")) this.stats.set(storeKey.slice(3), storedStat);
+
+    // Without a cached stat, the scan reconciles these files with their new format.
+    for (const id of reformatted) this.stats.delete(id);
 
     for (const [storeKey, seenAt] of await kvStore.entries<number>("sn:")) this.seen.set(storeKey.slice(3), seenAt);
 
@@ -1263,7 +1273,7 @@ export class SyncEngine {
   }
 
   private async collisionVerdict(cur: FileRec, otherId: string): Promise<"adopt" | "hold" | "split"> {
-    if (cur.type !== "note" && cur.type !== "canvas") return "split";
+    if (cur.type !== FileType.Note && cur.type !== FileType.Canvas) return "split";
 
     const same = await this.sameContent(cur, otherId);
 
@@ -1299,11 +1309,11 @@ export class SyncEngine {
     const newPath = this.uniquePath(cur.path);
     const message = `same path as another file, renamed from ${cur.path}`;
 
-    this.emit("conflict", { path: newPath, message, pending: cur.type !== "blob" });
+    this.emit("conflict", { path: newPath, message, pending: cur.type !== FileType.Blob });
     this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message });
     await this.moveRec(cur, newPath);
 
-    if (cur.type !== "blob") await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
+    if (cur.type !== FileType.Blob) await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
   }
 
   private async pullOther(otherId: string): Promise<void> {
@@ -1343,7 +1353,7 @@ export class SyncEngine {
 
     fileRecord.path = newPath;
     fileRecord.pathKey = this.o.codec.pathKey(newPath);
-    fileRecord.format = classify(newPath, this.o.settings())?.format ?? fileRecord.format;
+    fileRecord.format = formatFor(newPath, fileRecord.type);
     this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
     await this.putIndex(fileRecord);
   }
@@ -1363,7 +1373,7 @@ export class SyncEngine {
   }
 
   private async compareRemote(fileRecord: FileRec, disk: string): Promise<"equal" | "different" | "undecided"> {
-    const fmt = fileRecord.format ?? "text";
+    const fmt = fileRecord.format ?? Format.Text;
 
     await this.pull(fileRecord.file);
     const docState = await this.load(fileRecord.file);
@@ -1543,7 +1553,7 @@ export class SyncEngine {
 
     if (!fileRecord) return;
 
-    const merge = mine.type === "data" || mine.type === "config";
+    const merge = mine.type === FileType.Data || mine.type === FileType.Config;
 
     if (merge && !this.lastHash.has(otherId)) this.setLastHash(otherId, "adopted");
 
@@ -1663,7 +1673,7 @@ export class SyncEngine {
     return {
       file: entry.file,
       type: entry.type,
-      format: classify(path, this.o.settings())?.format ?? null,
+      format: formatFor(path, entry.type),
       pathKey: entry.path_key,
       path,
       blob: entry.blob,
@@ -1709,7 +1719,7 @@ export class SyncEngine {
 
     if (keepDoc) return this.keepEditedDoc(old);
 
-    if (old.type === "blob" && (await this.blobEditedLocally(old))) return this.keepEditedBlob(old);
+    if (old.type === FileType.Blob && (await this.blobEditedLocally(old))) return this.keepEditedBlob(old);
 
     const plugin = pluginFileOf(old.path);
 
@@ -2264,7 +2274,7 @@ export class SyncEngine {
 
     if (!cands.length) return null;
 
-    const fmt = format ?? "text";
+    const fmt = format ?? Format.Text;
     const disk = doc ? await this.o.fs.read(path) : "";
     const plain = doc ? "" : await sha256Hex(await this.o.fs.readBinary(path));
 
@@ -2529,7 +2539,7 @@ export class SyncEngine {
     if (gate === "skip") return this.clearEditorNewer(id);
 
     const unknownHash = !this.lastHash.has(id);
-    const format = fileRecord.format ?? "text";
+    const format = fileRecord.format ?? Format.Text;
     const merged = await this.mergeDisk(fileRecord, docState, format, exists ? await this.o.fs.read(fileRecord.path) : null, unknownHash);
 
     if (merged.stop) return this.clearEditorNewer(id);
@@ -2634,7 +2644,7 @@ export class SyncEngine {
 
     this.setLastHash(fileRecord.file, fastHash(rendered));
 
-    if (fileRecord.type === "config") this.o.plugins?.configWritten(fileRecord.path);
+    if (fileRecord.type === FileType.Config) this.o.plugins?.configWritten(fileRecord.path);
 
     return true;
   }
@@ -2830,7 +2840,7 @@ export class SyncEngine {
     await this.renameLocal(fileRecord.path, alt);
     this.markBlobPending(fileRecord.file, false);
     this.keptAfterDelete.add(alt);
-    await this.createLocal(alt, classified?.type ?? "blob", classified?.format ?? null);
+    await this.createLocal(alt, classified?.type ?? FileType.Blob, classified?.format ?? null);
     this.keptAfterDelete.delete(alt);
     const copy = this.recByPath(alt);
 
@@ -2838,7 +2848,7 @@ export class SyncEngine {
   }
 
   private missingBlob(fileRecord: FileRec): boolean {
-    if (fileRecord.deleted || fileRecord.type !== "blob" || !fileRecord.blob || this.blobPending.has(fileRecord.file)) return false;
+    if (fileRecord.deleted || fileRecord.type !== FileType.Blob || !fileRecord.blob || this.blobPending.has(fileRecord.file)) return false;
 
     return this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob;
   }
@@ -2936,7 +2946,7 @@ export class SyncEngine {
         const fileRecord = this.recByPath(path);
 
         if (fileRecord && !fileRecord.deleted) await this.reconcile(fileRecord.file);
-        else if (await this.o.fs.stat(path)) await this.createLocal(path, "blob", null);
+        else if (await this.o.fs.stat(path)) await this.createLocal(path, FileType.Blob, null);
       }
     } finally {
       this.bundleUploading.delete(id);
@@ -2967,7 +2977,7 @@ export class SyncEngine {
   private async applyBundle(id: string): Promise<void> {
     if (!this.o.settings().pluginRuns(id) || this.stopped) return;
 
-    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === "blob" && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id);
+    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id);
     const man = recs.find((fileRecord) => pluginFileOf(fileRecord.path)!.file === "manifest.json");
     const todo = recs.filter((fileRecord) => this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob && !this.blobPending.has(fileRecord.file));
 
@@ -3092,7 +3102,7 @@ export class SyncEngine {
   async attachEditor(path: string, view: EditorView, user: { name: string; color: string }, stillValid: () => boolean = () => true): Promise<(() => void) | null> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || fileRecord.deleted || fileRecord.type !== "note") return null;
+    if (!fileRecord || fileRecord.deleted || fileRecord.type !== FileType.Note) return null;
 
     return this.lock(fileRecord.file, async () => {
       if (!stillValid()) return null;
@@ -3135,7 +3145,7 @@ export class SyncEngine {
         docState.bound = null;
         awareness.setLocalState(null);
         this.editorNewer.set(fileRecord.file, this.lastHash.get(fileRecord.file) ?? null);
-        this.setLastHash(fileRecord.file, fastHash(renderFile(docState.ydoc, "md", null)));
+        this.setLastHash(fileRecord.file, fastHash(renderFile(docState.ydoc, Format.Markdown, null)));
         this.scheduleReconcile(fileRecord.file);
       };
 
@@ -3375,7 +3385,7 @@ export class SyncEngine {
       }
 
       cur.deleted = false;
-      cur.format = classify(cur.path, this.o.settings())?.format ?? null;
+      cur.format = formatFor(cur.path, cur.type);
       this.byPathKey.set(cur.pathKey, cur.file);
 
       if (blobBytes) {
