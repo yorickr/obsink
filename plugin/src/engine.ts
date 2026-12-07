@@ -192,6 +192,17 @@ function adoptsWithoutCompare(cur: FileRec): boolean {
   return cur.type === "data" || cur.type === "config" || (cur.type === "blob" && cur.rev === 0);
 }
 
+/** The union of two JSON arrays of plugin IDs, or null when one side is not an array. */
+function mergeIdLists(remote: string, local: string): string | null {
+  try {
+    const lists: unknown[] = [JSON.parse(remote), JSON.parse(local)];
+
+    return lists.every(Array.isArray) ? JSON.stringify([...new Set(lists.flat())].sort(), null, 2) : null;
+  } catch {
+    return null;
+  }
+}
+
 export class SyncEngine {
   // eslint-disable-next-line id-length
   private o: EngineOptions;
@@ -1553,7 +1564,8 @@ export class SyncEngine {
 
     const disk = await this.o.fs.read(fileRecord.path);
     const docState = await this.load(fileRecord.file);
-    const merged = mergeData(fileRecord.format, renderFile(docState.ydoc, fileRecord.format, disk), disk);
+    const remote = renderFile(docState.ydoc, fileRecord.format, disk);
+    const merged = fileRecord.path === SHARED_PLUGINS ? mergeIdLists(remote, disk) : mergeData(fileRecord.format, remote, disk);
 
     if (merged === null || merged === disk || contentEqual(fileRecord.format, merged, disk)) return;
 

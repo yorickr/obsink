@@ -118,7 +118,7 @@ Device-local config, not synced:
   - Note or canvas with identical content (`content_equal` / `contentEqual` of the local file and the other doc): the device adopts the other file. No conflict copy.
   - Note or canvas, and the other doc has no content yet (the other device has not pushed): the answer is not decided. The device keeps its file and holds the reconcile of the other file. It decides again when the other doc has content (the CLI sends the pending `index_put` again every 5 s, the plugin decides again when the other doc receives an update). After 30 s without content, the files are treated as different.
   - Note or canvas with different content: both files are kept. The local file is renamed to `name (conflict <device>).md` and the clash is stored as a pending conflict.
-  - `.json`, `.yaml`, `.base` and config files: the device adopts the other file. The keys of the local file are merged into it, so keys from both stay. For the same key the local value wins.
+  - `.json`, `.yaml`, `.base` and config files: the device adopts the other file. The keys of the local file are merged into it, so keys from both stay. For the same key the local value wins. For `.obsidian/obsink-plugins.json`, the IDs of both lists stay.
   - Blobs: the local file is adopted when it was never uploaded, otherwise both are kept without a pending conflict.
   - Same file ID: the CRDT merges. There is no conflict.
   - Adopting a file that was already uploaded (`rev > 0`) also sends a delete for its file ID, so other devices do not keep a stale copy.
