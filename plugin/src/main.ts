@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
+import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App, type TextAreaComponent, type TextComponent } from "obsidian";
 import { DEFAULT_LIMITS, SyncEngine, engineLimits, type Status, STATUS_TEXT, type StatusReason } from "./engine";
 import { ActivityModal, BlobVersionsModal, ConflictModal, DeletedModal, FileInfoModal, OldCopyModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
@@ -352,7 +352,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   classifyOptions(): ClassifyOptions {
-    return { configDir: CONFIG_DIR, largeFileBytes: () => this.vaultSettings.largeFileBytes, pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
+    return { configDir: CONFIG_DIR, allowlist: this.vaultSettings.allowlist, largeFileBytes: () => this.vaultSettings.largeFileBytes, pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
   }
 
   async pauseSync(): Promise<void> {
@@ -806,17 +806,22 @@ class SyncSettingTab extends PluginSettingTab {
   private renderSynced(): void {
     new Setting(this.containerEl).setName("Synced settings").setDesc("These settings apply to all devices.").setHeading();
     this.addSyncedSetting("Large file limit (MiB)", "largeFileLimitMiB", String, (text) => (text.trim() ? Number(text) : NaN));
+    this.addSyncedSetting("Sync allowlist", "allowlist", (patterns) => patterns.join("\n"), (text) => text.split("\n").map((line) => line.trim()).filter(Boolean), true);
   }
 
-  private addSyncedSetting<K extends keyof VaultSettings>(name: string, key: K, toText: (value: VaultSettings[K]) => string, fromText: (text: string) => VaultSettings[K]): void {
-    new Setting(this.containerEl).setName(name).addText((input) => {
-      void this.plugin.readVaultSettings().then((values) => input.setValue(toText(values[key])));
+  private addSyncedSetting<K extends keyof VaultSettings>(name: string, key: K, toText: (value: VaultSettings[K]) => string, fromText: (text: string) => VaultSettings[K], multiline = false): void {
+    const bind = (input: TextComponent | TextAreaComponent): void => {
+      void this.plugin.readVaultSettings().then((values) => void input.setValue(toText(values[key])));
       input.inputEl.addEventListener("change", () => {
         const patch: Partial<VaultSettings> = { [key]: fromText(input.getValue()) };
 
         void this.plugin.saveVaultSettings(patch).catch((error) => new Notice(`Obsink: ${error instanceof Error ? error.message : String(error)}`));
       });
-    });
+    };
+    const setting = new Setting(this.containerEl).setName(name);
+
+    if (multiline) setting.addTextArea(bind);
+    else setting.addText(bind);
   }
 
   private renderDanger(element: HTMLElement): void {

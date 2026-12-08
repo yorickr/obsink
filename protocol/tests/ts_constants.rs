@@ -25,6 +25,12 @@ fn blob_retry() -> String {
     format!("[{}] as const", waits.join(", "))
 }
 
+fn string_list(values: &[&str]) -> String {
+    let lines: String = values.iter().map(|value| format!("  \"{value}\",\n")).collect();
+
+    format!("[\n{lines}] as const")
+}
+
 fn route_table() -> String {
     let blob_prefix = routes::blob("");
     let entries = [
@@ -72,6 +78,7 @@ fn render() -> String {
         constant("SETTINGS_FILE", format!("\"{}\"", settings::SETTINGS_FILE)),
         constant("LARGE_FILE_LIMIT_MIB_DEFAULT", settings::LARGE_FILE_LIMIT_MIB_DEFAULT),
         constant("LARGE_FILE_LIMIT_MIB_MAX", settings::LARGE_FILE_LIMIT_MIB_MAX),
+        constant("DEFAULT_ALLOWLIST", string_list(&settings::DEFAULT_ALLOWLIST)),
         route_table(),
     ]
     .concat()

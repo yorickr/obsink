@@ -133,7 +133,7 @@ fn large_attachment_syncs_with_bounded_memory() {
     let b = Dev::new(&s, "B");
     {
         use std::io::Write;
-        let mut f = std::fs::File::create(a.path("big.bin")).unwrap();
+        let mut f = std::fs::File::create(a.path("big.mp4")).unwrap();
         let mut x: u64 = 0x9E3779B97F4A7C15;
         let mut chunk = vec![0u8; 1 << 20];
         for _ in 0..100 {
@@ -150,7 +150,7 @@ fn large_attachment_syncs_with_bounded_memory() {
     assert!(st.success());
     let (st, peak_down) = run_measured(b.once_cmd(&[]));
     assert!(st.success());
-    assert_eq!(file_hash(&a.path("big.bin")), file_hash(&b.path("big.bin")));
+    assert_eq!(file_hash(&a.path("big.mp4")), file_hash(&b.path("big.mp4")));
     assert!(peak_up < 330 * 1024, "upload peak {} MB", peak_up / 1024);
     assert!(
         peak_down < 330 * 1024,

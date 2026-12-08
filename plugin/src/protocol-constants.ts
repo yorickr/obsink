@@ -25,6 +25,37 @@ export const COMPACT_AGED_MS = 600000;
 export const SETTINGS_FILE = "obsink-settings.json";
 export const LARGE_FILE_LIMIT_MIB_DEFAULT = 10;
 export const LARGE_FILE_LIMIT_MIB_MAX = 255;
+export const DEFAULT_ALLOWLIST = [
+  ".obsidian/**",
+  "**/*.md",
+  "**/*.canvas",
+  "**/*.base",
+  "**/*.json",
+  "**/*.yaml",
+  "**/*.yml",
+  "**/*.css",
+  "**/*.txt",
+  "**/*.png",
+  "**/*.jpg",
+  "**/*.jpeg",
+  "**/*.gif",
+  "**/*.bmp",
+  "**/*.svg",
+  "**/*.webp",
+  "**/*.avif",
+  "**/*.mp3",
+  "**/*.wav",
+  "**/*.m4a",
+  "**/*.ogg",
+  "**/*.3gp",
+  "**/*.flac",
+  "**/*.mp4",
+  "**/*.webm",
+  "**/*.ogv",
+  "**/*.mov",
+  "**/*.mkv",
+  "**/*.pdf",
+] as const;
 export const ROUTE = {
   HEALTH: "/health",
   PAIR: "/pair",

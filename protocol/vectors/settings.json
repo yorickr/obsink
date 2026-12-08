@@ -11,6 +11,11 @@
     { "name": "null", "input": "{\"largeFileLimitMiB\": null}", "valid": false },
     { "name": "not JSON", "input": "largeFileLimitMiB = 12", "valid": false },
     { "name": "array", "input": "[]", "valid": false },
+    { "name": "allowlist", "input": "{\"allowlist\": [\"**/*.zip\"]}", "valid": true, "values": { "allowlist": ["**/*.zip"] } },
+    { "name": "empty allowlist", "input": "{\"allowlist\": []}", "valid": true, "values": { "allowlist": [] } },
+    { "name": "invalid pattern", "input": "{\"allowlist\": [\"a//b\"]}", "valid": false },
+    { "name": "pattern not a string", "input": "{\"allowlist\": [1]}", "valid": false },
+    { "name": "allowlist not an array", "input": "{\"allowlist\": \"**\"}", "valid": false },
     { "name": "unknown key", "input": "{\"largeFileLimitMiB\": 12, \"other\": true}", "valid": true, "values": { "largeFileLimitMiB": 12 } }
   ]
 }

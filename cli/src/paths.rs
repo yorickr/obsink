@@ -3,6 +3,103 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Debug, PartialEq, Eq)]
 pub struct InvalidPath;
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvalidPattern(pub String);
+
+impl std::fmt::Display for InvalidPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid pattern {:?}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidPattern {}
+
+/// The compiled path patterns of the paths that sync.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Allowlist {
+    patterns: Vec<Vec<String>>,
+}
+
+impl Allowlist {
+    /// True when one pattern matches the whole path.
+    pub fn matches(&self, path: &str) -> bool {
+        if normalize_path(path).is_err() {
+            return false;
+        }
+        let folded = fold_path(path);
+        let segments: Vec<&str> = folded.split('/').collect();
+        self.patterns.iter().any(|pattern| match_segments(pattern, &segments))
+    }
+
+    /// True when a pattern segment that starts with `.` matches this name.
+    pub fn names_hidden(&self, name: &str) -> bool {
+        let folded = fold_path(name);
+        self.patterns
+            .iter()
+            .flatten()
+            .any(|segment| segment.starts_with('.') && segment_matches(segment, &folded))
+    }
+}
+
+pub fn compile_allowlist(patterns: &[String]) -> Result<Allowlist, InvalidPattern> {
+    let compile = |pattern: &String| {
+        if pattern.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
+            return Err(InvalidPattern(pattern.clone()));
+        }
+        let folded: String = pattern.to_lowercase().nfc().collect();
+        Ok(folded.split('/').map(str::to_string).collect())
+    };
+    Ok(Allowlist {
+        patterns: patterns.iter().map(compile).collect::<Result<_, _>>()?,
+    })
+}
+
+fn match_segments(pattern: &[String], path: &[&str]) -> bool {
+    let Some((first, rest)) = pattern.split_first() else {
+        return path.is_empty();
+    };
+    if first == "**" {
+        return match_segments(rest, path)
+            || path
+                .split_first()
+                .is_some_and(|(name, below)| !name.starts_with('.') && match_segments(pattern, below));
+    }
+    path.split_first()
+        .is_some_and(|(name, below)| segment_matches(first, name) && match_segments(rest, below))
+}
+
+/// `*` is any run of characters, `?` is one. A wildcard does not match a name that starts with `.`.
+fn segment_matches(pattern: &str, name: &str) -> bool {
+    if name.starts_with('.') && !pattern.starts_with('.') {
+        return false;
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let (mut at, mut next) = (0, 0);
+    let mut star = None;
+    while next < name.len() {
+        match pattern.get(at) {
+            Some('*') => {
+                star = Some((at, next));
+                at += 1;
+            }
+            Some(&chr) if chr == '?' || chr == name[next] => {
+                at += 1;
+                next += 1;
+            }
+            _ => {
+                let Some((star_at, from)) = star else {
+                    return false;
+                };
+                star = Some((star_at, from + 1));
+                at = star_at + 1;
+                next = from + 1;
+            }
+        }
+    }
+    pattern[at..].iter().all(|&chr| chr == '*')
+}
+
 pub fn normalize_path(path: &str) -> Result<String, InvalidPath> {
     let mut clean_path: String = path.replace('\\', "/").nfc().collect();
     let mut collapsed = String::with_capacity(clean_path.len());
@@ -89,6 +186,21 @@ mod tests {
                 fold_path(v["in"].as_str().unwrap()),
                 v["out"].as_str().unwrap()
             );
+        }
+    }
+
+    fn strings(value: &Value) -> Vec<String> {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
+    #[test]
+    fn allowlist_vectors() {
+        for v in vectors()["allowlist"].as_array().unwrap() {
+            let allow = compile_allowlist(&strings(&v["patterns"])).unwrap();
+            assert_eq!(allow.matches(v["path"].as_str().unwrap()), v["match"].as_bool().unwrap(), "{v}");
+        }
+        for pattern in strings(&vectors()["invalid_allowlist"]) {
+            assert!(compile_allowlist(std::slice::from_ref(&pattern)).is_err(), "{pattern:?}");
         }
     }
 

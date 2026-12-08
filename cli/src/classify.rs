@@ -1,7 +1,8 @@
 use crate::models::Format;
-use crate::paths::{ext_of, normalize_path};
+use crate::paths::{Allowlist, compile_allowlist, ext_of, normalize_path};
+use crate::settings::settings_path;
 use obsink_protocol::ids::FileType;
-use obsink_protocol::settings::LARGE_FILE_LIMIT_MIB_DEFAULT;
+use obsink_protocol::settings::{DEFAULT_ALLOWLIST, LARGE_FILE_LIMIT_MIB_DEFAULT};
 
 pub const PLUGIN_ID: &str = "obsink";
 pub const CONFIG_DIR: &str = ".obsidian";
@@ -24,6 +25,8 @@ pub struct Rules {
     pub config_dir: String,
     /// Note, canvas and data files above this size are blobs.
     pub large_file_bytes: u64,
+    /// Only these paths sync.
+    pub allow: Allowlist,
 }
 
 impl Default for Rules {
@@ -31,6 +34,7 @@ impl Default for Rules {
         Rules {
             config_dir: CONFIG_DIR.to_string(),
             large_file_bytes: u64::from(LARGE_FILE_LIMIT_MIB_DEFAULT) * MIB,
+            allow: compile_allowlist(&DEFAULT_ALLOWLIST.map(str::to_string)).expect("the default patterns are valid"),
         }
     }
 }
@@ -48,33 +52,35 @@ pub fn shared_plugins_path(config_dir: &str) -> String {
     format!("{config_dir}/obsink-plugins.json")
 }
 
-/// True for a path in a hidden folder, or a hidden file. The config folder at the top level is not hidden.
+/// True for a path in a hidden folder, or a hidden file. The config folder at the top level and the names
+/// that the allowlist gives are not hidden.
 pub fn hidden_skipped(path: &str, rules: &Rules) -> bool {
-    path.split('/')
-        .enumerate()
-        .any(|(i, segment)| segment.starts_with('.') && !(i == 0 && segment == rules.config_dir))
+    path.split('/').enumerate().any(|(i, segment)| {
+        segment.starts_with('.') && !(i == 0 && segment == rules.config_dir) && !rules.allow.names_hidden(segment)
+    })
 }
 
-pub fn is_editor_temp(name: &str) -> bool {
-    name == ".DS_Store"
-        || name == "Thumbs.db"
-        || name.ends_with(".tmp")
-        || name.ends_with(".swp")
-        || name.ends_with(".swo")
-        || name.ends_with('~')
-        || name.starts_with("~$")
-        || name.starts_with(".#")
-        || (name.starts_with('#') && name.ends_with('#'))
-        || name == "4913"
+/// Matches the path against the allowlist, where `.obsidian` stands for the config folder.
+fn allowed(path: &str, rules: &Rules) -> bool {
+    match path.split_once('/') {
+        Some((first, rest)) if first == rules.config_dir => rules.allow.matches(&format!("{CONFIG_DIR}/{rest}")),
+        Some((CONFIG_DIR, _)) => false,
+        _ => rules.allow.matches(path),
+    }
 }
 
 pub fn classify(raw: &str, rules: &Rules) -> Option<Classified> {
     let path = normalize_path(raw).ok()?;
-    let segs: Vec<&str> = path.split('/').collect();
-    let name = *segs.last()?;
-    if is_editor_temp(name) || hidden_skipped(&path, rules) {
+    if path == settings_path(&rules.config_dir) {
+        return Some(Classified {
+            ftype: FileType::Config,
+            format: Some(Format::Json),
+        });
+    }
+    if !allowed(&path, rules) {
         return None;
     }
+    let segs: Vec<&str> = path.split('/').collect();
     if segs.len() > 1 && segs[0] == rules.config_dir {
         return classify_config(&path, &segs);
     }
@@ -182,6 +188,9 @@ pub fn format_for(path: &str, ftype: FileType) -> Option<Format> {
 mod tests {
     use super::*;
 
+    const APP_JSON: &str = ".obsidian/app.json";
+    const GIT_CONFIG: &str = ".git/config";
+
     #[test]
     fn classifies_like_the_plugin() {
         assert_eq!(classify("Notes/a.md", &Rules::default()).unwrap().ftype, FileType::Note);
@@ -189,18 +198,18 @@ mod tests {
         assert_eq!(classify("x.base", &Rules::default()).unwrap().format, Some(Format::Yaml));
         assert_eq!(classify("x.JSON", &Rules::default()).unwrap().format, Some(Format::Json));
         assert_eq!(classify("img/p.png", &Rules::default()).unwrap().ftype, FileType::Blob);
-        assert!(classify(".git/config", &Rules::default()).is_none());
+        assert!(classify(GIT_CONFIG, &Rules::default()).is_none());
         assert!(classify("a/.hidden/b.md", &Rules::default()).is_none());
-        assert!(classify("a.md.tmp", &Rules::default()).is_none());
-        assert!(classify(".DS_Store", &Rules::default()).is_none());
-        assert!(classify("~$doc.docx", &Rules::default()).is_none());
-        assert!(classify("a.md.swp", &Rules::default()).is_none());
+        for path in ["a.zip", "a.md.tmp", ".DS_Store", "a.md.swp", "4913"] {
+            assert!(classify(path, &Rules::default()).is_none(), "{path}");
+        }
+        assert_eq!(classify("notes/a.txt", &Rules::default()).unwrap().ftype, FileType::Blob);
     }
 
     #[test]
     fn obsidian_rules() {
         assert_eq!(
-            classify(".obsidian/app.json", &Rules::default()).unwrap().ftype,
+            classify(APP_JSON, &Rules::default()).unwrap().ftype,
             FileType::Config
         );
         assert_eq!(
@@ -258,9 +267,43 @@ mod tests {
             ..Rules::default()
         };
         assert_eq!(classify("config/app.json", &rules).unwrap().ftype, FileType::Config);
-        assert!(classify(".obsidian/app.json", &rules).is_none());
+        assert!(classify(APP_JSON, &rules).is_none());
         assert!(classify(".trash/a.md", &rules).is_none());
         assert!(classify("a/.git/x", &rules).is_none());
         assert!(classify("config/community-plugins.json", &rules).is_none());
+    }
+
+    fn allow(patterns: &[&str]) -> Rules {
+        let patterns: Vec<String> = patterns.iter().map(|pattern| (*pattern).to_string()).collect();
+        Rules {
+            allow: compile_allowlist(&patterns).unwrap(),
+            ..Rules::default()
+        }
+    }
+
+    #[test]
+    fn only_the_allowlist_syncs() {
+        let none = allow(&[]);
+        let settings = classify(".obsidian/obsink-settings.json", &none).unwrap();
+        assert_eq!((settings.ftype, settings.format), (FileType::Config, Some(Format::Json)));
+        assert!(classify("a.md", &none).is_none());
+        assert_eq!(classify("a.zip", &allow(&["**/*.zip"])).unwrap().ftype, FileType::Blob);
+    }
+
+    #[test]
+    fn obsidian_in_a_pattern_is_the_config_folder() {
+        let rules = Rules {
+            config_dir: "config".to_string(),
+            ..allow(&[".obsidian/**"])
+        };
+        assert_eq!(classify("config/app.json", &rules).unwrap().ftype, FileType::Config);
+        assert!(classify(APP_JSON, &rules).is_none());
+    }
+
+    #[test]
+    fn a_hidden_folder_that_the_allowlist_names_is_not_skipped() {
+        assert!(hidden_skipped(GIT_CONFIG, &Rules::default()));
+        assert!(!hidden_skipped(APP_JSON, &Rules::default()));
+        assert!(!hidden_skipped(GIT_CONFIG, &allow(&[".git/**"])));
     }
 }

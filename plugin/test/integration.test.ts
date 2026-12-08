@@ -308,13 +308,13 @@ describe("reconnect and recovery", () => {
     await waitFor(() => a.engine.connected && b1.engine.connected, "connected");
     await b1.stop();
     const bytes = new Uint8Array(4000).map((_, i) => (i * 3) % 256);
-    a.fs.userWrite("files/lonely.bin", bytes);
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "files/lonely.bin" && r.rev > 0 && !!r.blob), "A indexed");
+    a.fs.userWrite("files/lonely.pdf", bytes);
+    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "files/lonely.pdf" && r.rev > 0 && !!r.blob), "A indexed");
     const auth = (b1.engine as any).o.auth;
     const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
     cl.track(b2);
-    await waitFor(() => fsB.files.has("files/lonely.bin"), "blob on B");
-    expect([...(await fsB.readBinary("files/lonely.bin"))]).toEqual([...bytes]);
+    await waitFor(() => fsB.files.has("files/lonely.pdf"), "blob on B");
+    expect([...(await fsB.readBinary("files/lonely.pdf"))]).toEqual([...bytes]);
   });
 
   it("does not download a blob again that was deleted locally", async () => {

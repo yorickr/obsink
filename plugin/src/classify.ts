@@ -1,5 +1,6 @@
-import { Ext, extOf, normalizePath } from "./paths";
+import { Ext, extOf, normalizePath, type Allowlist } from "./paths";
 import { FileType, Format } from "./models";
+import { SETTINGS_FILE } from "./protocol-constants";
 
 export const PLUGIN_ID = "obsink";
 export const CONFIG_DIR = ".obsidian";
@@ -27,6 +28,8 @@ const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
 
 export interface ClassifyOptions {
   configDir: string;
+  /** Only these paths sync. */
+  allowlist: Allowlist;
   /** Note, canvas and data files above this size are blobs. */
   largeFileBytes(): number;
   /** Plugin code sync is on: the bundle files of every installed plugin classify, for upload. */
@@ -43,9 +46,21 @@ export interface Classified {
 /** Names in the config folder that stay on the device. */
 const PER_DEVICE = new Set(["cache", ENABLED_PLUGINS_FILE]);
 
-/** True for a path in a hidden folder, or a hidden file. The config folder at the top level is not hidden. */
+/** True for a path in a hidden folder, or a hidden file. The config folder at the top level and the names
+ *  that the allowlist gives are not hidden. */
 export function hiddenSkipped(path: string, opts: ClassifyOptions): boolean {
-  return path.split("/").some((segment, i) => segment.startsWith(".") && !(i === 0 && segment === opts.configDir));
+  return path.split("/").some((segment, i) => segment.startsWith(".") && !(i === 0 && segment === opts.configDir) && !opts.allowlist.namesHidden(segment));
+}
+
+/** Matches the path against the allowlist, where `.obsidian` stands for the config folder. */
+function allowed(path: string, opts: ClassifyOptions): boolean {
+  const [first, ...rest] = path.split("/");
+
+  if (rest.length && first === opts.configDir) return opts.allowlist.matches([CONFIG_DIR, ...rest].join("/"));
+
+  if (rest.length && first === CONFIG_DIR) return false;
+
+  return opts.allowlist.matches(path);
 }
 
 /** Without `size`, the type that the path alone gives. */
@@ -99,13 +114,12 @@ export function formatFor(path: string, type: FileType): Format | null {
   }
 }
 
-const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db"]);
-
 function classifyInner(path: string, opts: ClassifyOptions): FileType | null {
-  const segs = path.split("/");
-  const seg = segs[segs.length - 1];
+  if (path === `${opts.configDir}/${SETTINGS_FILE}`) return FileType.Config;
 
-  if (IGNORED_NAMES.has(seg) || seg.endsWith(".tmp") || hiddenSkipped(path, opts)) return null;
+  if (!allowed(path, opts)) return null;
+
+  const segs = path.split("/");
 
   if (segs.length > 1 && segs[0] === opts.configDir) return classifyConfig(path, segs, opts);
 
