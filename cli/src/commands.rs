@@ -430,8 +430,10 @@ async fn run_sync(config: &Config, folder: &Path, opts: SyncOpts) -> Result<()> 
     let Some(_lock) = try_lock(&dir)? else {
         return fatal(1, "another obsink process syncs this folder");
     };
-    let root = Arc::new(Root::open(&folder)?);
+    let mut root = Root::open(&folder)?;
     let engine = Engine::new(env_cfg)?;
+    root.rules = engine.shared_rules();
+    let root = Arc::new(root);
     let (fs_tx, fs_rx) = mpsc::unbounded_channel::<FsEvent>();
     let _watch = if once {
         None

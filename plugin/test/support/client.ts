@@ -73,6 +73,7 @@ export interface ClientOptions {
   WebSocketCtor?: typeof WebSocket;
   confirmMassDelete?: EngineOptions["confirmMassDelete"];
   massDelete?: MassDeleteRule;
+  configDir?: string;
 }
 
 export interface Gate {
@@ -195,7 +196,8 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
   const log: string[] = [];
   const seqs = new Map<string, number>();
   const notices: string[] = [];
-  const vaultSettings = new VaultSettingsStore();
+  const configDir = o.configDir ?? CONFIG_DIR;
+  const vaultSettings = new VaultSettingsStore(configDir);
   const engine = new SyncEngine({
     fs,
     kv,
@@ -206,7 +208,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ configDir: CONFIG_DIR, allowlist: vaultSettings.allowlist, largeFileBytes: () => vaultSettings.largeFileBytes, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
+    settings: () => ({ configDir, allowlist: vaultSettings.allowlist, largeFileBytes: () => vaultSettings.largeFileBytes, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
     vaultSettings,
     massDelete: () => o.massDelete ?? DEFAULT_MASS_DELETE,
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),

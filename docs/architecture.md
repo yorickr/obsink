@@ -98,6 +98,12 @@ sequenceDiagram
 
 ## File types and merge rules
 
+The config folder:
+
+- Plugin: always `vault.configDir` of Obsidian.
+- CLI: the top-level folder that holds `obsink-settings.json`, on disk or in the server index (`detect_config_dir` in `cli/src/settings.rs`). With more than one, `.obsidian` wins, then the first name. With none, it is `.obsidian`.
+- Hidden folders: the CLI does not walk or watch a folder whose name starts with `.`, except the config folder and the names that an allowlist pattern gives (`hidden_skipped` in `cli/src/classify.rs`).
+
 Classification (`classify` in `cli/src/classify.rs` and `plugin/src/classify.ts`):
 
 1. An invalid path does not sync.
@@ -122,7 +128,7 @@ A synced JSON, YAML, canvas or config file that does not parse is not synced unt
 
 Device-local config, not synced:
 
-- `.obsidian/community-plugins.json`.
+- `community-plugins.json` in the config folder.
 
 ## Conflicts on paths
 
@@ -130,7 +136,7 @@ Device-local config, not synced:
   - Note or canvas with identical content (`content_equal` / `contentEqual` of the local file and the other doc): the device adopts the other file. No conflict copy.
   - Note or canvas, and the other doc has no content yet (the other device has not pushed): the answer is not decided. The device keeps its file and holds the reconcile of the other file. It decides again when the other doc has content (the CLI sends the pending `index_put` again every 5 s, the plugin decides again when the other doc receives an update). After 30 s without content, the files are treated as different.
   - Note or canvas with different content: both files are kept. The local file is renamed to `name (conflict <device>).md` and the clash is stored as a pending conflict.
-  - `.json`, `.yaml`, `.base` and config files: the device adopts the other file. The keys of the local file are merged into it, so keys from both stay. For the same key the local value wins. For `.obsidian/obsink-plugins.json`, the IDs of both lists stay.
+  - `.json`, `.yaml`, `.base` and config files: the device adopts the other file. The keys of the local file are merged into it, so keys from both stay. For the same key the local value wins. For `obsink-plugins.json` in the config folder, the IDs of both lists stay.
   - Blobs: the local file is adopted when it was never uploaded, otherwise both are kept without a pending conflict.
   - Same file ID: the CRDT merges. There is no conflict.
   - Adopting a file that was already uploaded (`rev > 0`) also sends a delete for its file ID, so other devices do not keep a stale copy.
@@ -164,7 +170,7 @@ Device-local config, not synced:
 - An edited file stays on disk. It syncs again as a new file with a new file ID. An unedited file is removed.
 - A remote blob change on a locally edited blob does not overwrite the local file. The blob conflict copy described in "Conflicts on paths" keeps the local edit. If the disk bytes equal the remote blob, there is no conflict.
 - A write of a note to disk (`VaultFS.write(path, content, base?)`) returns `false` when the text on disk changed since the read. `ObsidianFS.write` uses `vault.process` for this. The engine then merges by line (`merge3` in `plugin/src/linediff.ts`, `Engine.writeMerged`) the text it read, the text now on disk and the doc text. It applies the user's edit to the doc and writes the merge. When two edits overlap, the engine keeps the text on disk and reconciles again until the disk and the doc agree.
-- A remote delete, rename or move also removes the folders that are empty after it, up to the vault root. `.obsidian` stays. A CLI removes any empty folder, not only the folders in `dirs`. The plugin (`pruneEmptyDirs` in `plugin/src/obsidian-fs.ts`) keeps a folder that holds a hidden entry (a name that starts with `.`), where Node `fs` is available (desktop). Where it is not, it removes the folder.
+- A remote delete, rename or move also removes the folders that are empty after it, up to the vault root. The plugin keeps the config folder. A CLI removes any empty folder, not only the folders in `dirs`. The plugin (`pruneEmptyDirs` in `plugin/src/obsidian-fs.ts`) keeps a folder that holds a hidden entry (a name that starts with `.`), where Node `fs` is available (desktop). Where it is not, it removes the folder.
 
 ## Version history
 
@@ -200,19 +206,19 @@ One log for all devices, kept on the server. It shows what happened and which de
 
 ### What syncs
 
-- `.obsidian/plugins/<id>/data.json` (plugin settings) syncs as a config doc for every plugin except obsink.
+- `<config folder>/plugins/<id>/data.json` (plugin settings) syncs as a config doc for every plugin except obsink.
 - All other files in a plugin folder sync as blobs when "Install and update plugins from other devices" is on. The device uploads the files of all installed plugins. It downloads only the files of the plugins that run on it. The toggle is off by default. With the toggle off, the device does not send, write or delete plugin files, does not change which plugins run, and does not write `community-plugins.json`. Folders `node_modules`, `.git`, `cache` and `index` and files over 50 MB do not sync. The CLI always syncs plugin files.
 - The device writes only the files of the plugins that run on it. A remote delete of plugin files removes the local files when the toggle is on and the override is not `"off"`. A local delete of the files of a plugin that does not run here does not reach the server. `data.json` of every plugin syncs.
 
 ### Shared list and per-device override
 
-- Shared list: `.obsidian/obsink-plugins.json` is a JSON array of the plugin IDs that run on all devices. It syncs as a config file, and a root array of strings merges as a set. The engine reads it from the disk (`sharedPlugins` in `plugin/src/engine.ts`).
-- `.obsidian/community-plugins.json` is per device and does not sync. With the toggle on, Obsink writes it on each device.
+- Shared list: `<config folder>/obsink-plugins.json` is a JSON array of the plugin IDs that run on all devices. It syncs as a config file, and a root array of strings merges as a set. The engine reads it from the disk (`sharedPlugins` in `plugin/src/engine.ts`).
+- `<config folder>/community-plugins.json` is per device and does not sync. With the toggle on, Obsink writes it on each device.
 - Per-device override: `pluginOverrides` in obsink's `data.json` maps a plugin ID to `"on"` ("Always on here") or `"off"` ("Always off here"). An ID that is not in the record follows the shared list. Obsink's `data.json` does not sync.
 - `runsHere` (`plugin/src/classify.ts`): a plugin runs on a device when its override is `"on"`, or when it has no override and its ID is in the shared list. Mobile never runs a plugin with `isDesktopOnly`. `pluginSync(id)` is true when the toggle is on (upload). `pluginRuns(id)` is true when the toggle is on and the plugin runs here (download, write).
 - After each write of the shared list, local or remote, the engine calls `pluginToggled` for the changed IDs and the `sharedChanged` hook, which runs `syncEnabled`.
 - A local write of `community-plugins.json` that Obsink did not make (for example from Obsidian's Community plugins tab) changes the shared list: a plugin that turned on or off and has no override on this device is added to or removed from the list (`enabledWritten` in `plugin/src/engine.ts`).
-- First start: with the toggle on, when neither the server nor the disk has `.obsidian/obsink-plugins.json`, `ensureSharedPlugins` makes it from the IDs in the local `community-plugins.json`, without obsink.
+- First start: with the toggle on, when neither the server nor the disk has `<config folder>/obsink-plugins.json`, `ensureSharedPlugins` makes it from the IDs in the local `community-plugins.json`, without obsink.
 - Turn plugin sync on, or change the shared list or an override: `pluginToggled` (`plugin/src/engine.ts`) runs `scan` and then `applyBundle` for each plugin that now syncs. The settings tab then runs `loadManifests` and redraws the list.
 
 ### Settings tab

@@ -1003,3 +1003,59 @@ fn shared_plugin_list_collision_keeps_both_lists() {
         device.expect_json(LIST, r#"["bar", "foo"]"#);
     }
 }
+
+/// The IDs and the types of the live files.
+fn live_files(server: &Server) -> Vec<(String, String)> {
+    let db = rusqlite::Connection::open(server.db_path()).unwrap();
+    let mut statement = db.prepare("SELECT file, type FROM files WHERE deleted = 0 ORDER BY file").unwrap();
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+const OWN_SETTINGS: &str = "config/obsink-settings.json";
+const OWN_APP: &str = "config/app.json";
+
+#[test]
+fn the_folder_with_the_settings_file_syncs_as_config() {
+    let (s, a, b) = pair();
+    a.write(OWN_SETTINGS, "{}");
+    a.write(OWN_APP, "{\"a\": 1}\n");
+    a.once();
+    assert_eq!(live_files_of_type(&s, "config"), 2);
+    b.once();
+    b.expect_json(OWN_APP, "{\"a\": 1}");
+    b.write(OWN_APP, "{\"a\": 2}\n");
+    b.once();
+    a.once();
+    a.expect_json(OWN_APP, "{\"a\": 2}");
+    assert_eq!(live_files_of_type(&s, "config"), 2);
+}
+
+#[test]
+fn a_data_file_in_a_found_config_folder_converts_on_its_next_edit() {
+    let (s, a, _b) = pair();
+    a.write(OWN_APP, "{\"a\": 1}\n");
+    a.once();
+    let before = live_files(&s);
+    assert_eq!(before[0].1, "data");
+    a.write(OWN_SETTINGS, "{}");
+    a.write(OWN_APP, "{\"a\": 2}\n");
+    a.once();
+    assert!(live_files(&s).contains(&(before[0].0.clone(), "config".to_string())));
+}
+
+#[test]
+fn a_settings_file_of_a_user_does_not_move_the_config_folder() {
+    let (s, a, b) = pair();
+    a.write(OWN_SETTINGS, "{}");
+    a.write(OWN_APP, "{\"a\": 1}\n");
+    a.once();
+    a.write("Archive/obsink-settings.json", "{}");
+    a.write(OWN_APP, "{\"a\": 2}\n");
+    a.once();
+    b.once();
+    b.write(OWN_APP, "{\"a\": 3}\n");
+    b.once();
+    assert_eq!(live_files_of_type(&s, "config"), 2);
+    assert_eq!(live_files_of_type(&s, "data"), 1);
+}

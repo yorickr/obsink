@@ -1,9 +1,9 @@
 import { Notice } from "obsidian";
 import type { ObsidianInternals } from "./obsidian-internals";
 import type { PluginHooks, SyncEngine } from "./engine";
-import { CONFIG_DIR, pluginSettingsOf } from "./classify";
+import { pluginSettingsOf } from "./classify";
 
-const CORE_CONFIG = new Set([".obsidian/core-plugins.json", ".obsidian/app.json", ".obsidian/appearance.json", ".obsidian/hotkeys.json"]);
+const CORE_CONFIG = new Set(["core-plugins.json", "app.json", "appearance.json", "hotkeys.json"]);
 const SETTLE_MS = 1000;
 const TAB_RETRY_MS = 2000;
 const IDLE_MS = 60_000;
@@ -23,6 +23,7 @@ export class PluginReloader implements PluginHooks {
 
   constructor(
     private internals: ObsidianInternals,
+    private configDir: string,
     private selfId: string,
     private settings: () => { syncPluginCode: boolean; runs(id: string): boolean },
     private engine: () => SyncEngine | null,
@@ -84,9 +85,9 @@ export class PluginReloader implements PluginHooks {
   configWritten(path: string): void {
     if (!this.caught) return void (this.changedEarly = true);
 
-    if (CORE_CONFIG.has(path)) return this.appReload();
+    if (path.startsWith(`${this.configDir}/`) && CORE_CONFIG.has(path.slice(this.configDir.length + 1))) return this.appReload();
 
-    const id = pluginSettingsOf(path, CONFIG_DIR);
+    const id = pluginSettingsOf(path, this.configDir);
 
     if (id) this.schedule("settings:" + id, () => this.reloadSettings(id));
   }

@@ -23,7 +23,7 @@ export class ObsidianFS implements VaultFS {
   }
 
   private isDot(path: string): boolean {
-    return path.startsWith(".obsidian/");
+    return path.startsWith(`${this.vault.configDir}/`);
   }
 
   async list(): Promise<string[]> {
@@ -42,7 +42,7 @@ export class ObsidianFS implements VaultFS {
       if (depth > 0) for (const folder of line.folders) await walk(folder, depth - 1);
     };
 
-    await walk(".obsidian", 3);
+    await walk(this.vault.configDir, 3);
 
     return out;
   }
@@ -209,7 +209,7 @@ export class ObsidianFS implements VaultFS {
   async pruneEmptyDirs(path: string): Promise<void> {
     let dir = dirOf(path);
 
-    while (dir && dir !== ".obsidian") {
+    while (dir && dir !== this.vault.configDir) {
       try {
         const listedFiles = await this.vault.adapter.list(dir);
 

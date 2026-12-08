@@ -8,7 +8,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
-import { CONFIG_DIR, PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
+import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
 import { VaultSettingsStore, parseVaultSettings, type VaultSettings, type MassDeleteRule } from "./settings";
 import { ObsidianInternals } from "./obsidian-internals";
@@ -58,7 +58,7 @@ export default class LiveVaultSync extends Plugin {
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
   reloader: PluginReloader | null = null;
-  readonly vaultSettings = new VaultSettingsStore();
+  readonly vaultSettings = new VaultSettingsStore(this.app.vault.configDir);
   internals = new ObsidianInternals(this.app);
   authConfig: AuthConfig | null = null;
   loginNeeded = false;
@@ -96,7 +96,7 @@ export default class LiveVaultSync extends Plugin {
     this.registerEvent(vault.on("rename", (file, old) => this.engine?.notifyRenamed(old, file.path)));
     this.registerEvent(
       this.internals.onRawChange((path) => {
-        if (path.startsWith(".obsidian/")) this.engine?.notifyModified(path);
+        if (path.startsWith(`${this.app.vault.configDir}/`)) this.engine?.notifyModified(path);
       }),
     );
   }
@@ -115,6 +115,7 @@ export default class LiveVaultSync extends Plugin {
 
     this.reloader = new PluginReloader(
       this.internals,
+      this.app.vault.configDir,
       this.manifest.id,
       () => ({ syncPluginCode: this.settings.syncPluginCode, runs: (id) => this.runsHere(id) }),
       () => this.engine,
@@ -294,7 +295,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   /** Drops all local sync state but keeps the pairing and the passphrase. The next start uploads the whole vault again.
-   *  With `pull`, synced files outside `.obsidian` go to the system trash first, so the next start downloads the server copy. */
+   *  With `pull`, synced files outside the config folder go to the system trash first, so the next start downloads the server copy. */
   async resetSyncState(pull = false): Promise<void> {
     await this.stopEngine();
 
@@ -352,7 +353,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   classifyOptions(): ClassifyOptions {
-    return { configDir: CONFIG_DIR, allowlist: this.vaultSettings.allowlist, largeFileBytes: () => this.vaultSettings.largeFileBytes, pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
+    return { configDir: this.app.vault.configDir, allowlist: this.vaultSettings.allowlist, largeFileBytes: () => this.vaultSettings.largeFileBytes, pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
   }
 
   async pauseSync(): Promise<void> {
