@@ -1,26 +1,11 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
 import { parse } from "yaml";
 import { makeClient, waitFor, settle, indexed, livePaths, type TestClient } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { FakeFS, FoldingFS } from "./support/fs";
+import { converged, folded } from "./support/converge";
 
 const cl = useCluster();
-
-async function converged(cs: TestClient[], ms = 30000): Promise<void> {
-  const same = () => {
-    const [first, ...rest] = cs;
-    const paths = first.fs.paths();
-    return rest.every((c) => c.fs.paths().join("\n") === paths.join("\n") && paths.every((p) => c.fs.text(p) === first.fs.text(p)));
-  };
-  await waitFor(() => same() && cs.every((c) => c.engine.connected && c.engine.summary().working === 0), "vaults converged", ms);
-  await settle(600);
-  await waitFor(same, "vaults still equal", 5000);
-}
-
-function folded(paths: string[]): string[] {
-  return paths.map((p) => p.toLowerCase());
-}
 
 describe("concurrent edits", () => {
   it("reports no unsynced file after a note is created and deleted while offline", async () => {
@@ -113,32 +98,6 @@ describe("concurrent edits", () => {
     expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual(["from A", "from B"]);
   });
 
-  it("converges after a swap on one device and a chained rename on the other, in 20 rounds", async () => {
-    const [a, b] = await cl.group(["A", "B"]);
-    const want: string[] = [];
-    for (let i = 0; i < 20; i++) {
-      a.fs.userWrite(`x${i}.md`, `X${i}`);
-      a.fs.userWrite(`y${i}.md`, `Y${i}`);
-      want.push(`X${i}`, `Y${i}`);
-      await waitFor(() => b.fs.text(`x${i}.md`) === `X${i}` && b.fs.text(`y${i}.md`) === `Y${i}` && indexed(b, `x${i}.md`) && indexed(b, `y${i}.md`), "base on B");
-      await settle(300);
-      await cl.offline(a, b);
-      a.fs.userRename(`x${i}.md`, `t${i}.md`);
-      await settle(100);
-      a.fs.userRename(`y${i}.md`, `x${i}.md`);
-      await settle(100);
-      a.fs.userRename(`t${i}.md`, `y${i}.md`);
-      b.fs.userRename(`y${i}.md`, `z${i}.md`);
-      await settle(100);
-      b.fs.userRename(`x${i}.md`, `y${i}.md`);
-      await settle(400);
-      cl.resumeAll(a, b);
-      await converged([a, b], 8000);
-      expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual([...want].sort());
-      expect(new Set(folded(a.fs.paths())).size).toBe(a.fs.paths().length);
-    }
-  }, 240000);
-
   it("syncs the rename of a folder with 1000 files", async () => {
     const fa = new FakeFS();
     for (let i = 0; i < 1000; i++) fa.userWrite(`dir/f${i}.md`, `note ${i}`);
@@ -213,88 +172,4 @@ describe("concurrent edits", () => {
     }
     expect(wins.A + wins.B).toBe(8);
   }, 180000);
-});
-
-type Op =
-  | { k: "create"; d: number; p: string }
-  | { k: "edit"; d: number; p: string }
-  | { k: "rename"; d: number; p: string; q: string }
-  | { k: "delete"; d: number; p: string };
-
-const POOL = ["a.md", "b.md", "c.md", "dir/d.md", "dir/e.md", "A.md", "Dir/D.md"];
-
-const opArb: fc.Arbitrary<Op> = fc.oneof(
-  fc.record({ k: fc.constant("create" as const), d: fc.nat(2), p: fc.constantFrom(...POOL) }),
-  fc.record({ k: fc.constant("edit" as const), d: fc.nat(2), p: fc.constantFrom(...POOL) }),
-  fc.record({ k: fc.constant("rename" as const), d: fc.nat(2), p: fc.constantFrom(...POOL), q: fc.constantFrom(...POOL) }),
-  fc.record({ k: fc.constant("delete" as const), d: fc.nat(2), p: fc.constantFrom(...POOL) }),
-);
-
-const FUZZ_SEED = 20260203;
-
-describe("random operation lists", () => {
-  it(
-    `keeps every vault equal, paths unique, and loses a file only by delete (seed ${FUZZ_SEED})`,
-    async () => {
-      await fc.assert(
-        fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 10 }), async (ops) => {
-          await cl.reset();
-          const cs = await cl.group(["A", "B", "C"]);
-          const base = ["base1.md", "base2.md", "dir/base3.md"];
-          let n = 0;
-          const created = new Set<string>();
-          const deleted = new Set<string>();
-          const model = cs.map(() => new Map<string, string>());
-          for (const p of base) {
-            const tag = `T${n++}`;
-            created.add(tag);
-            cs[0].fs.userWrite(p, `${tag}\n`);
-          }
-          await waitFor(() => cs.every((c) => base.every((p) => c.fs.text(p)?.startsWith("T") && indexed(c, p))), "base everywhere", 15000);
-          await settle(300);
-          for (const [i, c] of cs.entries()) for (const p of base) model[i].set(p.toLowerCase(), cs[0].fs.text(p)!.trim());
-          await cl.offline(...cs);
-          for (const op of ops) {
-            const fs = cs[op.d].fs;
-            const m = model[op.d];
-            const real = [...fs.files.keys()].find((x) => x === op.p);
-            const key = op.p.toLowerCase();
-            const taken = (p: string) => [...fs.files.keys()].some((x) => x === p);
-            const byKey = (p: string) => [...fs.files.keys()].find((x) => x.toLowerCase() === p.toLowerCase());
-            if (op.k === "create") {
-              if (taken(op.p) || byKey(op.p)) continue;
-              const tag = `T${n++}`;
-              created.add(tag);
-              fs.userWrite(op.p, `${tag}\n`);
-              m.set(key, tag);
-            } else if (op.k === "edit") {
-              if (!real) continue;
-              fs.userWrite(op.p, fs.text(op.p)! + `edit ${n++}\n`);
-            } else if (op.k === "rename") {
-              if (!real || byKey(op.q) || op.p === op.q) continue;
-              fs.userRename(op.p, op.q);
-              m.set(op.q.toLowerCase(), m.get(key)!);
-              m.delete(key);
-            } else {
-              if (!real) continue;
-              const tag = m.get(key);
-              if (tag) deleted.add(tag);
-              m.delete(key);
-              fs.userRemove(op.p);
-            }
-            await settle(60);
-          }
-          await settle(400);
-          cl.resumeAll(...cs);
-          await converged(cs, 40000);
-          const paths = cs[0].fs.paths();
-          expect(new Set(folded(paths)).size).toBe(paths.length);
-          const text = paths.map((p) => cs[0].fs.text(p)).join("\n");
-          for (const tag of created) if (!deleted.has(tag)) expect(text, `tag ${tag} lost`).toContain(tag + "\n");
-        }),
-        { seed: FUZZ_SEED, numRuns: 20, verbose: 1 },
-      );
-    },
-    600000,
-  );
 });
