@@ -106,7 +106,7 @@ One invalid key makes the whole file invalid. The device then keeps the last val
 
 - Delete cost: a note keeps its newest `OBSINK_SNAPSHOT_RETENTION` snapshots on the server, also after the file is deleted. A blob keeps its old versions for `OBSINK_BLOB_RETENTION_DAYS` days.
 - Plugin: the command "Restore a deleted file" brings back a deleted file. The command "Restore file to an earlier version" restores a note snapshot or, for an attachment, an older blob.
-- CLI: `obsink history <path>` lists the blob versions of a file. `obsink restore <path> --version <rev>` restores one blob version. `obsink restore <path> --deleted` restores a deleted file. When several deleted files have the same path, it lists their IDs and stops.
+- CLI: `obsink history <path>` lists the blob versions and note snapshots of a file. `obsink restore <path> --version <rev>` restores one of them. `obsink restore <path> --deleted` restores a deleted file. When several deleted files have the same path, it lists their IDs and stops.
 - The CLI deletes a file on disk at once and for good. There is no local trash. Recover it from the server with the commands above.
 - Backup: `obsink-server backup <dest>` writes `<dest>/sync.db` and copies new blob files to `<dest>/blobs`. It is safe while the server runs. Run it again to update the backup.
 

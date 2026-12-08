@@ -900,3 +900,94 @@ fn a_limit_from_another_device_applies_to_new_notes() {
     a.expect_file("big.md", &note);
     assert_eq!(live_files_of_type(&s, "blob"), 1);
 }
+
+const SETTINGS: &str = ".obsidian/obsink-settings.json";
+
+/// The ID and the type of the only live file that is not a config file.
+fn the_file(server: &Server) -> (String, String) {
+    let db = rusqlite::Connection::open(server.db_path()).unwrap();
+    db.query_row(
+        "SELECT file, type FROM files WHERE type != 'config' AND deleted = 0",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap_or_default()
+}
+
+fn wait_type(server: &Server, ftype: &str) -> String {
+    wait_for(&format!("a live {ftype}"), T, || the_file(server).1 == ftype);
+    the_file(server).0
+}
+
+/// Two running devices with a limit of 1 MiB and one synced note.
+fn pair_with_limit() -> (Server, Dev, Dev) {
+    let (s, mut a, mut b) = pair();
+    a.write(SETTINGS, LIMIT_1_MIB);
+    a.start();
+    b.start();
+    b.expect_json(SETTINGS, LIMIT_1_MIB);
+    a.write("n.md", "small\n");
+    b.expect_file("n.md", "small\n");
+    (s, a, b)
+}
+
+#[test]
+fn an_edit_converts_a_note_to_a_blob_and_back() {
+    let (s, a, b) = pair_with_limit();
+    let id = wait_type(&s, "note");
+    let note = big_note();
+    a.write("n.md", &note);
+    assert_eq!(wait_type(&s, "blob"), id);
+    b.expect_file("n.md", &note);
+    b.write("n.md", "small again\n");
+    assert_eq!(wait_type(&s, "note"), id);
+    a.expect_file("n.md", "small again\n");
+    a.write("n.md", "small again\nand more\n");
+    b.expect_file("n.md", "small again\nand more\n");
+}
+
+#[test]
+fn an_unedited_file_keeps_its_type() {
+    let (s, mut a, mut b) = pair();
+    a.start();
+    b.start();
+    let note = big_note();
+    a.write("n.md", &note);
+    b.expect_file("n.md", &note);
+    a.write(SETTINGS, LIMIT_1_MIB);
+    b.expect_json(SETTINGS, LIMIT_1_MIB);
+    a.stop();
+    a.once();
+    assert_eq!(the_file(&s).1, "note");
+}
+
+#[test]
+fn unsent_edits_of_a_converted_file_become_a_conflict_copy() {
+    let (s, a, mut b) = pair_with_limit();
+    b.stop();
+    b.write("n.md", "edit on B\n");
+    let note = big_note();
+    a.write("n.md", &note);
+    wait_type(&s, "blob");
+    b.start();
+    b.expect_file("n.md", &note);
+    let copy = b
+        .files()
+        .into_iter()
+        .find(|f| f.contains("conflict"))
+        .expect("conflict copy");
+    assert_eq!(b.read(&copy).as_deref(), Some("edit on B\n"));
+}
+
+#[test]
+fn history_keeps_the_versions_from_before_a_conversion() {
+    let (s, a, _b) = pair_with_limit();
+    a.write("n.md", big_note());
+    wait_type(&s, "blob");
+    a.write("n.md", "small again\n");
+    wait_type(&s, "note");
+    let out = a.cmd().arg("history").arg(a.path("n.md")).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("rev"), "{text}");
+    assert!(text.lines().count() >= 3, "{text}");
+}

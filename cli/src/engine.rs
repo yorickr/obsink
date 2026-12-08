@@ -9,7 +9,7 @@ use yrs::Doc;
 
 use crate::audit::{self, Fields, Origin};
 use crate::unknown::UnknownSeen;
-use crate::classify::{Classified, MIB, Rules, classify, classify_sized, format_for};
+use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
@@ -1498,6 +1498,19 @@ impl Engine {
         Ok(())
     }
 
+    /// Applies the entry to the live record that it replaces. Returns true when it turned a doc into a blob, or back.
+    async fn apply_to_previous(&mut self, old: Option<&Rec>, file_record: &mut Rec) -> Result<bool> {
+        let Some(old_record) = old.filter(|old_record| !old_record.deleted) else {
+            return Ok(false);
+        };
+        let converted = !file_record.deleted && old_record.ftype.is_doc() != file_record.ftype.is_doc();
+        if converted {
+            self.receive_conversion(old_record, file_record).await?;
+        }
+        self.replace_previous(old_record, file_record)?;
+        Ok(converted)
+    }
+
     /// Returns the id of a doc that is new on this device and needs a pull.
     async fn apply_entry(&mut self, entry: &Entry) -> Result<Option<String>> {
         if let EntryType::Unknown(value) = &entry.kind {
@@ -1515,11 +1528,7 @@ impl Engine {
         let Some(mut file_record) = self.parse_remote(entry, old.as_ref()) else {
             return Ok(None);
         };
-        if let Some(old_record) = &old
-            && !old_record.deleted
-        {
-            self.replace_previous(old_record, &mut file_record)?;
-        }
+        let converted = self.apply_to_previous(old.as_ref(), &mut file_record).await?;
         if file_record.deleted {
             self.store.del_conflicts_of(&file_record.file)?;
         }
@@ -1546,7 +1555,7 @@ impl Engine {
             return Ok(None);
         }
         if file_record.ftype.is_doc() {
-            if old.as_ref().is_none_or(|old_record| old_record.deleted) {
+            if converted || old.as_ref().is_none_or(|old_record| old_record.deleted) {
                 return Ok(Some(file_record.file));
             }
         } else {
@@ -2036,11 +2045,11 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        let Some(classified) = self.classify_local(to) else {
+        if classify(to, &self.rules).is_none() {
             self.local_deleted(id).await?;
             return Ok(());
-        };
-        if classified.ftype != file_record.ftype {
+        }
+        if !self.keeps_type(&file_record, to) {
             self.local_deleted(id).await?;
             return Box::pin(self.local_changed(to)).await;
         }
@@ -2061,7 +2070,7 @@ impl Engine {
             let moved_record = self.files.get_mut(id).unwrap();
             moved_record.path = to.to_string();
             moved_record.path_key = path_key.clone();
-            moved_record.format = classified.format;
+            moved_record.format = format_for(to, moved_record.ftype);
         }
         self.by_key.insert(path_key, id.to_string());
         self.audit(
@@ -2101,16 +2110,16 @@ impl Engine {
         if let Some(id) = self.id_by_path(path) {
             return self.reconcile(&id).await;
         }
-        if self.try_rename_from_parked(path, &classified).await? {
+        if self.try_rename_from_parked(path).await? {
             return Ok(());
         }
-        if let Some(id) = self.vanished_match(path, &classified, &file_stat) {
+        if let Some(id) = self.vanished_match(path, &file_stat) {
             return self.rename_rec(&id, path).await;
         }
         self.create_local(path, classified, file_stat).await
     }
 
-    async fn try_rename_from_parked(&mut self, path: &str, classified: &Classified) -> Result<bool> {
+    async fn try_rename_from_parked(&mut self, path: &str) -> Result<bool> {
         if self.parked.is_empty() {
             return Ok(false);
         }
@@ -2122,7 +2131,7 @@ impl Engine {
         };
         let idx = self.parked.iter().position(|entry| {
             entry.hash.as_deref() == Some(handle.as_str())
-                && self.files.get(&entry.file).is_some_and(|file_record| file_record.ftype == classified.ftype)
+                && self.files.get(&entry.file).is_some_and(|file_record| self.keeps_type(file_record, path))
         });
         if let Some(i) = idx {
             let entry = self.parked.remove(i);
@@ -2133,11 +2142,11 @@ impl Engine {
     }
 
     /// A tracked file of the same type and size that is gone from disk, with the same content as `path`.
-    fn vanished_match(&self, path: &str, client: &Classified, file_stat: &Stat) -> Option<String> {
+    fn vanished_match(&self, path: &str, file_stat: &Stat) -> Option<String> {
         let mut hash: Option<Option<String>> = None;
         for file_record in self.files.values() {
             if file_record.deleted
-                || file_record.ftype != client.ftype
+                || !self.keeps_type(file_record, path)
                 || file_record.size != file_stat.size
                 || file_record.path == path
                 || file_record.last_hash.is_none()
@@ -2496,7 +2505,7 @@ impl Engine {
             let hit = content_hash.and_then(|content_hash| {
                 by_hash.get_mut(&content_hash).and_then(|value| {
                     value.iter()
-                        .position(|id| self.files[id].ftype == client.ftype)
+                        .position(|id| self.keeps_type(&self.files[id], &path))
                         .map(|pos| value.remove(pos))
                 })
             });
@@ -2675,6 +2684,8 @@ impl Engine {
         } else if !has_cursor {
             return Ok(());
         }
+        let edited = file_record.last_hash.is_some()
+            && disk_bytes.as_ref().map(|file_bytes| sha256_hex(file_bytes)) != file_record.last_hash;
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -2687,7 +2698,137 @@ impl Engine {
         if file_record.path == settings_path(&self.rules.config_dir) {
             self.reload_settings();
         }
+        if edited && let Some(classified) = self.conversion(&file_record) {
+            return Box::pin(self.convert(id, classified)).await;
+        }
         self.push_diff(id).await
+    }
+
+    // ---------- type conversion ----------
+
+    /// The type that a local edit gives the file, when it differs from the current one.
+    fn conversion(&self, file_record: &Rec) -> Option<Classified> {
+        self.classify_local(&file_record.path)
+            .filter(|classified| converts_to(file_record.ftype, classified.ftype))
+    }
+
+    /// True when a rename to `to` keeps the type of the file. A rename is not an edit.
+    fn keeps_type(&self, file_record: &Rec, to: &str) -> bool {
+        classify(to, &self.rules).is_some_and(|new| {
+            new.ftype == file_record.ftype
+                || classify(&file_record.path, &self.rules).is_some_and(|old| old.ftype == new.ftype)
+        })
+    }
+
+    /// Forgets the local copy of a doc, so the next load starts from the server.
+    fn drop_doc(&mut self, id: &str) -> Result<()> {
+        self.docs.remove(id);
+        self.sched.remove(id);
+        self.invalid.remove(id);
+        self.store.del_doc(id)
+    }
+
+    fn set_type(&mut self, id: &str, classified: &Classified) {
+        if let Some(file_record) = self.files.get_mut(id) {
+            file_record.ftype = classified.ftype;
+            file_record.format = classified.format;
+            file_record.blob = None;
+            file_record.synced_blob = None;
+        }
+    }
+
+    /// Changes the type of a file after a local edit. The file keeps its ID.
+    async fn convert(&mut self, id: &str, classified: Classified) -> Result<()> {
+        let from = self.files[id].ftype;
+        tracing::debug!(from = from.as_str(), to = classified.ftype.as_str(), "convert file");
+        if !classified.ftype.is_doc() {
+            return self.convert_to_blob(id, &classified).await;
+        }
+        if !from.is_doc() {
+            return self.convert_from_blob(id, &classified).await;
+        }
+        self.set_type(id, &classified);
+        self.put_index(id).await
+    }
+
+    /// Uploads the blob. The index entry with the new type follows the upload.
+    async fn convert_to_blob(&mut self, id: &str, classified: &Classified) -> Result<()> {
+        self.drop_doc(id)?;
+        self.set_type(id, classified);
+        if let Some(file_record) = self.files.get_mut(id) {
+            file_record.blob_pending = true;
+        }
+        self.persist_rec(id)?;
+        self.store.add_pending(keys::PENDING_BLOB_UP, id)?;
+        self.upload_blob_now(id).await
+    }
+
+    /// Puts the file into the doc that the server has for this ID. Without a connection, the next scan tries again.
+    async fn convert_from_blob(&mut self, id: &str, classified: &Classified) -> Result<()> {
+        if self.conn.is_none() {
+            return Ok(());
+        }
+        self.drop_doc(id)?;
+        self.pull_one(id).await?;
+        self.sched.remove(id);
+        let path = self.files[id].path.clone();
+        let file_bytes = self.root.read(&path)?;
+        let format = classified.format.unwrap_or(Format::Text);
+        let valid = std::str::from_utf8(&file_bytes)
+            .is_ok_and(|disk| apply_file(&self.docs[id].doc, format, disk, LOCAL));
+        if !valid {
+            self.drop_doc(id)?;
+            return self.upload_blob_now(id).await;
+        }
+        let file_stat = self.root.stat(&path);
+        self.set_type(id, classified);
+        if let Some(stored) = self.files.get_mut(id) {
+            stored.last_hash = Some(sha256_hex(&file_bytes));
+            if let Some(found) = file_stat {
+                stored.mtime_ms = found.mtime_ms;
+                stored.size = found.size;
+            }
+        }
+        self.persist_rec(id)?;
+        self.mark_dirty(id);
+        self.persist_doc(id)?;
+        self.push_diff(id).await?;
+        self.put_index(id).await
+    }
+
+    /// Prepares the record of an entry that turned a doc into a blob, or back. A local edit stays as a conflict copy.
+    async fn receive_conversion(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
+        let edited = self.edited_locally(old_record);
+        self.drop_doc(&old_record.file)?;
+        self.store.del_pending(keys::PENDING_BLOB_UP, &old_record.file)?;
+        file_record.last_hash = None;
+        file_record.synced_blob = None;
+        if edited {
+            let alt = self.unique_path(&old_record.path);
+            tracing::info!("file changed on both sides, keeping both");
+            self.audit(
+                AuditKind::Conflict,
+                Fields {
+                    path: Some(alt.clone()),
+                    doc: Some(old_record.file.clone()),
+                    message: Some(format!("file type changed, renamed from {}", old_record.path)),
+                    ..Fields::default()
+                },
+            );
+            self.kept_after_delete.insert(alt.clone());
+            self.keep_blob_copy(old_record, &alt).await?;
+            self.kept_after_delete.remove(&alt);
+            return Ok(());
+        }
+        let Ok(file_bytes) = self.root.read(&old_record.path) else {
+            return Ok(());
+        };
+        file_record.last_hash = Some(sha256_hex(&file_bytes));
+        if !file_record.ftype.is_doc() {
+            // An empty synced blob differs from the new one, so the download replaces the unchanged file.
+            file_record.synced_blob = Some(String::new());
+        }
+        Ok(())
     }
 
     // ---------- blobs ----------
@@ -3050,40 +3191,49 @@ impl Engine {
             stored.size = found.size;
             return self.persist_rec(id);
         }
+        if file_record.synced_blob.is_some()
+            && let Some(classified) = self.conversion(&file_record)
+        {
+            return Box::pin(self.convert(id, classified)).await;
+        }
         if file_record.synced_blob.is_none() && file_record.blob.is_some() {
-            let remote_matches = self.remote_blob_plain_matches(&file_record, &plain).await;
-            match remote_matches {
-                Some(true) => {
-                    let stored = self.files.get_mut(id).unwrap();
-                    stored.last_hash = Some(plain);
-                    stored.synced_blob = file_record.blob.clone();
-                    stored.mtime_ms = found.mtime_ms;
-                    stored.size = found.size;
-                    return self.persist_rec(id);
-                }
-                Some(false) => {
-                    let alt = self.unique_path(&file_record.path);
-                    tracing::info!("same path on both sides, keeping both");
-                    self.audit(
-                        AuditKind::Conflict,
-                        Fields {
-                            path: Some(alt.clone()),
-                            doc: Some(file_record.file.clone()),
-                            message: Some(format!(
-                                "attachment differs from the synced file, renamed from {}",
-                                file_record.path
-                            )),
-                            ..Fields::default()
-                        },
-                    );
-                    self.keep_blob_copy(&file_record, &alt).await?;
-                    self.spawn_download(id, None)?;
-                    return Ok(());
-                }
-                None => return Ok(()),
-            }
+            return self.meet_remote_blob(&file_record, plain, found).await;
         }
         self.upload_blob_now(id).await
+    }
+
+    /// A local file at the path of a blob that this device never had: the same content is adopted, other content moves aside.
+    async fn meet_remote_blob(&mut self, file_record: &Rec, plain: String, found: Stat) -> Result<()> {
+        let id = &file_record.file;
+        match self.remote_blob_plain_matches(file_record, &plain).await {
+            Some(true) => {
+                let stored = self.files.get_mut(id).unwrap();
+                stored.last_hash = Some(plain);
+                stored.synced_blob = file_record.blob.clone();
+                stored.mtime_ms = found.mtime_ms;
+                stored.size = found.size;
+                self.persist_rec(id)
+            }
+            Some(false) => {
+                let alt = self.unique_path(&file_record.path);
+                tracing::info!("same path on both sides, keeping both");
+                self.audit(
+                    AuditKind::Conflict,
+                    Fields {
+                        path: Some(alt.clone()),
+                        doc: Some(file_record.file.clone()),
+                        message: Some(format!(
+                            "attachment differs from the synced file, renamed from {}",
+                            file_record.path
+                        )),
+                        ..Fields::default()
+                    },
+                );
+                self.keep_blob_copy(file_record, &alt).await?;
+                self.spawn_download(id, None)
+            }
+            None => Ok(()),
+        }
     }
 
     async fn remote_blob_plain_matches(&self, file_record: &Rec, local_plain: &str) -> Option<bool> {
@@ -3268,6 +3418,11 @@ impl Engine {
             Action::RestoreDeleted { path } => self.restore_deleted(&path).await?,
             Action::Restore { path, upto } => {
                 let n = normalize_path(&path).map_err(|_| anyhow!(INVALID_PATH))?;
+                if let Some(version) = upto
+                    && self.restore_converted(&n, version).await?
+                {
+                    return Ok(());
+                }
                 if self
                     .rec_by_path(&n)
                     .is_some_and(|file_record| !file_record.deleted && !file_record.ftype.is_doc())
@@ -3374,6 +3529,57 @@ impl Engine {
         self.flush_audit().await;
         eprintln!("restored version {rev}");
         Ok(())
+    }
+
+    /// The content of a version from before a type conversion: a blob of a doc, or a snapshot of a blob.
+    async fn converted_version(&self, file_record: &Rec, version: i64) -> Result<Option<Vec<u8>>> {
+        let connection = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+        let file = &file_record.file;
+        let snapshot = list_versions(&connection, file).await?.iter().any(|entry| entry.upto == version);
+        let blob = blob_versions(&connection, &self.cfg.codec, file)
+            .await?
+            .into_iter()
+            .find(|entry| entry.rev == version);
+        if file_record.ftype.is_doc() {
+            return match blob {
+                Some(found) if !snapshot => Ok(Some(self.fetch_blob(file, &found.blob).await?)),
+                _ => Ok(None),
+            };
+        }
+        let format = classify(&file_record.path, &self.rules).and_then(|classified| classified.format);
+        match format {
+            Some(format) if snapshot && blob.is_none() => {
+                let text = self.version_text(&connection, file, format, version).await?;
+                Ok(Some(text.into_bytes()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Restores such a version as a local edit. Returns false when the version is of the current type.
+    async fn restore_converted(&mut self, path: &str, version: i64) -> Result<bool> {
+        let Some(file_record) = self.rec_by_path(path).filter(|candidate| !candidate.deleted).cloned() else {
+            return Ok(false);
+        };
+        let Some(content) = self.converted_version(&file_record, version).await? else {
+            return Ok(false);
+        };
+        for dir in self.root.write_atomic(&file_record.path, &content)? {
+            self.store.add_dir(&dir)?;
+        }
+        self.reconcile(&file_record.file).await?;
+        self.audit(
+            AuditKind::Restore,
+            Fields {
+                path: Some(file_record.path.clone()),
+                doc: Some(file_record.file.clone()),
+                message: Some(format!("restored version {version}")),
+                ..Fields::default()
+            },
+        );
+        self.flush_audit().await;
+        eprintln!("restored version {version}");
+        Ok(true)
     }
 
     fn find_deleted_id(&self, path: &str) -> Result<String> {

@@ -35,6 +35,14 @@ impl Default for Rules {
     }
 }
 
+/// True for a type change that a local edit makes. The server accepts the same changes.
+pub fn converts_to(from: FileType, to: FileType) -> bool {
+    from != to
+        && (from == FileType::Blob
+            || to == FileType::Blob
+            || (from == FileType::Data && to == FileType::Config))
+}
+
 /// The plugin IDs that run on all devices.
 pub fn shared_plugins_path(config_dir: &str) -> String {
     format!("{config_dir}/obsink-plugins.json")

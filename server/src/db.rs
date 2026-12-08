@@ -464,7 +464,7 @@ impl Db {
             })
             .unwrap();
         transaction.execute(
-            "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
+            "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET type=?2, path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
             params![entry.file, entry.kind.as_str(), entry.path_key, entry.meta, entry.blob, entry.deleted as i64, rev],
         )
         .unwrap();
@@ -619,13 +619,22 @@ fn entry_type(name: String) -> EntryType {
     }
 }
 
-/// Rejects an index entry whose type changed, whose blob is missing or whose path is taken.
+/// The type changes that a client may make to an existing file.
+fn type_change_allowed(from: FileType, to: FileType) -> bool {
+    from == to
+        || from == FileType::Blob
+        || to == FileType::Blob
+        || (from == FileType::Data && to == FileType::Config)
+}
+
+/// Rejects an index entry whose type change is not allowed, whose blob is missing or whose path is taken.
 fn check_index_entry(
     txn: &rusqlite::Transaction,
     entry: &Entry,
     existing_kind: Option<FileType>,
 ) -> Result<(), PutError> {
-    if existing_kind.is_some_and(|kind| entry.kind != kind.into()) {
+    let allowed = |from| matches!(entry.kind, EntryType::Known(to) if type_change_allowed(from, to));
+    if existing_kind.is_some_and(|from| !allowed(from)) {
         return Err(PutError::Invalid("type is immutable"));
     }
     if let Some(content_hash) = &entry.blob {
@@ -680,6 +689,56 @@ mod tests {
             blob: None,
             deleted,
             rev: None,
+        }
+    }
+
+    fn put_as(d: &Db, file: &str, kind: FileType) -> bool {
+        let mut changed = entry(file, file, false);
+        changed.kind = kind.into();
+        d.index_put(&changed, 0).is_ok()
+    }
+
+    #[test]
+    fn index_put_allows_conversions() {
+        use FileType::{Blob, Canvas, Config, Data, Note};
+        let d = db();
+        let allowed = [
+            (Note, Blob),
+            (Canvas, Blob),
+            (Data, Blob),
+            (Config, Blob),
+            (Blob, Note),
+            (Blob, Canvas),
+            (Blob, Data),
+            (Blob, Config),
+            (Data, Config),
+        ];
+        for (i, (from, to)) in allowed.into_iter().enumerate() {
+            let file = format!("{i:x}");
+            assert!(put_as(&d, &file, from));
+            assert!(put_as(&d, &file, to), "{from:?} to {to:?}");
+            let (_, entries) = d.index_since(0);
+            let stored = entries.iter().find(|e| e.file == file.repeat(32)).unwrap();
+            assert_eq!(stored.kind, to.into());
+        }
+    }
+
+    #[test]
+    fn index_put_rejects_other_type_changes() {
+        use FileType::{Canvas, Config, Data, Note};
+        let d = db();
+        let rejected = [
+            (Note, Canvas),
+            (Note, Data),
+            (Note, Config),
+            (Canvas, Note),
+            (Data, Note),
+            (Config, Data),
+        ];
+        for (i, (from, to)) in rejected.into_iter().enumerate() {
+            let file = format!("{i:x}");
+            assert!(put_as(&d, &file, from));
+            assert!(!put_as(&d, &file, to), "{from:?} to {to:?}");
         }
     }
 

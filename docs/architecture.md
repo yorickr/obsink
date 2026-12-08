@@ -107,6 +107,8 @@ sequenceDiagram
 
 A note, canvas or data file above the large file limit (`largeFileLimitMiB` in `obsink-settings.json`) is a blob and follows the blob rule. The limit does not apply to config files.
 
+A file keeps its type until its next local edit. At that edit the client classifies it with the current rules and converts it when the type differs (`SyncEngine.convertType` in `plugin/src/engine.ts`, `Engine::convert` in `cli/src/engine.rs`). A change of the settings or a rename converts nothing. The file keeps its ID and history. A conversion from `blob` needs a connection; offline it happens at a later scan. The allowed changes are in `protocol/PROTOCOL.md`.
+
 A synced JSON, YAML, canvas or config file that does not parse is not synced until it is valid. The engine shows one warning when the file turns invalid (an `error` activity event in the plugin, one `warn` log line in the CLI). The warning shows again only after the file parsed once more.
 
 Device-local config, not synced:
@@ -164,6 +166,8 @@ Device-local config, not synced:
 - Command "Restore file to an earlier version" on an attachment lists the older blobs of the file with time and device name (message `blob_versions`). The chosen blob is written to disk and uploaded as the new current blob. `SyncEngine.restoreBlobVersion` does this.
 - Command "Restore a deleted file" lists the deleted files of the index (`SyncEngine.listDeleted`). `DeletedModal` shows them with a search box, newest deletion first, in the groups "Today" and "Earlier". It takes the time and device from the newest local `delete` entry of each file in `SyncEngine.auditLog`; without that entry, a file shows only its folder. `restoreDeleted` pulls the doc of a note from cursor 0, or downloads the newest blob of an attachment, clears `deleted`, and sends the index entry. If a live file holds the path, the file comes back under a "(conflict <device>)" path.
 - The CLI does the same. `obsink history <path>` on an attachment lists the older blobs (rev, time, size, device). `obsink restore <path> --version <rev>` restores a blob version and sends the index entry with that blob. `obsink restore <path> --deleted` restores a deleted file by its old path (`Engine::restore_deleted` in `cli/src/engine.rs`) with the same rules as the plugin. If several deleted files had the path, it lists their IDs and stops.
+
+- A converted file has snapshots and older blobs under one ID. Both commands and `obsink history` list both. A restore of a version of the other type writes it to disk as a local edit.
 
 ## Plugin activity log
 
