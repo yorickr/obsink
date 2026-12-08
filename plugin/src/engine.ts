@@ -242,7 +242,8 @@ export class SyncEngine {
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
   private broken = new Set<string>();
-  private indexWaiter: ((ok: boolean) => void) | null = null;
+  /** One entry for each `index_pull` without an answer, oldest first. */
+  private indexWaiters: ((ok: boolean) => void)[] = [];
   private conflicts = new Map<string, PendingConflict>();
   private collisionHold = new Set<string>();
   private invalid = new Set<string>();
@@ -595,8 +596,7 @@ export class SyncEngine {
 
   private onClose(authFailed: boolean): void {
     this.epoch++;
-    this.indexWaiter?.(false);
-    this.indexWaiter = null;
+    this.failIndexWaiters();
 
     for (const [, ws] of this.pullWaiters) for (const resolve of ws) resolve(false);
 
@@ -883,8 +883,20 @@ export class SyncEngine {
     for (const entry of indexMessage.entries) await this.applyEntry(entry);
 
     await this.bumpIndexRev(indexMessage.rev);
-    this.indexWaiter?.(true);
-    this.indexWaiter = null;
+    this.indexWaiters.shift()?.(true);
+  }
+
+  /** Asks for the index. Resolves with false when no answer will come. */
+  private requestIndex(after: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!this.transport.send({ "t": "index_pull", after })) return resolve(false);
+
+      this.indexWaiters.push(resolve);
+    });
+  }
+
+  private failIndexWaiters(): void {
+    for (const resolve of this.indexWaiters.splice(0)) resolve(false);
   }
 
   private async handle(serverMessage: any): Promise<void> {
@@ -1095,11 +1107,7 @@ export class SyncEngine {
 
     if (this.readyEpoch !== null) await this.o.kv.set("meta:epoch", this.readyEpoch);
 
-    return new Promise<boolean>((resolve) => {
-      this.indexWaiter = resolve;
-
-      if (!this.transport.send({ "t": "index_pull", after: this.indexRev })) resolve(false);
-    });
+    return this.requestIndex(this.indexRev);
   }
 
   private auditUnpushed(): void {
@@ -1439,11 +1447,7 @@ export class SyncEngine {
   private async learn(id: string): Promise<void> {
     if (this.files.has(id)) return;
 
-    await new Promise<void>((resolve) => {
-      this.indexWaiter = () => resolve();
-
-      if (!this.transport.send({ "t": "index_pull", after: Math.max(0, this.indexRev - 1) })) resolve();
-    });
+    await this.requestIndex(Math.max(0, this.indexRev - 1));
   }
 
   private async addConflict(conflict: PendingConflict): Promise<void> {
@@ -1692,8 +1696,7 @@ export class SyncEngine {
     this.stopped = true;
     this.epoch++;
     this.transport.stop();
-    this.indexWaiter?.(false);
-    this.indexWaiter = null;
+    this.failIndexWaiters();
     this.setStatus("error", "stopped: mass delete");
 
     return false;
