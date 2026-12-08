@@ -1,3 +1,4 @@
+import { PREFIX } from "../src/keys";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { Api, fetchHttp } from "../src/http";
@@ -124,12 +125,12 @@ describe("bad update from the server", () => {
     const doc = fileId(a, "bad.md");
     const eng = a.engine as any;
     eng.cursors.set(doc, 0);
-    await a.kv.set("cur:" + doc, 0);
+    await a.kv.set(PREFIX.CURSOR + doc, 0);
     frames.reset();
     eng.enqueue({ t: "update", doc, seq: 1, data: b64enc(crypto.getRandomValues(new Uint8Array(64))) });
     eng.enqueue({ t: "synced", doc, seq: 1 });
     await settle(500);
-    expect(await a.kv.get("cur:" + doc)).not.toBe(1);
+    expect(await a.kv.get(PREFIX.CURSOR + doc)).not.toBe(1);
     expect(eng.cursors.get(doc)).not.toBe(1);
     expect(frames.sent["snapshot"] ?? 0).toBe(0);
   });

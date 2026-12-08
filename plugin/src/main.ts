@@ -11,6 +11,7 @@ import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
 import { ObsidianInternals } from "./obsidian-internals";
+import { AUTH_KEY, dbName } from "./keys";
 import { fromHex, toHex } from "./util";
 
 const NOT_RUNNING = "Sync is not running";
@@ -185,7 +186,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   private keyStore(): Promise<KV> {
-    return KV.open(`obsink:${this.settings.vaultId}`);
+    return KV.open(dbName(this.settings.vaultId));
   }
 
   async loadAuthConfig(): Promise<AuthConfig> {
@@ -213,7 +214,7 @@ export default class LiveVaultSync extends Plugin {
     const keyStore = await this.keyStore();
 
     try {
-      const signingKey = await keyStore.get<CryptoKey>("auth:key");
+      const signingKey = await keyStore.get<CryptoKey>(AUTH_KEY);
 
       return signingKey ? new DeviceKeyAuth(obsidianHttp, base, id, signingKey) : null;
     } finally {
@@ -225,7 +226,7 @@ export default class LiveVaultSync extends Plugin {
     const { deviceId, key: signingKey } = await pairDevice(obsidianHttp, this.settings.serverUrl, code.trim(), this.settings.deviceName);
     const keyStore = await this.keyStore();
 
-    await keyStore.set("auth:key", signingKey);
+    await keyStore.set(AUTH_KEY, signingKey);
     keyStore.close();
     this.app.saveLocalStorage(LocalStore.deviceId, deviceId);
     this.app.saveLocalStorage(LocalStore.method, "device_key");
@@ -280,7 +281,7 @@ export default class LiveVaultSync extends Plugin {
 
     const keyStore = await this.keyStore();
 
-    await keyStore.del("auth:key");
+    await keyStore.del(AUTH_KEY);
     keyStore.close();
     this.loginNeeded = false;
     this.setStatus("offline");
@@ -299,7 +300,7 @@ export default class LiveVaultSync extends Plugin {
 
     const old = this.settings.vaultId;
     const oldKv = await this.keyStore();
-    const oldSigningKey = await oldKv.get<CryptoKey>("auth:key");
+    const oldSigningKey = await oldKv.get<CryptoKey>(AUTH_KEY);
 
     oldKv.close();
     this.settings.vaultId = toHex(crypto.getRandomValues(new Uint8Array(8)));
@@ -308,12 +309,12 @@ export default class LiveVaultSync extends Plugin {
     if (oldSigningKey) {
       const keyStore = await this.keyStore();
 
-      await keyStore.set("auth:key", oldSigningKey);
+      await keyStore.set(AUTH_KEY, oldSigningKey);
       keyStore.close();
     }
 
     for (const db of await indexedDB.databases()) {
-      if (db.name === `obsink:${old}` || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
+      if (db.name === dbName(old) || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
     }
 
     await this.startEngine();
@@ -359,7 +360,7 @@ export default class LiveVaultSync extends Plugin {
 
     const codec = await SodiumCodec.create(master);
 
-    this.store = await KV.open(`obsink:${this.settings.vaultId}`);
+    this.store = await KV.open(dbName(this.settings.vaultId));
     this.engine = new SyncEngine({
       "fs": new ObsidianFS(this.app, this.internals),
       "kv": this.store,

@@ -1,3 +1,4 @@
+import { dbName } from "../src/keys";
 import { STATUS_TEXT, type StatusReason } from "../src/engine";
 import { describe, expect, it } from "vitest";
 import { withOidc } from "./support/issuer";
@@ -383,7 +384,7 @@ describe("a saved record without a format", () => {
   it("takes the other device's layout and keeps its own as a conflict copy", async () => {
     const path = ".obsidian/workspace.json";
     const [a, b1] = await syncedPair([path]);
-    const kv = await KV.open(`kv-${b1.vaultId}`);
+    const kv = await KV.open(dbName(b1.vaultId));
     const id = await dropFormat(kv, b1, path);
     for (const key of ["lh:", "st:", "cur:"]) await kv.del(key + id);
     kv.close();
@@ -402,7 +403,7 @@ describe("a saved record without a format", () => {
     const own = new Map([[".obsidian/workspace.json", layout("b")], [".obsidian/workspace-mobile.json", ""]]);
     const paths = [...own.keys()];
     const [a, b1] = await syncedPair(paths);
-    const kv = await KV.open(`kv-${b1.vaultId}`);
+    const kv = await KV.open(dbName(b1.vaultId));
     for (const [path, text] of own) {
       const id = await dropFormat(kv, b1, path);
       b1.fs.userWrite(path, text);
