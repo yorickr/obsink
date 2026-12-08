@@ -10,6 +10,14 @@ import { fastHash } from "../src/util";
 const cl = useCluster();
 
 describe("two clients and the real server", () => {
+  it("answers each caller that waits for the index at the same time", async () => {
+    const a = await cl.client("A");
+    const engine = a.engine as any;
+    let answered = 0;
+    for (const id of ["a".repeat(32), "b".repeat(32)]) void engine.learn(id).then(() => answered++);
+    await waitFor(() => answered === 2, "both callers answered");
+  });
+
   it("syncs a new note, an edit, and a delete", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("Notes/a.md", "hello");
