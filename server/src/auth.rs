@@ -59,6 +59,10 @@ pub struct Auth {
     challenges: Mutex<HashMap<String, (String, Instant)>>,
 }
 
+fn url_error(url: &str, error: impl std::fmt::Display) -> String {
+    format!("{url}: {error}")
+}
+
 fn env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -71,15 +75,15 @@ async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
         .get(url)
         .send()
         .await
-        .map_err(|error| format!("{url}: {error}"))?;
+        .map_err(|error| url_error(url, error))?;
     if !response.status().is_success() {
         return Err(format!("{url}: status {}", response.status()));
     }
-    response.json().await.map_err(|error| format!("{url}: {error}"))
+    response.json().await.map_err(|error| url_error(url, error))
 }
 
 async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, String> {
-    serde_json::from_value(get_json(http, url).await?).map_err(|error| format!("{url}: {error}"))
+    serde_json::from_value(get_json(http, url).await?).map_err(|error| url_error(url, error))
 }
 
 impl Oidc {

@@ -2028,10 +2028,12 @@ dependencies = [
  "base64 0.23.1",
  "hex",
  "p256",
+ "proc-macro2",
  "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2",
+ "syn 3.0.10",
  "tempfile",
 ]
 

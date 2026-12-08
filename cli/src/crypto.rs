@@ -13,6 +13,7 @@ use obsink_protocol::http::KdfParams;
 const CTX: &[u8; 8] = b"obsinkv1";
 const KEY_CHECK_TEXT: &str = "obsink-key-check";
 const VERSION: u8 = 1;
+const BAD_ENVELOPE: &str = "bad envelope";
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 pub const OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
@@ -176,12 +177,12 @@ impl Codec {
         mut data: Vec<u8>,
     ) -> Result<Vec<u8>, CryptoError> {
         if data.len() < OVERHEAD || data[0] != VERSION {
-            return Err(CryptoError("bad envelope"));
+            return Err(CryptoError(BAD_ENVELOPE));
         }
         let nonce =
-            XNonce::try_from(&data[1..1 + NONCE_LEN]).map_err(|_| CryptoError("bad envelope"))?;
+            XNonce::try_from(&data[1..1 + NONCE_LEN]).map_err(|_| CryptoError(BAD_ENVELOPE))?;
         let tag_start = data.len() - TAG_LEN;
-        let tag = Tag::try_from(&data[tag_start..]).map_err(|_| CryptoError("bad envelope"))?;
+        let tag = Tag::try_from(&data[tag_start..]).map_err(|_| CryptoError(BAD_ENVELOPE))?;
         data.truncate(tag_start);
         data.drain(..1 + NONCE_LEN);
         let cipher = XChaCha20Poly1305::new((&self.content_key).into());
