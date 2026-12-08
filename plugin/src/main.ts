@@ -14,6 +14,8 @@ import { ObsidianInternals } from "./obsidian-internals";
 import { AUTH_KEY, dbName } from "./keys";
 import { fromHex, toHex } from "./util";
 
+const RENDER_EVERY_MS = 1000;
+const URL_INPUT_DEBOUNCE_MS = 600;
 const NOT_RUNNING = "Sync is not running";
 const FORGET_DEVICE = "Forget this device";
 const RESET_STATE = "Reset sync state";
@@ -415,7 +417,7 @@ export default class LiveVaultSync extends Plugin {
   private scheduleRender(): void {
     if (this.renderTimer) return;
 
-    const wait = Math.max(0, this.lastRender + 1000 - Date.now());
+    const wait = Math.max(0, this.lastRender + RENDER_EVERY_MS - Date.now());
 
     this.renderTimer = setTimeout(() => {
       this.renderTimer = null;
@@ -612,7 +614,7 @@ class SyncSettingTab extends PluginSettingTab {
 
         if (this.urlTimer) clearTimeout(this.urlTimer);
 
-        this.urlTimer = setTimeout(() => this.loadConfig(authEl), 600);
+        this.urlTimer = setTimeout(() => this.loadConfig(authEl), URL_INPUT_DEBOUNCE_MS);
       }),
     );
     new Setting(element).setName("Device name").addText((input) =>

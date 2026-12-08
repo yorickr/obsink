@@ -25,6 +25,8 @@ use obsink_protocol::http::{KdfParams, LoginReq, VaultInfo};
 use obsink_protocol::ids::FileType;
 use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
 
+const ONE_SHOT_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Parser)]
 #[command(
     name = "obsink",
@@ -562,7 +564,7 @@ async fn open_session(config: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>
         sender,
         stop_rx,
     ));
-    let wait_result = tokio::time::timeout(Duration::from_secs(15), async {
+    let wait_result = tokio::time::timeout(ONE_SHOT_TIMEOUT, async {
         while let Some(event) = receiver.recv().await {
             match event {
                 Event::Connected(connection, ..) => return Some(connection),

@@ -23,6 +23,7 @@ use tungstenite::error::CapacityError;
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
 const MAX_QUEUED_EVENTS: usize = 1000;
+const AUTH_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const BAD_DOC_ID: &str = "bad doc id";
 
 #[derive(Clone)]
@@ -66,7 +67,7 @@ async fn first_session(
     stream: &mut SplitStream<WebSocket>,
     state: &AppState,
 ) -> Option<(String, Session)> {
-    let first_frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
+    let first_frame = tokio::time::timeout(AUTH_FRAME_TIMEOUT, stream.next()).await;
     let Ok(Some(Ok(Message::Text(first_text)))) = first_frame else {
         return None;
     };

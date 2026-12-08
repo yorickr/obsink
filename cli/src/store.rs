@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 use obsink_protocol::ids::FileType;
 use rusqlite::{Connection, OptionalExtension, params};
 
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,7 +61,7 @@ impl Store {
             .with_context(|| format!("cannot open state database {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
