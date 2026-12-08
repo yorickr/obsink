@@ -208,15 +208,15 @@ describe("two clients and the real server", () => {
     await waitFor(() => files.every((path) => !!b.fs.text(path)), "config on B");
   });
 
-  it("keeps mobileToolbarCommands on the device", async () => {
+  it("syncs mobileToolbarCommands", async () => {
     const [a, b] = await cl.pairOf();
     b.fs.userWrite(".obsidian/app.json", '{\n  "showLineNumber": false,\n  "mobileToolbarCommands": ["b"]\n}\n');
     await waitFor(() => indexed(b, ".obsidian/app.json") && !!a.fs.text(".obsidian/app.json"), "app.json on A");
-    expect(a.fs.text(".obsidian/app.json")).not.toContain("mobileToolbarCommands");
+    expect(JSON.parse(a.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["b"]);
     a.fs.userWrite(".obsidian/app.json", '{\n  "showLineNumber": true,\n  "mobileToolbarCommands": ["a"]\n}\n');
     await waitFor(() => JSON.parse(b.fs.text(".obsidian/app.json") ?? "{}").showLineNumber === true, "shared key on B");
     await settle(400);
-    expect(JSON.parse(b.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["b"]);
+    expect(JSON.parse(b.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["a"]);
     expect(JSON.parse(a.fs.text(".obsidian/app.json")!).mobileToolbarCommands).toEqual(["a"]);
   });
 

@@ -16,7 +16,7 @@ use crate::codec::{
 use crate::crypto::{Codec, Kind};
 use crate::fs::{Root, Stat, sha256_file};
 use crate::models::{
-    Format, apply_file, apply_file_at, content_equal, merge_data, render_file, render_file_at,
+    Format, apply_file, content_equal, merge_data, render_file,
 };
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
@@ -2184,7 +2184,7 @@ impl Engine {
         Ok(doc_state.has_cursor
             && content_equal(
                 format,
-                &render_file_at(&doc_state.doc, &file_record.path, format, Some(disk)),
+                &render_file(&doc_state.doc, format, Some(disk)),
                 disk,
             ))
     }
@@ -2319,7 +2319,7 @@ impl Engine {
             return Ok(());
         };
         let doc = new_doc_for_client(self.client_id);
-        if !apply_file_at(&doc, path, client.format.unwrap_or(Format::Text), &raw, LOCAL) {
+        if !apply_file(&doc, client.format.unwrap_or(Format::Text), &raw, LOCAL) {
             warn_msg(format_args!("file does not parse, not synced yet"));
             debug_msg(format_args!("parse failed: {path}"));
             return Ok(());
@@ -2503,7 +2503,7 @@ impl Engine {
         let doc_state = self.docs.get_mut(id).unwrap();
         let mut valid = true;
         let local_edit = detect_change(&doc_state.doc, || {
-            valid = apply_file_at(&doc_state.doc, &file_record.path, format, disk, LOCAL)
+            valid = apply_file(&doc_state.doc, format, disk, LOCAL)
         });
         if valid {
             self.invalid.remove(id);
@@ -2554,7 +2554,7 @@ impl Engine {
                 None => return Ok(Pass::Skip),
             }
         }
-        let rendered = render_file_at(&self.docs[id].doc, &file_record.path, format, disk.as_deref());
+        let rendered = render_file(&self.docs[id].doc, format, disk.as_deref());
         let mut new_hash = disk_hash.clone();
         let unchanged = disk
             .as_ref()
