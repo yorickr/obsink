@@ -138,6 +138,8 @@ export interface EngineOptions {
   evictMs?: number;
   collisionWaitMs?: number;
   log?: (...logArguments: unknown[]) => void;
+  /** Shows a message to the user. */
+  notice?: (message: string) => void;
 }
 
 interface DocState {

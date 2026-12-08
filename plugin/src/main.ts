@@ -373,6 +373,9 @@ export default class LiveVaultSync extends Plugin {
       plugins: this.reloader ?? undefined,
       confirmMassDelete: (count, total, what) => ask(this.app, `${count} of ${total} files would be deleted (${what}). Continue?`, "Delete"),
       onStatus: (status, detail) => this.setStatus(status, detail),
+      notice: (message) => {
+        new Notice(`Obsink: ${message}`);
+      },
       onActivity: (activityEvent) => {
         if (activityEvent.kind === "conflict" && activityEvent.oldCopy) this.oldCopyNotice(activityEvent.path ?? "");
         else if (activityEvent.kind === "conflict" && activityEvent.pending) this.conflictNotice(activityEvent.path ?? "");

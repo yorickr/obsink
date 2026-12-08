@@ -11,4 +11,5 @@ pub mod models;
 pub mod paths;
 pub mod store;
 pub mod transport;
+pub mod unknown;
 pub mod watcher;
