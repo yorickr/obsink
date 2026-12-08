@@ -8,12 +8,13 @@ import { classify, formatFor, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, P
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
+import { expectReply, type ServerMessage, type ServerMsgOf, type WireBlobVersion } from "./messages";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
-import { AUDIT_QUEUE_LIMIT, isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind, type AuditRow } from "./audit";
+import { AUDIT_QUEUE_LIMIT, isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
@@ -438,11 +439,8 @@ export class SyncEngine {
 
   /** Reads the newest rows of the shared audit log from the server and decrypts them. */
   async auditLog(limit = 500): Promise<AuditEntry[]> {
-    const auditReply = await this.transport.request({ "t": "audit_pull", after: 0, limit });
-
-    if (auditReply.t !== "audit") throw new Error(auditReply.message ?? "audit pull failed");
-
-    const rows = (auditReply.rows as AuditRow[]).filter((row) => {
+    const auditReply = expectReply(await this.transport.request({ "t": "audit_pull", after: 0, limit }), "audit", "audit pull failed");
+    const rows = auditReply.rows.filter((row) => {
       if (isKnownKind(row.kind)) return true;
 
       this.reportUnknown("audit kind", String(row.id), row.kind);
@@ -864,9 +862,7 @@ export class SyncEngine {
     this.begin(docState.id);
 
     try {
-      const pushReply = await this.transport.request({ "t": "push", doc: docState.id, data });
-
-      if (pushReply.t !== "ack") throw new Error(pushReply.message ?? "push failed");
+      const pushReply = expectReply(await this.transport.request({ "t": "push", doc: docState.id, data }), "ack", "push failed");
 
       docState.acked = svMerge(docState.acked, covered);
       void this.o.kv.set("sv:" + docState.id, docState.acked);
@@ -877,7 +873,7 @@ export class SyncEngine {
       }
 
       this.emit("push", { path: this.pathOf(docState.id), size: updateBytes.length, seq: pushReply.seq });
-      this.noteSeq(docState.id, pushReply.seq);
+      this.noteSeq(docState.id, pushReply.seq!);
     } catch (error) {
       this.emit("error", { path: this.pathOf(docState.id), message: (error as Error).message });
       this.audit("error", { path: this.pathOf(docState.id), doc: docState.id, message: (error as Error).message });
@@ -908,7 +904,7 @@ export class SyncEngine {
 
   // ---------- inbound messages ----------
 
-  private enqueue(serverMessage: any): void {
+  private enqueue(serverMessage: ServerMessage): void {
     this.queueInbox("message " + serverMessage.t, () => this.handle(serverMessage));
   }
 
@@ -922,7 +918,7 @@ export class SyncEngine {
     await this.o.kv.set(INDEX_REV_KEY, this.indexRev);
   }
 
-  private async onIndex(indexMessage: { entries: any[]; rev: number }): Promise<void> {
+  private async onIndex(indexMessage: ServerMsgOf<"index">): Promise<void> {
     if (!(await this.allowRemoteDeletes(indexMessage.entries))) return;
 
     for (const entry of indexMessage.entries) await this.applyEntry(entry);
@@ -944,14 +940,14 @@ export class SyncEngine {
     for (const resolve of this.indexWaiters.splice(0)) resolve(false);
   }
 
-  private async handle(serverMessage: any): Promise<void> {
+  private async handle(serverMessage: ServerMessage): Promise<void> {
     switch (serverMessage.t) {
       case "index":
         await this.onIndex(serverMessage);
         break;
       case "index_entry":
         await this.applyEntry(serverMessage.entry);
-        await this.bumpIndexRev(serverMessage.entry.rev);
+        await this.bumpIndexRev(serverMessage.entry.rev!);
         break;
       case "update":
       case "snapshot":
@@ -1279,9 +1275,7 @@ export class SyncEngine {
         return;
       }
 
-      if (putReply.t !== "ack") throw new Error(putReply.message ?? "index put failed");
-
-      await this.onIndexAck(fileRecord, ver, putReply.rev);
+      await this.onIndexAck(fileRecord, ver, expectReply(putReply, "ack", "index put failed").rev!);
     } catch (error) {
       this.log("index put failed", error);
       this.emit("error", { path: fileRecord.path, message: "index put failed: " + (error as Error).message });
@@ -3398,9 +3392,7 @@ export class SyncEngine {
 
     if (!fileRecord || fileRecord.deleted || !isDocType(fileRecord.type)) return [];
 
-    const versionsReply = await this.transport.request({ "t": "versions", doc: fileRecord.file });
-
-    if (versionsReply.t !== "versions") throw new Error(versionsReply.message ?? "versions failed");
+    const versionsReply = expectReply(await this.transport.request({ "t": "versions", doc: fileRecord.file }), "versions", "versions failed");
 
     return versionsReply.list;
   }
@@ -3410,9 +3402,7 @@ export class SyncEngine {
 
     if (!fileRecord || !fileRecord.format) throw new Error(UNKNOWN_FILE);
 
-    const snapshotReply = await this.transport.request({ "t": "get_snapshot", doc: fileRecord.file, upto });
-
-    if (snapshotReply.t !== "snapshot_data") throw new Error(snapshotReply.message ?? "snapshot fetch failed");
+    const snapshotReply = expectReply(await this.transport.request({ "t": "get_snapshot", doc: fileRecord.file, upto }), "snapshot_data", "snapshot fetch failed");
 
     const tmp = new YDoc.Doc();
 
@@ -3451,11 +3441,9 @@ export class SyncEngine {
   }
 
   private async blobVersionList(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
-    const blobVersionsReply = await this.transport.request({ "t": "blob_versions", file });
+    const blobVersionsReply = expectReply(await this.transport.request({ "t": "blob_versions", file }), "blob_versions", "blob versions failed");
 
-    if (blobVersionsReply.t !== "blob_versions") throw new Error(blobVersionsReply.message ?? "blob versions failed");
-
-    return blobVersionsReply.list.map((value: any) => {
+    return blobVersionsReply.list.map((value: WireBlobVersion) => {
       let device: string | null = null;
 
       try {

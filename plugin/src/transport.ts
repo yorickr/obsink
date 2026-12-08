@@ -1,4 +1,5 @@
 import { LoginRequired, type Auth } from "./auth";
+import type { ServerMessage, ServerReply } from "./messages";
 
 export type ConnState = "connecting" | "open" | "closed";
 
@@ -8,7 +9,7 @@ export interface TransportOptions {
   /** The device must log in again. The transport stops retrying until reconnectNow. */
   onLoginRequired?: (e: Error) => void;
   WebSocketCtor?: typeof WebSocket;
-  onMessage: (m: any) => void;
+  onMessage: (m: ServerMessage) => void;
   onOpen: () => void;
   onClose: (authFailed: boolean) => void;
   pingMs?: number;
@@ -21,7 +22,7 @@ export class Transport {
   private stopped = true;
   private attempt = 0;
   private reqId = 0;
-  private waiters = new Map<string, { resolve: (m: any) => void; reject: (e: Error) => void }>();
+  private waiters = new Map<string, { resolve: (m: ServerReply) => void; reject: (e: Error) => void }>();
   private lastSeen = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
@@ -143,7 +144,7 @@ export class Transport {
 
     ws.onmessage = (messageEvent) => {
       this.lastSeen = Date.now();
-      const serverMessage = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
+      const serverMessage: ServerMessage = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
 
       if (serverMessage.t === "pong") return;
 
@@ -162,7 +163,7 @@ export class Transport {
         return;
       }
 
-      if (serverMessage.id !== undefined && serverMessage.id !== "" && this.waiters.has(serverMessage.id)) {
+      if ("id" in serverMessage && serverMessage.id !== "" && this.waiters.has(serverMessage.id)) {
         const waiter = this.waiters.get(serverMessage.id)!;
 
         this.waiters.delete(serverMessage.id);
@@ -233,7 +234,7 @@ export class Transport {
     return true;
   }
 
-  request(requestMessage: Record<string, unknown>): Promise<any> {
+  request(requestMessage: Record<string, unknown>): Promise<ServerReply> {
     const id = String(++this.reqId);
 
     return new Promise((resolve, reject) => {
