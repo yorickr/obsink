@@ -1,6 +1,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsink_protocol::frames::{AuditDevice, AuditRow, Entry, EntryType, VersionInfo};
+use obsink_protocol::frames::{
+    AuditDevice, AuditKind, AuditRow, Entry, EntryType, RowKind, VersionInfo,
+};
 use obsink_protocol::ids::FileType;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
@@ -214,7 +216,7 @@ impl Db {
         &self,
         now: i64,
         device: &str,
-        kind: &str,
+        kind: AuditKind,
         doc: Option<&str>,
         seq: Option<i64>,
         size: Option<i64>,
@@ -223,7 +225,7 @@ impl Db {
         self.c()
             .execute(
                 "INSERT INTO audit(time, device, kind, doc, seq, size, payload) VALUES(?,?,?,?,?,?,?)",
-                params![now, device, kind, doc, seq, size, payload],
+                params![now, device, kind.as_str(), doc, seq, size, payload],
             )
             .unwrap();
     }
@@ -260,7 +262,7 @@ impl Db {
                 id: row.get(0)?,
                 time: row.get(1)?,
                 device: row.get(2)?,
-                kind: row.get(3)?,
+                kind: row_kind(row.get(3)?),
                 doc: row.get(4)?,
                 seq: row.get(5)?,
                 size: row.get(6)?,
@@ -605,6 +607,11 @@ impl Db {
     }
 }
 
+fn row_kind(name: String) -> RowKind {
+    name.parse()
+        .map_or_else(|_| RowKind::Unknown(name), RowKind::Known)
+}
+
 fn entry_type(name: String) -> EntryType {
     match FileType::parse(&name) {
         Some(file_type) => file_type.into(),
@@ -706,10 +713,17 @@ mod tests {
     }
 
     #[test]
+    fn audit_round_trips_kind() {
+        let d = db();
+        d.audit_add(1, "dev", AuditKind::IndexPut, None, None, None, None);
+        assert_eq!(d.audit_since(0, 0, 10)[0].kind, RowKind::Known(AuditKind::IndexPut));
+    }
+
+    #[test]
     fn audit_prunes_by_age_and_rows() {
         let d = db();
         for t in [10, 20, 30, 40, 50] {
-            d.audit_add(t, "dev", "push", Some("doc"), Some(t), Some(1), None);
+            d.audit_add(t, "dev", AuditKind::Push, Some("doc"), Some(t), Some(1), None);
         }
         assert_eq!(d.audit_prune(60, 35, 100), 2);
         let ids: Vec<i64> = d.audit_since(0, 0, 100).iter().map(|r| r.id).collect();
@@ -717,7 +731,7 @@ mod tests {
         assert_eq!(d.audit_prune(60, 1000, 2), 1);
         let ids: Vec<i64> = d.audit_since(0, 0, 100).iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![4, 5]);
-        d.audit_add(70, "dev", "push", None, None, None, None);
+        d.audit_add(70, "dev", AuditKind::Push, None, None, None, None);
         assert_eq!(d.audit_since(0, 0, 100).last().unwrap().id, 6);
     }
 
@@ -725,7 +739,7 @@ mod tests {
     fn audit_since_returns_newest_rows() {
         let d = db();
         for t in 1..=5 {
-            d.audit_add(t, "dev", "connect", None, None, None, Some(b"x"));
+            d.audit_add(t, "dev", AuditKind::Connect, None, None, None, Some(b"x"));
         }
         let rows = d.audit_since(0, 0, 2);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![4, 5]);

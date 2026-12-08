@@ -3,6 +3,14 @@ import { b64dec, b64enc } from "./util";
 
 export type AuditKind = "conflict" | "rename" | "delete" | "restore" | "compact" | "error" | "resync";
 
+const SERVER_KINDS = ["push", "snapshot", "index_put", "path_conflict", "blob_put", "pair", "connect", "disconnect", "auth_ok", "auth_fail", "nonce_reuse", "reauth_fail", "oversize", "revoke"];
+const CLIENT_KINDS: AuditKind[] = ["conflict", "rename", "delete", "restore", "compact", "error", "resync"];
+const KNOWN_KINDS = new Set<string>([...CLIENT_KINDS, ...SERVER_KINDS]);
+
+export function isKnownKind(kind: string): boolean {
+  return KNOWN_KINDS.has(kind);
+}
+
 export interface AuditFields {
   path?: string;
   doc?: string;

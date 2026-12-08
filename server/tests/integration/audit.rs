@@ -68,6 +68,7 @@ async fn audit_put_checks_kind_and_size_and_stamps_device_and_time() {
     let put = |kind: &str, bytes: &[u8]| json!({"t": "audit_put", "id": "p", "kind": kind, "payload": B64.encode(bytes)});
     assert_eq!(ws.request(put("push", b"x")).await["t"], "error");
     assert_eq!(ws.request(put("nonsense", b"x")).await["t"], "error");
+    assert_eq!(ws.request(put("Conflict", b"x")).await["t"], "error");
     assert_eq!(
         ws.request(put("conflict", &vec![0u8; 4097])).await["t"],
         "error"

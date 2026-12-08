@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use obsink_protocol::frames::{AuditDevice, AuditRow};
+use obsink_protocol::frames::{AuditDevice, AuditKind, AuditRow, RowKind};
 use obsink_protocol::time::fmt_utc;
 use serde::Serialize;
 use serde_json::Value;
@@ -43,13 +43,13 @@ pub fn seal(codec: &Codec, mut file: Fields) -> String {
     b64e(&codec.seal(Kind::Audit, AUDIT_ID, &body))
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Entry {
     pub id: i64,
     pub time: i64,
     pub device: String,
     pub device_name: String,
-    pub kind: String,
+    pub kind: AuditKind,
     pub path: Option<String>,
     pub message: Option<String>,
     pub doc: Option<String>,
@@ -62,7 +62,7 @@ pub struct Entry {
     pub unreadable: bool,
 }
 
-/// Decrypts audit rows. A conflict names the device that last wrote the file it lost to.
+/// Decrypts audit rows. Skips a row of an unknown kind. A conflict names the device that last wrote the file it lost to.
 pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) -> Vec<Entry> {
     let names: HashMap<&str, &str> = devices
         .iter()
@@ -75,24 +75,33 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
     };
     let mut writer: HashMap<String, String> = HashMap::new();
     for row in &rows {
-        if row.kind == "index_put"
+        if row.kind == RowKind::Known(AuditKind::IndexPut)
             && let Some(doc) = &row.doc
         {
             writer.insert(doc.clone(), row.device.clone());
         }
     }
     rows.into_iter()
-        .map(|row| {
+        .filter_map(|row| {
+            let RowKind::Known(kind) = row.kind else {
+                return None;
+            };
             let mut entry = Entry {
                 id: row.id,
                 time: row.time,
                 device_name: name_of(&row.device),
                 device: row.device,
-                kind: row.kind,
+                kind,
                 doc: row.doc,
                 seq: row.seq,
                 size: row.size,
-                ..Entry::default()
+                path: None,
+                message: None,
+                upto: None,
+                other: None,
+                other_device: None,
+                app: None,
+                unreadable: false,
             };
             if let Some(pth) = row.payload {
                 let opened = b64d(&pth)
@@ -119,13 +128,13 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
                     None => entry.unreadable = true,
                 }
             }
-            entry
+            Some(entry)
         })
         .collect()
 }
 
 pub fn line(entry: &Entry) -> String {
-    let mut parts = vec![fmt_utc(entry.time), entry.device_name.clone(), entry.kind.clone()];
+    let mut parts = vec![fmt_utc(entry.time), entry.device_name.clone(), entry.kind.to_string()];
     if let Some(entry_path) = &entry.path {
         parts.push(entry_path.clone());
     } else if let Some(doc_id) = &entry.doc {

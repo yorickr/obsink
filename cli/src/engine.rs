@@ -22,7 +22,7 @@ use crate::models::{
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
-use obsink_protocol::frames::{ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
+use obsink_protocol::frames::{AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
 use obsink_protocol::ids::{FileType, new_file_id, sha256_hex};
 use obsink_protocol::time::now_ms;
 
@@ -266,7 +266,7 @@ pub struct Engine {
     blob_budget: Arc<Semaphore>,
     blob_slots: Arc<Semaphore>,
     action_done: bool,
-    audit_q: Vec<(String, String)>,
+    audit_q: Vec<(AuditKind, String)>,
     unknown: UnknownSeen,
     retry_at: Instant,
     dl_fails: HashMap<String, DlFail>,
@@ -1076,7 +1076,7 @@ impl Engine {
                 debug_msg(format_args!("snapshot sent at {upto}"));
                 let path = self.files.get(id).map(|file_record| file_record.path.clone());
                 self.audit(
-                    "compact",
+                    AuditKind::Compact,
                     Fields {
                         path,
                         doc: Some(id.to_string()),
@@ -1170,7 +1170,7 @@ impl Engine {
         let unpushed = self.pending_idx.len() + self.store.dirty_docs()?.len();
         if unpushed > 0 {
             self.audit(
-                "resync",
+                AuditKind::Resync,
                 Fields {
                     message: Some(format!("{unpushed} unpushed files after reconnect")),
                     ..Fields::default()
@@ -1659,10 +1659,10 @@ impl Engine {
     // ---------- audit ----------
 
     /// Queues an encrypted event for the shared audit log. A failure never blocks sync.
-    fn audit(&mut self, kind: &str, mut file: Fields) {
+    fn audit(&mut self, kind: AuditKind, mut file: Fields) {
         file.app = Some(env!("CARGO_PKG_VERSION").to_string());
         self.audit_q
-            .push((kind.to_string(), audit::seal(&self.cfg.codec, file)));
+            .push((kind, audit::seal(&self.cfg.codec, file)));
         if self.audit_q.len() > audit::QUEUE_LIMIT {
             let extra = self.audit_q.len() - audit::QUEUE_LIMIT;
             self.audit_q.drain(..extra);
@@ -1682,7 +1682,7 @@ impl Engine {
 
     fn audit_error(&mut self, message: String) {
         self.audit(
-            "error",
+            AuditKind::Error,
             Fields {
                 message: Some(message),
                 ..Fields::default()
@@ -1773,7 +1773,7 @@ impl Engine {
         info_msg(format_args!("path conflict: keeping both files"));
         debug_msg(format_args!("conflict rename {} to {new_path}", cur.path));
         self.audit(
-            "conflict",
+            AuditKind::Conflict,
             Fields {
                 path: Some(new_path.clone()),
                 doc: Some(cur.file.clone()),
@@ -2032,7 +2032,7 @@ impl Engine {
         }
         self.by_key.insert(path_key, id.to_string());
         self.audit(
-            "rename",
+            AuditKind::Rename,
             Fields {
                 path: Some(to.to_string()),
                 doc: Some(id.to_string()),
@@ -2133,7 +2133,7 @@ impl Engine {
         }
         let path = file_record.path.clone();
         self.audit(
-            "delete",
+            AuditKind::Delete,
             Fields {
                 path: Some(path),
                 doc: Some(id.to_string()),
@@ -2306,7 +2306,7 @@ impl Engine {
         self.tags.remove(path);
         self.store.del_old_copy(path)?;
         self.audit(
-            "delete",
+            AuditKind::Delete,
             Fields {
                 path: Some(path.to_string()),
                 doc: Some(file),
@@ -2947,7 +2947,7 @@ impl Engine {
             let alt = self.unique_path(&file_record.path);
             tracing::info!("file changed on both sides, keeping both");
             self.audit(
-                "conflict",
+                AuditKind::Conflict,
                 Fields {
                     path: Some(alt.clone()),
                     doc: Some(file_record.file.clone()),
@@ -3024,7 +3024,7 @@ impl Engine {
                     let alt = self.unique_path(&file_record.path);
                     tracing::info!("same path on both sides, keeping both");
                     self.audit(
-                        "conflict",
+                        AuditKind::Conflict,
                         Fields {
                             path: Some(alt.clone()),
                             doc: Some(file_record.file.clone()),
@@ -3255,7 +3255,7 @@ impl Engine {
                 self.persist_doc(&id)?;
                 self.reconcile(&id).await?;
                 self.audit(
-                    "restore",
+                    AuditKind::Restore,
                     Fields {
                         path: Some(path.clone()),
                         doc: Some(id.clone()),
@@ -3322,7 +3322,7 @@ impl Engine {
         self.write_blob_local(&file_record.file, &versions.blob, &plain)?;
         self.put_index(&file_record.file).await?;
         self.audit(
-            "restore",
+            AuditKind::Restore,
             Fields {
                 path: Some(file_record.path.clone()),
                 doc: Some(file_record.file.clone()),
@@ -3399,7 +3399,7 @@ impl Engine {
             self.reconcile(&id).await?;
         }
         self.audit(
-            "restore",
+            AuditKind::Restore,
             Fields {
                 path: Some(new_path.clone()),
                 doc: Some(id.clone()),

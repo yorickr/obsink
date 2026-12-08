@@ -3,6 +3,7 @@ mod db;
 mod http;
 mod ws;
 
+use obsink_protocol::frames::AuditKind;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
@@ -61,7 +62,7 @@ impl AppState {
     pub fn audit(
         &self,
         device: &str,
-        kind: &str,
+        kind: AuditKind,
         doc: Option<&str>,
         seq: Option<i64>,
         size: Option<i64>,
@@ -73,7 +74,7 @@ impl AppState {
     pub fn audit_row(
         &self,
         device: &str,
-        kind: &str,
+        kind: AuditKind,
         doc: Option<&str>,
         seq: Option<i64>,
         size: Option<i64>,
@@ -316,7 +317,7 @@ fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
             if !db.delete_device(id) {
                 fail(&format!("error: no device {id}"), 1);
             }
-            db.audit_add(now_secs(), id, "revoke", None, None, None, None);
+            db.audit_add(now_secs(), id, AuditKind::Revoke, None, None, None, None);
             println!("revoked {id}");
         }
         ["backup", dest] => match backup(db, &config.data, std::path::Path::new(dest)) {
