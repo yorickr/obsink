@@ -3,17 +3,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 
-async fn audit_pull(ws: &mut Ws) -> (Vec<Value>, Vec<Value>) {
-    let m = ws
-        .request(json!({"t": "audit_pull", "id": "ap", "after": 0, "limit": 1000}))
-        .await;
-    assert_eq!(m["t"], "audit");
-    (
-        m["rows"].as_array().unwrap().clone(),
-        m["devices"].as_array().unwrap().clone(),
-    )
-}
-
 fn kinds<'a>(rows: &'a [Value], kind: &str) -> Vec<&'a Value> {
     rows.iter().filter(|r| r["kind"] == kind).collect()
 }
@@ -34,7 +23,7 @@ async fn audit_stamps_the_device_on_server_events() {
             break;
         }
     }
-    let (rows, devices) = audit_pull(&mut b).await;
+    let (rows, devices) = b.audit_pull().await;
     let push = kinds(&rows, "push");
     assert_eq!(push.len(), 1);
     assert_eq!(push[0]["device"], da.id.as_str());
@@ -80,7 +69,7 @@ async fn audit_put_checks_kind_and_size_and_stamps_device_and_time() {
     let r = ws.request(json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": B64.encode(b"sealed"), "device": "evil", "time": 5})).await;
     assert_eq!(r["t"], "ack");
     assert_eq!(ws.request(put("error", &vec![1u8; 4096])).await["t"], "ack");
-    let (rows, _) = audit_pull(&mut ws).await;
+    let (rows, _) = ws.audit_pull().await;
     let c = kinds(&rows, "conflict");
     assert_eq!(c.len(), 1);
     assert_eq!(c[0]["device"], d.id.as_str());
@@ -103,7 +92,7 @@ async fn audit_keeps_only_the_newest_rows() {
             .await;
         assert_eq!(r["t"], "ack");
     }
-    let (rows, _) = audit_pull(&mut ws).await;
+    let (rows, _) = ws.audit_pull().await;
     assert_eq!(rows.len(), 5);
     let last: Vec<&str> = rows
         .iter()
@@ -122,14 +111,14 @@ async fn devices_cannot_delete_audit_rows() {
     let s = start();
     let d = s.pair_dev("a").await;
     let mut ws = s.ws(&s.login(&d).await).await;
-    let (before, _) = audit_pull(&mut ws).await;
+    let (before, _) = ws.audit_pull().await;
     for m in [
         json!({"t": "audit_delete", "id": "x", "before": 99999999999i64}),
         json!({"t": "audit_clear", "id": "x"}),
     ] {
         assert_eq!(ws.request(m).await["t"], "error");
     }
-    let (after, _) = audit_pull(&mut ws).await;
+    let (after, _) = ws.audit_pull().await;
     assert!(after.len() >= before.len());
 }
 
@@ -147,7 +136,7 @@ async fn audit_records_failed_logins_revoke_and_the_admin_listing_hides_payloads
     let r = ws.request(json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": B64.encode(b"secret-path.md")})).await;
     assert_eq!(r["t"], "ack");
     assert!(s.admin(&["devices", "revoke", &d.id]).status.success());
-    let (rows, _) = audit_pull(&mut ws).await;
+    let (rows, _) = ws.audit_pull().await;
     assert_eq!(kinds(&rows, "nonce_reuse")[0]["device"], d.id.as_str());
     assert_eq!(kinds(&rows, "auth_fail")[0]["device"], d.id.as_str());
     assert_eq!(kinds(&rows, "revoke")[0]["device"], d.id.as_str());
@@ -167,6 +156,17 @@ async fn audit_records_an_oversize_frame() {
     let token = s.login(&d).await;
     assert!(s.oversize_closes(&token, 64 * 1024 * 1024 + 1).await);
     let mut ws = s.ws(&token).await;
-    let (rows, _) = audit_pull(&mut ws).await;
+    let (rows, _) = ws.audit_pull().await;
     assert_eq!(kinds(&rows, "oversize")[0]["device"], d.id.as_str());
+}
+
+#[tokio::test]
+async fn audit_pull_returns_at_most_configured_page() {
+    let s = start_with(&[("OBSINK_AUDIT_MAX_PAGE", "3")]);
+    for name in ["a", "b", "c"] {
+        s.pair_dev(name).await;
+    }
+    let mut ws = s.ws(&s.pair("d").await).await;
+    let (rows, _) = ws.audit_pull().await;
+    assert_eq!(rows.len(), 3);
 }

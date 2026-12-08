@@ -22,7 +22,6 @@ use tungstenite::error::CapacityError;
 
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
-const MAX_QUEUED_EVENTS: usize = 1000;
 const AUTH_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const BAD_DOC_ID: &str = "bad doc id";
 
@@ -44,8 +43,8 @@ impl Outbox {
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(app_state): State<Arc<AppState>>) -> Response {
-    ws.max_frame_size(64 * 1024 * 1024)
-        .max_message_size(64 * 1024 * 1024)
+    ws.max_frame_size(app_state.cfg.max_frame_bytes)
+        .max_message_size(app_state.cfg.max_frame_bytes)
         .on_upgrade(move |sock| run(sock, app_state))
 }
 
@@ -128,6 +127,7 @@ fn spawn_forwarder(
     mut events: broadcast::Receiver<Arc<Event>>,
     outbox: Outbox,
     connection: u64,
+    max_queued: usize,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -136,7 +136,7 @@ fn spawn_forwarder(
                     let Some(message) = event_frame(&event, connection) else {
                         continue;
                     };
-                    if outbox.queued.load(Ordering::Relaxed) >= MAX_QUEUED_EVENTS {
+                    if outbox.queued.load(Ordering::Relaxed) >= max_queued {
                         outbox.send(Message::Close(None));
                         break;
                     }
@@ -208,7 +208,7 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
         queued: queued.clone(),
     };
     let writer = spawn_writer(sink, receiver, queued);
-    let forwarder = spawn_forwarder(app_state.tx.subscribe(), sender.clone(), connection);
+    let forwarder = spawn_forwarder(app_state.tx.subscribe(), sender.clone(), connection, app_state.cfg.max_queued_events);
 
     app_state.audit(&device, AuditKind::Connect, None, None, None);
     send(
@@ -310,7 +310,7 @@ fn handle(app_state: &AppState, connection: u64, device: &str, sender: &Outbox, 
         ClientMsg::IndexPut { id, entry } => handle_index_put(&context, id, entry),
         ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(&context, id, kind, payload),
         ClientMsg::AuditPull { id, after, limit } => {
-            let rows = app_state.db.audit_since(after, 0, limit.clamp(1, 5000));
+            let rows = app_state.db.audit_since(after, 0, limit.clamp(1, app_state.cfg.audit_max_page));
             let devices = app_state.db.audit_devices();
             send(sender, &ServerMsg::Audit { id, rows, devices });
         }

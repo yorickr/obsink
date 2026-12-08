@@ -25,7 +25,7 @@ pub async fn pair(State(app_state): Shared, Json(req): Json<PairReq>) -> Respons
     if parse_pubkey(&req.pubkey).is_none() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if app_state.pair_fails.load(Ordering::Relaxed) >= 10 {
+    if app_state.pair_fails.load(Ordering::Relaxed) >= app_state.cfg.pair_max_fails {
         app_state.db.clear_pairings();
         app_state.pair_fails.store(0, Ordering::Relaxed);
         return StatusCode::TOO_MANY_REQUESTS.into_response();

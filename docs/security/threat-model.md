@@ -35,13 +35,13 @@
   - Each device makes its own P-256 key.
   - The plugin key is non-extractable and stays in IndexedDB.
   - The CLI key is in the OS keyring, or in a `0600` file.
-  - The device signs a one-time server nonce. The nonce expires after 30 seconds.
+  - The device signs a one-time server nonce. The nonce expires after `OBSINK_CHALLENGE_TTL_SECS` (default 30 seconds).
   - The server stores only the public key.
 - **OIDC:**
   - The device logs in at the IdP and keeps only the refresh token.
   - The server accepts the JWT access token only with the configured issuer and audience, and a `sub` in the allowlist.
 - The database holds no secret that can log in.
-- **Pairing codes:** a code lasts 15 minutes and works once. The server clears all codes after 10 wrong tries.
+- **Pairing codes:** a code lasts `OBSINK_PAIRING_TTL_SECS` (default 900 s) and works once. The server clears all codes after `OBSINK_PAIR_MAX_FAILS` wrong tries (default 10).
 - **Revoked device:** it loses its sessions at its next request.
 - **OIDC user removed at the IdP or from the allowlist:** loses access at the next session login, so within the session lifetime.
 

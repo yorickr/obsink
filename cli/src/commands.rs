@@ -12,7 +12,7 @@ use crate::audit;
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
-use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, Resolve, blob_versions, fatal, list_versions};
+use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, PULL_BATCH, Resolve, blob_versions, fatal, list_versions};
 use crate::keys;
 use crate::fs::Root;
 use crate::store::Store;
@@ -23,6 +23,7 @@ use obsink_protocol::auth::{new_signing_key, pubkey_b64};
 use obsink_protocol::frames::{AuditKind, AuditRow, ClientMsg, RowKind, ServerMsg};
 use obsink_protocol::http::{KdfParams, LoginReq, VaultInfo};
 use obsink_protocol::ids::FileType;
+use obsink_protocol::limits::DEFAULT_COMPACT_AFTER;
 use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
 
 const ONE_SHOT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -359,6 +360,14 @@ impl SyncOpts {
     }
 }
 
+/// A value below 1, or one that is not a whole number, gives the default.
+fn positive_or<T: std::str::FromStr + PartialOrd + From<u8>>(value: Option<String>, default: T) -> T {
+    value
+        .and_then(|value| value.parse::<T>().ok())
+        .filter(|count| *count >= T::from(1))
+        .unwrap_or(default)
+}
+
 fn engine_cfg(config: &Config, folder: &Path, opts: SyncOpts) -> Result<(EngineCfg, PathBuf)> {
     let auth = Auth::load(config)?;
     let pairing = auth.pairing.clone();
@@ -378,10 +387,8 @@ fn engine_cfg(config: &Config, folder: &Path, opts: SyncOpts) -> Result<(EngineC
         allow_mass_delete: opts.allow_mass_delete,
         interactive: std::io::stdin().is_terminal(),
         max_parallel: opts.parallel,
-        compact_after: std::env::var("OBSINK_COMPACT_AFTER")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(200),
+        compact_after: positive_or(std::env::var("OBSINK_COMPACT_AFTER").ok(), DEFAULT_COMPACT_AFTER),
+        pull_batch: positive_or(std::env::var("OBSINK_PULL_BATCH").ok(), PULL_BATCH),
         action: opts.action,
     };
     Ok((env_cfg, dir))
@@ -879,4 +886,18 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Ok(file) => file.into(),
         Err(error) => error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_limit_gives_the_default() {
+        for bad in [None, Some("0"), Some("-1"), Some("1.5"), Some("x")] {
+            assert_eq!(positive_or(bad.map(String::from), 24usize), 24);
+            assert_eq!(positive_or(bad.map(String::from), 200i64), 200);
+        }
+        assert_eq!(positive_or(Some("1".to_string()), 24usize), 1);
+    }
 }

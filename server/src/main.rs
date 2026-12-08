@@ -45,6 +45,12 @@ pub struct Config {
     pub pairing_ttl_secs: i64,
     pub audit_retention_secs: i64,
     pub audit_max_rows: i64,
+    pub pair_max_fails: u32,
+    pub max_frame_bytes: usize,
+    pub audit_max_page: i64,
+    pub max_queued_events: usize,
+    pub max_challenges: usize,
+    pub challenge_ttl_secs: u64,
 }
 
 pub struct AppState {
@@ -267,9 +273,15 @@ fn load_config() -> Config {
         blob_retention_secs: env_num("OBSINK_BLOB_RETENTION_DAYS", 30i64) * 86400,
         gc_interval_secs: env_num("OBSINK_GC_INTERVAL_SECS", 3600u64),
         snapshot_retention: env_num("OBSINK_SNAPSHOT_RETENTION", 20i64),
-        pairing_ttl_secs: 900,
+        pairing_ttl_secs: env_num("OBSINK_PAIRING_TTL_SECS", 900i64),
         audit_retention_secs: env_num("OBSINK_AUDIT_RETENTION_DAYS", 7i64) * 86400,
         audit_max_rows: env_num("OBSINK_AUDIT_MAX_ROWS", 100_000i64),
+        pair_max_fails: env_num("OBSINK_PAIR_MAX_FAILS", 10u32),
+        max_frame_bytes: env_num("OBSINK_MAX_FRAME_MIB", 64usize) * 1024 * 1024,
+        audit_max_page: env_num("OBSINK_AUDIT_MAX_PAGE", 5000i64),
+        max_queued_events: env_num("OBSINK_MAX_QUEUED_EVENTS", 1000usize),
+        max_challenges: env_num("OBSINK_MAX_CHALLENGES", 10_000usize),
+        challenge_ttl_secs: env_num("OBSINK_CHALLENGE_TTL_SECS", 30u64),
     }
 }
 
@@ -420,6 +432,12 @@ mod tests {
                 pairing_ttl_secs: 60,
                 audit_retention_secs: 60,
                 audit_max_rows: 100,
+                pair_max_fails: 10,
+                max_frame_bytes: 64 * 1024 * 1024,
+                audit_max_page: 5000,
+                max_queued_events: 1000,
+                max_challenges: 10_000,
+                challenge_ttl_secs: 30,
             },
             tx,
             pair_fails: AtomicU32::new(0),

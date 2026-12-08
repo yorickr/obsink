@@ -16,7 +16,7 @@ import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
 import { isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
-import { AUDIT_QUEUE_LIMIT, BLOB_RETRY_MS, COLLISION_WAIT_MS, ROUTE, SELF_WRITE_TTL_MS } from "./protocol-constants";
+import { AUDIT_QUEUE_LIMIT, BLOB_RETRY_MS, COLLISION_WAIT_MS, COMPACT_AGED_MIN_CHANGES, COMPACT_AGED_MS, DEFAULT_COMPACT_AFTER, ROUTE, SELF_WRITE_TTL_MS } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
@@ -105,6 +105,16 @@ const MASS_DELETE_COUNT = 20;
 const MASS_DELETE_MIN_PERCENT = 5;
 const ACTIVITY_LIMIT = 500;
 const FILE_EVENTS = 20;
+const PULL_BATCH = 24;
+
+export const DEFAULT_LIMITS = { compactAfter: DEFAULT_COMPACT_AFTER, pullBatch: PULL_BATCH };
+
+/** A value below 1, or one that is not a whole number, gives the default. */
+export function engineLimits(settings: { compactAfter?: unknown; pullBatch?: unknown }): { compactAfter: number; pullBatch: number } {
+  const positiveOr = (value: unknown, fallback: number) => (typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : fallback);
+
+  return { compactAfter: positiveOr(settings.compactAfter, DEFAULT_COMPACT_AFTER), pullBatch: positiveOr(settings.pullBatch, PULL_BATCH) };
+}
 
 export interface FileRec {
   file: string;
@@ -152,6 +162,7 @@ export interface EngineOptions {
   onActivity?: (e: ActivityEvent) => void;
   WebSocketCtor?: typeof WebSocket;
   compactAfter?: number;
+  pullBatch?: number;
   quietMs?: number;
   evictMs?: number;
   collisionWaitMs?: number;
@@ -1242,7 +1253,7 @@ export class SyncEngine {
     const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && isDocType(fileRecord.type));
 
     recs.sort((fileRecord, otherRecord) => Number(this.docs.has(otherRecord.file)) - Number(this.docs.has(fileRecord.file)));
-    const batch = 24;
+    const batch = this.o.pullBatch ?? PULL_BATCH;
 
     for (let i = 0; i < recs.length && alive(); i += batch) {
       await Promise.all(recs.slice(i, i + batch).map((fileRecord) => this.pull(fileRecord.file)));
@@ -3348,8 +3359,8 @@ export class SyncEngine {
 
   private compactDue(id: string, cur: number): boolean {
     const since = cur - (this.snapUpto.get(id) ?? 0);
-    const threshold = this.o.compactAfter ?? 200;
-    const aged = since >= 10 && Date.now() - (this.snapAt.get(id) ?? 0) >= 10 * 60 * 1000;
+    const threshold = this.o.compactAfter ?? DEFAULT_COMPACT_AFTER;
+    const aged = since >= COMPACT_AGED_MIN_CHANGES && Date.now() - (this.snapAt.get(id) ?? 0) >= COMPACT_AGED_MS;
 
     return since >= threshold || aged;
   }

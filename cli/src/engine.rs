@@ -25,6 +25,7 @@ use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
 use obsink_protocol::frames::{AUDIT_QUEUE_LIMIT, AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
 use obsink_protocol::ids::{FileType, new_file_id, sha256_hex};
+use obsink_protocol::limits::{COMPACT_AGED_AGE, COMPACT_AGED_MIN_CHANGES};
 use obsink_protocol::timers::{BLOB_RETRY, COLLISION_WAIT, SELF_WRITE_TTL};
 use obsink_protocol::time::now_ms;
 
@@ -77,6 +78,7 @@ pub struct EngineCfg {
     pub interactive: bool,
     pub max_parallel: usize,
     pub compact_after: i64,
+    pub pull_batch: usize,
     pub action: Option<Action>,
 }
 
@@ -230,6 +232,7 @@ enum Same {
 }
 const RENAME_WINDOW: Duration = Duration::from_millis(1500);
 const BLOB_BUDGET_KB: usize = 256 * 1024;
+pub const PULL_BATCH: usize = 24;
 
 pub fn confirm(message: &str, interactive: bool) -> bool {
     if !interactive {
@@ -1048,10 +1051,10 @@ impl Engine {
             return;
         }
         let since = doc_state.seq - doc_state.snap_upto;
-        let aged = since >= 10
+        let aged = since >= COMPACT_AGED_MIN_CHANGES
             && doc_state
                 .snap_at
-                .is_none_or(|time| time.elapsed() >= Duration::from_secs(600));
+                .is_none_or(|time| time.elapsed() >= COMPACT_AGED_AGE);
         if since < self.cfg.compact_after && !aged {
             return;
         }
@@ -1215,7 +1218,7 @@ impl Engine {
             .filter(|reader| !reader.deleted && reader.ftype.is_doc())
             .map(|reader| reader.file.clone())
             .collect();
-        for batch in ids.chunks(24) {
+        for batch in ids.chunks(self.cfg.pull_batch) {
             let Some(connection) = self.conn.clone() else {
                 bail!("offline")
             };

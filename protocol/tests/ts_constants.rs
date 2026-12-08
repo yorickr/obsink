@@ -1,7 +1,7 @@
 use obsink_protocol::envelope;
 use obsink_protocol::frames::{AUDIT_FIELD_MAX, AUDIT_QUEUE_LIMIT};
 use obsink_protocol::http::{KdfParams, MAX_BLOB_BYTES};
-use obsink_protocol::{routes, timers};
+use obsink_protocol::{limits, routes, timers};
 
 use std::time::Duration;
 
@@ -66,6 +66,9 @@ fn render() -> String {
         constant("SELF_WRITE_TTL_MS", millis(timers::SELF_WRITE_TTL)),
         constant("COLLISION_WAIT_MS", millis(timers::COLLISION_WAIT)),
         constant("BLOB_RETRY_MS", blob_retry()),
+        constant("DEFAULT_COMPACT_AFTER", limits::DEFAULT_COMPACT_AFTER),
+        constant("COMPACT_AGED_MIN_CHANGES", limits::COMPACT_AGED_MIN_CHANGES),
+        constant("COMPACT_AGED_MS", millis(limits::COMPACT_AGED_AGE)),
         route_table(),
     ]
     .concat()

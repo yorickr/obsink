@@ -841,3 +841,20 @@ fn log_skips_and_reports_a_row_of_an_unknown_kind() {
         .unwrap();
     assert_eq!(errors, 1);
 }
+
+#[test]
+fn a_pull_batch_of_one_syncs_three_files() {
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let mut b = Dev::new(&s, "B");
+    b.env.push(("OBSINK_PULL_BATCH".into(), "1".into()));
+    let names = ["one.md", "two.md", "three.md"];
+    for name in names {
+        a.write(name, name);
+    }
+    a.once();
+    b.once();
+    for name in names {
+        assert_eq!(b.read(name).as_deref(), Some(name));
+    }
+}

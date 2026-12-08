@@ -1,7 +1,7 @@
 use super::common::*;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsink_protocol::auth::new_signing_key;
+use obsink_protocol::auth::{new_signing_key, pubkey_b64};
 use obsink_protocol::routes;
 use obsink_protocol::testkit::free_port;
 use serde_json::json;
@@ -161,4 +161,49 @@ fn start_refuses_unsafe_auth_settings() {
         &[("OBSINK_AUTH_DEVICE_KEY", "false")],
         "all login methods are off",
     );
+}
+
+async fn pair_status(s: &Server, code: &str) -> u16 {
+    let key = new_signing_key();
+    s.post_json(routes::PAIR, json!({"code": code, "name": "x", "pubkey": pubkey_b64(&key)}))
+        .await
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn pair_locks_pairing_after_configured_failures() {
+    let s = start_with(&[("OBSINK_PAIR_MAX_FAILS", "2")]);
+    for _ in 0..2 {
+        assert_eq!(pair_status(&s, "WRONG-CODE").await, 403);
+    }
+    assert_eq!(pair_status(&s, &s.pairing_code()).await, 429);
+    assert_eq!(pair_status(&s, &s.pairing_code()).await, 200);
+}
+
+#[tokio::test]
+async fn pairing_code_expires_after_configured_ttl() {
+    let s = start_with(&[("OBSINK_PAIRING_TTL_SECS", "1")]);
+    let code = s.code.clone().unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(pair_status(&s, &code).await, 403);
+}
+
+#[tokio::test]
+async fn challenge_expires_after_configured_ttl() {
+    let s = start_with(&[("OBSINK_CHALLENGE_TTL_SECS", "1")]);
+    let d = s.pair_dev("a").await;
+    let nonce = s.challenge(&d.id).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(s.key_login(&d.id, &d.key, &nonce).await.status(), 401);
+}
+
+#[tokio::test]
+async fn oldest_challenge_goes_at_the_configured_limit() {
+    let s = start_with(&[("OBSINK_MAX_CHALLENGES", "1")]);
+    let d = s.pair_dev("a").await;
+    let first = s.challenge(&d.id).await;
+    let second = s.challenge(&d.id).await;
+    assert_eq!(s.key_login(&d.id, &d.key, &first).await.status(), 401);
+    assert_eq!(s.key_login(&d.id, &d.key, &second).await.status(), 200);
 }

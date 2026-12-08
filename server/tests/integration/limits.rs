@@ -66,3 +66,23 @@ async fn a_client_that_never_reads_is_closed_when_it_lags() {
         "received {got} of {total} frames"
     );
 }
+
+#[tokio::test]
+async fn frame_over_configured_size_closes_socket() {
+    let s = start_with(&[("OBSINK_MAX_FRAME_MIB", "1")]);
+    let token = s.pair("a").await;
+    let mut ws = s.ws(&token).await;
+    let reply = ws.request(push_json("p", DOC, &vec![0; 512 * 1024])).await;
+    assert_eq!(reply["t"], "ack");
+    assert!(s.oversize_closes(&token, 1024 * 1024 + 1).await);
+}
+
+#[tokio::test]
+async fn socket_closes_at_the_configured_queue_limit() {
+    let s = start_with(&[("OBSINK_MAX_QUEUED_EVENTS", "0")]);
+    let mut slow = s.ws(&s.pair("a").await).await;
+    let mut writer = s.ws(&s.pair("b").await).await;
+    slow.ping().await;
+    assert_eq!(writer.request(push_json("p", DOC, b"x")).await["t"], "ack");
+    assert!(slow.closed().await);
+}

@@ -26,7 +26,7 @@ sequenceDiagram
     participant DB as SQLite
     P->>P: generateKey(ECDSA P-256, extractable: false)
     P->>S: POST /pair {code, name, pubkey} (no auth)
-    S->>S: pair_fails >= 10? clear all codes, 429
+    S->>S: pair_fails >= OBSINK_PAIR_MAX_FAILS? clear all codes, 429
     S->>DB: consume_pairing(sha256(code))
     alt code not valid
         S->>S: pair_fails += 1
@@ -79,7 +79,7 @@ sequenceDiagram
     participant DB as SQLite
     alt device_key
         A->>S: POST /auth/challenge {device_id}
-        S->>S: nonce = 32 random bytes, valid 30 s, also for an unknown id
+        S->>S: nonce = 32 random bytes, valid OBSINK_CHALLENGE_TTL_SECS, also for an unknown id
         S-->>A: {nonce}
         A->>A: sig = ECDSA-P256-SHA256("obsink-auth-v1" 0 device_id 0 nonce)
         A->>S: POST /auth/login {method: "device_key", device_id, nonce, sig}
