@@ -1,5 +1,13 @@
 import { LoginRequired, type Auth } from "./auth";
 import type { ServerMessage, ServerReply } from "./messages";
+import { DEAD_AFTER_MS, PING_EVERY_MS, RETRY_BASE_MS, RETRY_CAP_MS } from "./protocol-constants";
+
+const REAUTH_RETRY_MS = 5_000;
+const REAUTH_MIN_DELAY_MS = 500;
+
+export function retryDelayMs(attempt: number): number {
+  return Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** attempt);
+}
 
 export type ConnState = "connecting" | "open" | "closed";
 
@@ -101,9 +109,7 @@ export class Transport {
   private retryLater(): void {
     if (this.stopped) return;
 
-    const delay = Math.min(30000, 500 * 2 ** this.attempt++);
-
-    this.retry = setTimeout(() => void this.open(), delay);
+    this.retry = setTimeout(() => void this.open(), retryDelayMs(this.attempt++));
   }
 
   private authFailed(error: unknown): boolean {
@@ -202,17 +208,17 @@ export class Transport {
 
         if (gen === this.gen) this.send({ "t": "reauth", session });
       } catch (error) {
-        if (gen === this.gen && !this.authFailed(error)) this.reauthTimer = setTimeout(() => void run(), 5000);
+        if (gen === this.gen && !this.authFailed(error)) this.reauthTimer = setTimeout(() => void run(), REAUTH_RETRY_MS);
       }
     };
 
-    this.reauthTimer = setTimeout(() => void run(), Math.max(500, this.o.auth.refreshAt - Date.now()));
+    this.reauthTimer = setTimeout(() => void run(), Math.max(REAUTH_MIN_DELAY_MS, this.o.auth.refreshAt - Date.now()));
   }
 
   private startPing(): void {
     this.lastSeen = Date.now();
-    const every = this.o.pingMs ?? 20000;
-    const dead = this.o.deadMs ?? 50000;
+    const every = this.o.pingMs ?? PING_EVERY_MS;
+    const dead = this.o.deadMs ?? DEAD_AFTER_MS;
 
     this.timer = setInterval(() => {
       if (Date.now() - this.lastSeen > dead) {

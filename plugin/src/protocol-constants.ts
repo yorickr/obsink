@@ -12,6 +12,13 @@ export const TAG_LEN = 16;
 export const ENVELOPE_OVERHEAD = 41;
 export const AUDIT_QUEUE_LIMIT = 200;
 export const AUDIT_FIELD_MAX = 400;
+export const PING_EVERY_MS = 20000;
+export const DEAD_AFTER_MS = 50000;
+export const RETRY_BASE_MS = 500;
+export const RETRY_CAP_MS = 30000;
+export const SELF_WRITE_TTL_MS = 3000;
+export const COLLISION_WAIT_MS = 30000;
+export const BLOB_RETRY_MS = [5000, 30000, 120000, 300000] as const;
 export const ROUTE = {
   HEALTH: "/health",
   PAIR: "/pair",

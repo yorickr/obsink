@@ -25,6 +25,7 @@ use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
 use obsink_protocol::frames::{AUDIT_QUEUE_LIMIT, AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
 use obsink_protocol::ids::{FileType, new_file_id, sha256_hex};
+use obsink_protocol::timers::{BLOB_RETRY, COLLISION_WAIT, SELF_WRITE_TTL};
 use obsink_protocol::time::now_ms;
 
 #[derive(Debug)]
@@ -202,8 +203,6 @@ fn unexpected_reply(reply: &ServerMsg) -> anyhow::Error {
     anyhow!("unexpected reply: {reply:?}")
 }
 
-const BLOB_RETRY: [u64; 4] = [5, 30, 120, 300];
-
 enum OldCopy {
     Ask { file: String },
     Moved { file: String, to: String },
@@ -213,8 +212,16 @@ const MASS_DELETE_COUNT: usize = 20;
 const MASS_DELETE_MIN_PERCENT: usize = 5;
 const SAFETY_SCAN: Duration = Duration::from_secs(30);
 const NEW_DOC_DELAY: Duration = Duration::from_millis(1500);
-const TAG_TTL: Duration = Duration::from_secs(5);
-const COLLISION_WAIT: Duration = Duration::from_secs(30);
+const TAG_TTL: Duration = SELF_WRITE_TTL;
+const TICK: Duration = Duration::from_millis(250);
+const CONN_CLOSE_WAIT: Duration = Duration::from_secs(2);
+const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(60);
+const UNSETTLED_RECONCILE: Duration = Duration::from_millis(100);
+const PENDING_RETRY: Duration = Duration::from_secs(5);
+const DOC_IDLE: Duration = Duration::from_secs(60);
+/// Keeps a download that runs now out of the next retry round.
+const DOWNLOAD_HOLD: Duration = Duration::from_secs(3600);
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum Same {
     Equal,
@@ -497,7 +504,7 @@ impl Engine {
             stop_rx,
         ));
         let blob_rx = self.blob_rx.take().expect("blob rx");
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         self.set_state("offline");
         if self.ready
@@ -525,7 +532,7 @@ impl Engine {
             }
         };
         let _ = stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_secs(2), conn_task).await;
+        let _ = tokio::time::timeout(CONN_CLOSE_WAIT, conn_task).await;
         self.set_state("stopped");
         result
     }
@@ -648,7 +655,7 @@ impl Engine {
             warn_err(&error);
         }
         self.persist_doc(doc)?;
-        self.sched_reconcile(doc, Duration::from_millis(60));
+        self.sched_reconcile(doc, RECONCILE_DEBOUNCE);
         Ok(())
     }
 
@@ -959,7 +966,7 @@ impl Engine {
         if gap {
             self.pull_one(doc).await?;
         }
-        self.sched_reconcile(doc, Duration::from_millis(60));
+        self.sched_reconcile(doc, RECONCILE_DEBOUNCE);
         self.maybe_compact(doc).await;
         Ok(())
     }
@@ -2764,7 +2771,7 @@ impl Engine {
                 self.blob_inflight.remove(&file);
                 tracing::warn!("blob upload deferred: {error}");
                 self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
-                self.retry_at = Instant::now() + Duration::from_secs(5);
+                self.retry_at = Instant::now() + PENDING_RETRY;
                 Ok(())
             }
             BlobDone::Downloaded {
@@ -2832,7 +2839,7 @@ impl Engine {
         if now_local != expect_local {
             let _ = std::fs::remove_file(&tmp);
             tracing::info!("file changed while downloading, keeping the local file");
-            self.sched_reconcile(&file, Duration::from_millis(100));
+            self.sched_reconcile(&file, UNSETTLED_RECONCILE);
             return Ok(());
         }
         self.tag(&file_record.path, &plain);
@@ -2873,7 +2880,7 @@ impl Engine {
             DlFail {
                 blob,
                 n: fails + 1,
-                next: Instant::now() + Duration::from_secs(delay),
+                next: Instant::now() + delay,
             },
         );
     }
@@ -3123,7 +3130,7 @@ impl Engine {
             .iter()
             .filter(|(id, doc_state)| {
                 !doc_state.dirty
-                    && doc_state.last_used.elapsed() > Duration::from_secs(60)
+                    && doc_state.last_used.elapsed() > DOC_IDLE
                     && !self.sched.contains_key(*id)
             })
             .map(|(file_id, _)| file_id.clone())
@@ -3152,7 +3159,7 @@ impl Engine {
                 continue;
             }
             if let Some(fail) = self.dl_fails.get_mut(&id) {
-                fail.next = now + Duration::from_secs(3600);
+                fail.next = now + DOWNLOAD_HOLD;
             }
             if let Err(error) = self.on_remote_blob(&id).await {
                 warn_err(&error);
@@ -3185,7 +3192,7 @@ impl Engine {
         self.drop_idle_docs();
         self.retry_failed_downloads(now).await;
         if self.conn.is_some() && now >= self.retry_at && self.synced_once {
-            self.retry_at = now + Duration::from_secs(5);
+            self.retry_at = now + PENDING_RETRY;
             self.retry_pending().await?;
         }
         Ok(())
@@ -3206,7 +3213,7 @@ impl Engine {
 
     async fn shutdown_flush(&mut self) {
         info_msg(format_args!("shutting down"));
-        let flushed = tokio::time::timeout(Duration::from_secs(5), self.flush_everything()).await;
+        let flushed = tokio::time::timeout(FLUSH_TIMEOUT, self.flush_everything()).await;
         if flushed.is_err() {
             warn_msg(format_args!("flush did not finish in 5 seconds"));
         }

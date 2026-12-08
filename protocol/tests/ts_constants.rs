@@ -1,7 +1,9 @@
 use obsink_protocol::envelope;
 use obsink_protocol::frames::{AUDIT_FIELD_MAX, AUDIT_QUEUE_LIMIT};
 use obsink_protocol::http::{KdfParams, MAX_BLOB_BYTES};
-use obsink_protocol::routes;
+use obsink_protocol::{routes, timers};
+
+use std::time::Duration;
 
 const TS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/src/protocol-constants.ts");
 
@@ -11,6 +13,16 @@ fn constant(name: &str, value: impl std::fmt::Display) -> String {
 
 fn kdf(params: KdfParams) -> String {
     format!("{{ opslimit: {}, memlimit: {} }} as const", params.opslimit, params.memlimit)
+}
+
+fn millis(wait: Duration) -> u128 {
+    wait.as_millis()
+}
+
+fn blob_retry() -> String {
+    let waits: Vec<String> = timers::BLOB_RETRY.iter().map(|wait| millis(*wait).to_string()).collect();
+
+    format!("[{}] as const", waits.join(", "))
 }
 
 fn route_table() -> String {
@@ -47,6 +59,13 @@ fn render() -> String {
         constant("ENVELOPE_OVERHEAD", envelope::OVERHEAD),
         constant("AUDIT_QUEUE_LIMIT", AUDIT_QUEUE_LIMIT),
         constant("AUDIT_FIELD_MAX", AUDIT_FIELD_MAX),
+        constant("PING_EVERY_MS", millis(timers::PING_EVERY)),
+        constant("DEAD_AFTER_MS", millis(timers::DEAD_AFTER)),
+        constant("RETRY_BASE_MS", millis(timers::RECONNECT_BASE)),
+        constant("RETRY_CAP_MS", millis(timers::RECONNECT_CAP)),
+        constant("SELF_WRITE_TTL_MS", millis(timers::SELF_WRITE_TTL)),
+        constant("COLLISION_WAIT_MS", millis(timers::COLLISION_WAIT)),
+        constant("BLOB_RETRY_MS", blob_retry()),
         route_table(),
     ]
     .concat()

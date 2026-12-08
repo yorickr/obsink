@@ -33,6 +33,7 @@ export function signedMessage(deviceId: string, nonce: Uint8Array): Uint8Array {
   return out;
 }
 
+const REFRESH_LEAD_SECS = 60;
 const ECDSA = { name: "ECDSA", namedCurve: "P-256" } as const;
 
 /** Makes a non-extractable P-256 key and pairs it with the server. */
@@ -79,7 +80,7 @@ export abstract class Auth {
     const { session, expires } = response.json() as { session: string; expires: number };
     const left = Math.max(1, expires - Math.floor(Date.now() / 1000));
 
-    this.cached = { session, refreshAt: Date.now() + (left - Math.min(60, left / 2)) * 1000 };
+    this.cached = { session, refreshAt: Date.now() + (left - Math.min(REFRESH_LEAD_SECS, left / 2)) * 1000 };
 
     return session;
   }

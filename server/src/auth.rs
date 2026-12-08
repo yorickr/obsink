@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 pub const MAX_CHALLENGES: usize = 10_000;
 const CHALLENGE_TTL: Duration = Duration::from_secs(30);
 const JWKS_REFETCH: Duration = Duration::from_secs(60);
+const ISSUER_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_SESSION_TTL_SECS: u64 = 3600;
 
 #[derive(Clone)]
 pub struct Session {
@@ -90,7 +92,7 @@ async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, String>
 impl Oidc {
     async fn discover(config: OidcCfg) -> Result<Oidc, String> {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(ISSUER_TIMEOUT)
             .build()
             .map_err(|error| error.to_string())?;
         let url = discovery_url(&config.issuer);
@@ -181,7 +183,7 @@ impl Auth {
     /// Reads the auth settings from the environment. Refuses unsafe or empty settings.
     pub async fn from_env() -> Result<Auth, String> {
         let device_key = env("OBSINK_AUTH_DEVICE_KEY").is_none_or(|value| value != "false" && value != "0");
-        let ttl = Duration::from_secs(crate::env_num("OBSINK_SESSION_TTL_SECS", 3600u64).max(1));
+        let ttl = Duration::from_secs(crate::env_num("OBSINK_SESSION_TTL_SECS", DEFAULT_SESSION_TTL_SECS).max(1));
         let oidc = match env("OBSINK_OIDC_ISSUER") {
             None => None,
             Some(issuer) => {

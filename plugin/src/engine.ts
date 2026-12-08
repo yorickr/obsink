@@ -16,7 +16,7 @@ import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
 import { isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
-import { AUDIT_QUEUE_LIMIT, ROUTE } from "./protocol-constants";
+import { AUDIT_QUEUE_LIMIT, BLOB_RETRY_MS, COLLISION_WAIT_MS, ROUTE, SELF_WRITE_TTL_MS } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
@@ -27,7 +27,15 @@ const CONFLICT_GONE = "conflict is gone";
 const BUNDLE_FAILED = "plugin bundle failed";
 const DOWNLOAD_FAILED = "blob download failed";
 
-const BLOB_RETRY_MS = [5000, 30000, 120000, 300000];
+const EVICT_TICK_MS = 5000;
+const EVICT_IDLE_MS = 30_000;
+const LOCAL_QUIET_MS = 150;
+const PLUGIN_QUIET_MS = 3000;
+const RECONCILE_DEBOUNCE_MS = 60;
+const NEW_DOC_RECONCILE_MS = 1500;
+const COLLISION_RETRY_SLACK_MS = 50;
+const BUNDLE_DEBOUNCE_MS = 300;
+const COMPACT_WAIT_POLL_MS = 10;
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
 export type StatusReason = "login-required" | "auth-failed" | "mass-delete";
@@ -600,7 +608,7 @@ export class SyncEngine {
 
     if (this.indexRev > 0) this.ready = true;
 
-    this.evictTimer = setInterval(() => this.background("evict", this.evictIdle()), 5000);
+    this.evictTimer = setInterval(() => this.background("evict", this.evictIdle()), EVICT_TICK_MS);
     this.transport.start();
 
     if (this.ready) this.background("scan", this.scan());
@@ -762,11 +770,11 @@ export class SyncEngine {
   }
 
   private tag(path: string, content: string): void {
-    this.tags.set(path, { hash: fastHash(content), until: Date.now() + 3000 });
+    this.tags.set(path, { hash: fastHash(content), until: Date.now() + SELF_WRITE_TTL_MS });
   }
 
   private selfOp(opKey: string): void {
-    this.selfOps.set(opKey, Date.now() + 3000);
+    this.selfOps.set(opKey, Date.now() + SELF_WRITE_TTL_MS);
   }
 
   private consumeSelfOp(opKey: string): boolean {
@@ -820,7 +828,7 @@ export class SyncEngine {
   }
 
   private async evictIdle(): Promise<void> {
-    const limit = this.o.evictMs ?? 30000;
+    const limit = this.o.evictMs ?? EVICT_IDLE_MS;
 
     for (const docState of [...this.docs.values()]) {
       if (docState.bound || Date.now() - docState.last < limit || this.locks.has(docState.id) || this.timers.has("r:" + docState.id)) continue;
@@ -1044,7 +1052,7 @@ export class SyncEngine {
     if (!fileRecord || fileRecord.deleted) return;
 
     if (seq === 0 && !this.lastHash.has(doc)) {
-      this.startTimer("s:" + doc, 1500, () => this.background("reconcile " + this.pathOf(doc), this.reconcile(doc)));
+      this.startTimer("s:" + doc, NEW_DOC_RECONCILE_MS, () => this.background("reconcile " + this.pathOf(doc), this.reconcile(doc)));
     } else if (was || !this.lastHash.has(doc)) {
       await this.reconcile(doc);
     }
@@ -1400,13 +1408,13 @@ export class SyncEngine {
 
   /** Waits for the other file to finish loading. After the wait, both files stay. */
   private waitForDecision(cur: FileRec, otherId: string): "hold" | "split" {
-    const wait = this.o.collisionWaitMs ?? 30000;
+    const wait = this.o.collisionWaitMs ?? COLLISION_WAIT_MS;
     let since = this.collisionSince.get(cur.file);
 
     if (since === undefined) {
       since = Date.now();
       this.collisionSince.set(cur.file, since);
-      this.startTimer("c:" + cur.file, wait + 50, () => this.retryCollision(otherId));
+      this.startTimer("c:" + cur.file, wait + COLLISION_RETRY_SLACK_MS, () => this.retryCollision(otherId));
     }
 
     if (Date.now() - since >= wait) return "split";
@@ -2215,7 +2223,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(pendingKey);
         this.background("local change " + path, this.localChanged(path));
-      }, pluginFileOf(path) ? (this.o.pluginQuietMs ?? 3000) : (this.o.quietMs ?? 150)),
+      }, pluginFileOf(path) ? (this.o.pluginQuietMs ?? PLUGIN_QUIET_MS) : (this.o.quietMs ?? LOCAL_QUIET_MS)),
     );
   }
 
@@ -2635,7 +2643,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(reconcileKey);
         this.background("reconcile " + this.pathOf(id), this.reconcile(id));
-      }, 60),
+      }, RECONCILE_DEBOUNCE_MS),
     );
   }
 
@@ -3019,7 +3027,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(bundleKey);
         this.background("plugin bundle " + id, this.lock("bundle:" + id, () => this.applyBundle(id)));
-      }, 300),
+      }, BUNDLE_DEBOUNCE_MS),
     );
   }
 
@@ -3034,7 +3042,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(uploadKey);
         this.background("plugin upload " + id, this.uploadBundle(id));
-      }, this.o.pluginQuietMs ?? 3000),
+      }, this.o.pluginQuietMs ?? PLUGIN_QUIET_MS),
     );
   }
 
@@ -3390,7 +3398,7 @@ export class SyncEngine {
     this.maybeCompact(docState);
     this.o.compactAfter = saved;
 
-    while (this.compacting.has(fileRecord.file)) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (this.compacting.has(fileRecord.file)) await new Promise((resolve) => setTimeout(resolve, COMPACT_WAIT_POLL_MS));
 
     return true;
   }

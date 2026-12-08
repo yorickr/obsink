@@ -10,6 +10,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::engine::FsEvent;
 use crate::fs::{IGNORE_FILE, Root};
 
+const DEBOUNCE: Duration = Duration::from_millis(300);
+
 pub type Handle = Debouncer<RecommendedWatcher, RecommendedCache>;
 
 fn skip_dir(rel: &str) -> bool {
@@ -62,7 +64,7 @@ fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -
 pub fn start(root: Arc<Root>, sender: UnboundedSender<FsEvent>) -> Result<Handle> {
     let res_two = root.clone();
     let mut deb = new_debouncer(
-        Duration::from_millis(300),
+        DEBOUNCE,
         None,
         move |outcome: DebounceEventResult| match outcome {
             Ok(events) => {

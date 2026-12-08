@@ -20,6 +20,13 @@ use crate::config::{Config, DEVICE_KEY, OidcCfg, Pairing, REFRESH_TOKEN};
 use crate::engine::Fatal;
 use crate::transport::{b64d, b64e};
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A new session starts this long before the old one ends.
+const REFRESH_LEAD_SECS: u64 = 60;
+const DEVICE_POLL_SECS: u64 = 5;
+const DEVICE_CODE_TTL_SECS: u64 = 600;
+const CALLBACK_WAIT: Duration = Duration::from_secs(600);
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub token: String,
@@ -31,7 +38,7 @@ pub struct Session {
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent("obsink")
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .expect("http client")
 }
@@ -62,7 +69,7 @@ pub async fn server_login(http: &reqwest::Client, server: &str, body: LoginReq) 
         expires,
     } = response.json().await?;
     let left = (expires - now_secs()).max(1) as u64;
-    let refresh_in = left - (left / 2).min(60);
+    let refresh_in = left - (left / 2).min(REFRESH_LEAD_SECS);
     Ok(Session {
         token,
         expires,
@@ -272,9 +279,9 @@ async fn device_grant(
     if let Some(full) = doc["verification_uri_complete"].as_str() {
         eprintln!("Or open {full}");
     }
-    let mut interval = doc["interval"].as_u64().unwrap_or(5);
+    let mut interval = doc["interval"].as_u64().unwrap_or(DEVICE_POLL_SECS);
     let deadline =
-        tokio::time::Instant::now() + Duration::from_secs(doc["expires_in"].as_u64().unwrap_or(600));
+        tokio::time::Instant::now() + Duration::from_secs(doc["expires_in"].as_u64().unwrap_or(DEVICE_CODE_TTL_SECS));
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(interval)).await;
         let form = [
@@ -373,7 +380,7 @@ async fn pkce_loopback(
     )?;
     eprintln!("Open this URL to log in:\n{url}");
     open_browser(url.as_str());
-    let code = tokio::time::timeout(Duration::from_secs(600), await_callback(&listener, &oauth_state))
+    let code = tokio::time::timeout(CALLBACK_WAIT, await_callback(&listener, &oauth_state))
         .await
         .map_err(|_| anyhow!("login timed out"))??;
     let form = [

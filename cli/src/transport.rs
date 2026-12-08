@@ -11,7 +11,10 @@ use futures_util::{SinkExt, StreamExt};
 use obsink_protocol::frames::{ClientMsg, Entry, ServerMsg};
 use obsink_protocol::http::{AuthConfig, KdfParams, PairReq, PairResp, VaultInfo, VaultInit};
 use obsink_protocol::routes;
+use obsink_protocol::timers::{DEAD_AFTER, PING_EVERY, RECONNECT_BASE, RECONNECT_CAP};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 pub fn b64e(raw_bytes: &[u8]) -> String {
@@ -95,7 +98,7 @@ impl Conn {
             self.waiters.lock().unwrap().remove(&id);
             bail!("offline");
         }
-        match tokio::time::timeout(Duration::from_secs(60), receiver).await {
+        match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
             Ok(Ok(message)) => Ok(message),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => {
@@ -111,7 +114,7 @@ impl Conn {
         if !self.send_raw(&ClientMsg::IndexPull { after }) {
             bail!("offline");
         }
-        match tokio::time::timeout(Duration::from_secs(60), receiver).await {
+        match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
             Ok(Ok(pulled)) => Ok(pulled),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => bail!("index pull timed out"),
@@ -134,7 +137,7 @@ impl Conn {
             self.pulls.lock().unwrap().remove(doc);
             bail!("offline");
         }
-        match tokio::time::timeout(Duration::from_secs(120), receiver).await {
+        match tokio::time::timeout(PULL_TIMEOUT, receiver).await {
             Ok(Ok(reader)) => Ok(reader),
             Ok(Err(_)) => bail!("disconnected"),
             Err(_) => {
@@ -210,13 +213,21 @@ pub fn ws_url(base: &str) -> String {
 }
 
 pub fn backoff(attempt: u32) -> Duration {
-    let base = 1000u64.saturating_mul(1u64 << attempt.min(5)).min(30_000);
+    let first = RECONNECT_BASE.as_millis() as u64;
+    let base = first
+        .saturating_mul(1u64 << attempt.min(BACKOFF_MAX_SHIFT))
+        .min(RECONNECT_CAP.as_millis() as u64);
     let jitter = rand::random::<u64>() % (base / 4 + 1);
     Duration::from_millis(base - base / 8 + jitter)
 }
 
-pub const PING_EVERY: Duration = Duration::from_secs(25);
-pub const PONG_WITHIN: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const PULL_TIMEOUT: Duration = Duration::from_secs(120);
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
+const REFRESH_RETRY: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Doublings after which the reconnect delay is at the cap.
+const BACKOFF_MAX_SHIFT: u32 = 6;
 
 fn debug_msg(args: std::fmt::Arguments) {
     tracing::debug!("{args}");
@@ -228,17 +239,17 @@ enum Exit {
 }
 
 /// One open, authenticated WebSocket with its timers.
-struct Link<'a> {
-    ws: Socket,
+struct Link<'a, S = Socket> {
+    ws: S,
     conn: Arc<Conn>,
     out_rx: mpsc::UnboundedReceiver<String>,
     refresh_at: tokio::time::Instant,
-    pong_deadline: Option<tokio::time::Instant>,
+    last_seen: tokio::time::Instant,
     auth: &'a crate::auth::Auth,
     events: &'a mpsc::UnboundedSender<Event>,
 }
 
-impl Link<'_> {
+impl<T: AsyncRead + AsyncWrite + Unpin> Link<'_, WebSocketStream<T>> {
     async fn send_text(&mut self, frame_text: String) -> Result<(), String> {
         self.ws
             .send(Message::text(frame_text))
@@ -247,7 +258,7 @@ impl Link<'_> {
     }
 
     async fn refresh(&mut self) -> Result<(), String> {
-        match tokio::time::timeout(Duration::from_secs(20), self.auth.fresh()).await {
+        match tokio::time::timeout(REFRESH_TIMEOUT, self.auth.fresh()).await {
             Ok(Ok(session)) => {
                 self.refresh_at = session.refresh_at;
                 let message = ClientMsg::Reauth {
@@ -261,7 +272,7 @@ impl Link<'_> {
                     Ok(result) => format!("{:#}", result.unwrap_err()),
                 };
                 tracing::warn!("session refresh failed: {reason}");
-                self.refresh_at = tokio::time::Instant::now() + Duration::from_secs(5);
+                self.refresh_at = tokio::time::Instant::now() + REFRESH_RETRY;
                 Ok(())
             }
         }
@@ -269,7 +280,7 @@ impl Link<'_> {
 
     fn on_text(&mut self, frame_text: &str) {
         match serde_json::from_str::<ServerMsg>(frame_text) {
-            Ok(ServerMsg::Pong) => self.pong_deadline = None,
+            Ok(ServerMsg::Pong) => {}
             Ok(ServerMsg::Reauthed { .. }) => debug_msg(format_args!("session refreshed")),
             Ok(message) => {
                 if let Some(message) = self.conn.route(message) {
@@ -284,6 +295,9 @@ impl Link<'_> {
         &mut self,
         incoming: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
     ) -> Result<(), String> {
+        if matches!(incoming, Some(Ok(_))) {
+            self.last_seen = tokio::time::Instant::now();
+        }
         match incoming {
             Some(Ok(Message::Text(frame_text))) => {
                 self.on_text(&frame_text);
@@ -298,19 +312,10 @@ impl Link<'_> {
     async fn run(&mut self, stop: &mut tokio::sync::watch::Receiver<bool>) -> Exit {
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
         loop {
-            let deadline = async {
-                match self.pong_deadline {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending::<()>().await,
-                }
-            };
             let step = tokio::select! {
                 _ = stop.changed() => return Exit::Stopped,
-                _ = ping.tick() => {
-                    self.pong_deadline.get_or_insert(tokio::time::Instant::now() + PONG_WITHIN);
-                    self.send_text(serde_json::to_string(&ClientMsg::Ping).unwrap()).await
-                }
-                _ = deadline => Err("no pong".to_string()),
+                _ = ping.tick() => self.send_text(serde_json::to_string(&ClientMsg::Ping).unwrap()).await,
+                _ = tokio::time::sleep_until(self.last_seen + DEAD_AFTER) => Err("no message from server".to_string()),
                 _ = tokio::time::sleep_until(self.refresh_at) => self.refresh().await,
                 out = self.out_rx.recv() => match out {
                     Some(frame_text) => self.send_text(frame_text).await,
@@ -341,7 +346,7 @@ async fn serve_link(
         conn: connection.clone(),
         out_rx,
         refresh_at,
-        pong_deadline: None,
+        last_seen: tokio::time::Instant::now(),
         auth,
         events,
     };
@@ -415,7 +420,7 @@ async fn connect_and_auth(
         auth.session().await?
     };
     let (mut ws, _) = tokio::time::timeout(
-        Duration::from_secs(10),
+        HANDSHAKE_TIMEOUT,
         tokio_tungstenite::connect_async(url),
     )
     .await
@@ -424,7 +429,7 @@ async fn connect_and_auth(
         session: logged_in.token,
     })?))
     .await?;
-    let welcome = tokio::time::timeout(Duration::from_secs(10), async {
+    let welcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         while let Some(message) = ws.next().await {
             if let Message::Text(frame_text) = message? {
                 return Ok::<_, anyhow::Error>(serde_json::from_str::<ServerMsg>(&frame_text)?);
@@ -623,6 +628,8 @@ fn blob_len(response: &reqwest::Response) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Config, Pairing};
+    use tokio_tungstenite::tungstenite::protocol::Role;
 
     #[test]
     fn urls_and_backoff() {
@@ -631,11 +638,58 @@ mod tests {
         for a in 0..10 {
             let d = backoff(a);
             assert!(
-                d >= Duration::from_millis(800) && d <= Duration::from_millis(37_500),
+                d >= Duration::from_millis(437) && d <= Duration::from_millis(33_750),
                 "{d:?}"
             );
         }
-        assert!(backoff(0) < Duration::from_millis(1600));
+        assert!(backoff(0) < Duration::from_millis(600));
+        assert!(backoff(6) >= Duration::from_millis(26_250));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn link_closes_only_after_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new(Some(dir.path().to_path_buf()));
+        config
+            .save_pairing(&Pairing {
+                server: "http://h".into(),
+                device_id: "d".into(),
+                device_name: "d".into(),
+                method: "device_key".into(),
+                oidc: None,
+            })
+            .unwrap();
+        let auth = crate::auth::Auth::load(&config).unwrap();
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        let (events, _events_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (_stop_tx, mut stop) = tokio::sync::watch::channel(false);
+        let start = tokio::time::Instant::now();
+        let mut link = Link {
+            ws: client,
+            conn: Arc::new(Conn::new(out_tx)),
+            out_rx,
+            refresh_at: start + Duration::from_secs(3600),
+            last_seen: start,
+            auth: &auth,
+            events: &events,
+        };
+        let almost = DEAD_AFTER - Duration::from_secs(1);
+        let peer = async {
+            for _ in 0..3 {
+                tokio::time::sleep(almost).await;
+                server.send(Message::text(r#"{"t":"pong"}"#)).await.unwrap();
+            }
+            std::future::pending::<()>().await
+        };
+        let exit = tokio::select! {
+            exit = link.run(&mut stop) => exit,
+            () = peer => unreachable!(),
+        };
+        assert!(matches!(exit, Exit::Lost(reason) if reason == "no message from server"));
+        assert_eq!(start.elapsed().as_secs(), (almost * 3 + DEAD_AFTER).as_secs());
     }
 
     #[tokio::test]
