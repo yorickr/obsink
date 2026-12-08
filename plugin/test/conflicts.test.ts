@@ -105,7 +105,8 @@ describe("path conflicts", () => {
   async function renameThenClash(path: string, to: string, textB: string, text = '{"a": 1}\n') {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite(path, text);
-    await waitFor(() => b.fs.text(path) !== undefined, "file on B");
+    const squeezed = (t: string | undefined) => t?.replace(/\s/g, "");
+    await waitFor(() => squeezed(b.fs.text(path)) === squeezed(text), "file on B");
     a.engine.pause();
     b.engine.pause();
     await settle(200);
