@@ -21,7 +21,9 @@ serde_json = { version = "1.0.154", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 
 [dev-dependencies]
+proc-macro2 = "1.0.107"
 serde_json = "1.0.154"
+syn = "3.0.10"
 
 [lints]
 workspace = true

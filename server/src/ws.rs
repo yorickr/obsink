@@ -23,6 +23,7 @@ use tungstenite::error::CapacityError;
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
 const MAX_QUEUED_EVENTS: usize = 1000;
+const BAD_DOC_ID: &str = "bad doc id";
 
 #[derive(Clone)]
 struct Outbox {
@@ -341,7 +342,7 @@ fn handle_blob_versions(context: &Ctx, id: String, file: String) {
 
 fn handle_pull(context: &Ctx, doc: String, after: i64) {
     if !is_hex(&doc, FILE_ID_HEX) {
-        return err(context.sender, "", "bad doc id");
+        return err(context.sender, "", BAD_DOC_ID);
     }
     let pulled = context.app_state.db.pull(&doc, after);
     if let Some((upto, data)) = pulled.snapshot {
@@ -369,7 +370,7 @@ fn handle_pull(context: &Ctx, doc: String, after: i64) {
 
 fn handle_push(context: &Ctx, id: String, doc: String, data: String) {
     if !is_hex(&doc, FILE_ID_HEX) {
-        return err(context.sender, &id, "bad doc id");
+        return err(context.sender, &id, BAD_DOC_ID);
     }
     let Some(update_bytes) = decode(context.sender, &id, &data) else {
         return;
@@ -401,7 +402,7 @@ fn handle_push(context: &Ctx, id: String, doc: String, data: String) {
 
 fn handle_snapshot(context: &Ctx, id: String, doc: String, upto: i64, data: String) {
     if !is_hex(&doc, FILE_ID_HEX) {
-        return err(context.sender, &id, "bad doc id");
+        return err(context.sender, &id, BAD_DOC_ID);
     }
     let Some(snapshot_bytes) = decode(context.sender, &id, &data) else {
         return;

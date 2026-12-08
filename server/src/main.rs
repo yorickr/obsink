@@ -277,6 +277,10 @@ fn fail(message: &str, code: i32) -> ! {
     std::process::exit(code);
 }
 
+fn fail_error(error: &dyn std::fmt::Display) -> ! {
+    fail(&format!("error: {error}"), 1)
+}
+
 fn run_restore(config: &Config, args: &[String]) {
     if let [cmd, dir] = args
         .iter()
@@ -287,7 +291,7 @@ fn run_restore(config: &Config, args: &[String]) {
     {
         match restore(&config.data, std::path::Path::new(dir)) {
             Ok(epoch) => println!("restored, new epoch {epoch}"),
-            Err(error) => fail(&format!("error: {error}"), 1),
+            Err(error) => fail_error(&error),
         }
         std::process::exit(0);
     }
@@ -317,7 +321,7 @@ fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
         }
         ["backup", dest] => match backup(db, &config.data, std::path::Path::new(dest)) {
             Ok(count) => println!("backup done, {count} blobs copied"),
-            Err(error) => fail(&format!("error: {error}"), 1),
+            Err(error) => fail_error(&error),
         },
         ["audit"] => print_audit(db, 0),
         ["audit", "--since", dur] => match parse_duration(dur) {
@@ -368,7 +372,7 @@ async fn main() {
     }
     let auth = match auth::Auth::from_env().await {
         Ok(loaded) => loaded,
-        Err(error) => fail(&format!("error: {error}"), 1),
+        Err(error) => fail_error(&error),
     };
     if auth.device_key {
         println!(

@@ -194,6 +194,12 @@ struct DlFail {
     next: Instant,
 }
 
+const INVALID_PATH: &str = "invalid path";
+
+fn unexpected_reply(reply: &ServerMsg) -> anyhow::Error {
+    anyhow!("unexpected reply: {reply:?}")
+}
+
 const BLOB_RETRY: [u64; 4] = [5, 30, 120, 300];
 
 enum OldCopy {
@@ -3186,7 +3192,7 @@ impl Engine {
     // ---------- history and restore ----------
 
     fn doc_for_path(&self, path: &str) -> Result<(String, Format)> {
-        let n = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
+        let n = normalize_path(path).map_err(|_| anyhow!(INVALID_PATH))?;
         let file_record = self
             .rec_by_path(&n)
             .filter(|candidate| !candidate.deleted && candidate.ftype.is_doc())
@@ -3198,7 +3204,7 @@ impl Engine {
         match action {
             Action::RestoreDeleted { path } => self.restore_deleted(&path).await?,
             Action::Restore { path, upto } => {
-                let n = normalize_path(&path).map_err(|_| anyhow!("invalid path"))?;
+                let n = normalize_path(&path).map_err(|_| anyhow!(INVALID_PATH))?;
                 if self
                     .rec_by_path(&n)
                     .is_some_and(|file_record| !file_record.deleted && !file_record.ftype.is_doc())
@@ -3308,7 +3314,7 @@ impl Engine {
     }
 
     fn find_deleted_id(&self, path: &str) -> Result<String> {
-        let normal = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
+        let normal = normalize_path(path).map_err(|_| anyhow!(INVALID_PATH))?;
         let path_key = fold_path(&normal);
         let mut found: Vec<&Rec> = self
             .files
@@ -3385,7 +3391,7 @@ impl Engine {
     }
 
     async fn resolve_conflict(&mut self, path: &str, resolve: Resolve) -> Result<()> {
-        let n = normalize_path(path).map_err(|_| anyhow!("invalid path"))?;
+        let n = normalize_path(path).map_err(|_| anyhow!(INVALID_PATH))?;
         let path_key = fold_path(&n);
         let row = self
             .store
@@ -3450,7 +3456,7 @@ impl Engine {
                 Ok(render_file(&tmp, format, None))
             }
             ServerMsg::Error { message, .. } => bail!("{message}"),
-            other => bail!("unexpected reply: {other:?}"),
+            other => Err(unexpected_reply(&other)),
         }
     }
 }
@@ -3491,7 +3497,7 @@ pub async fn blob_versions(connection: &Conn, codec: &Codec, file: &str) -> Resu
             })
             .collect()),
         ServerMsg::Error { message, .. } => bail!("{message}"),
-        other => bail!("unexpected reply: {other:?}"),
+        other => Err(unexpected_reply(&other)),
     }
 }
 
@@ -3505,6 +3511,6 @@ pub async fn list_versions(connection: &Conn, doc: &str) -> Result<Vec<VersionIn
     {
         ServerMsg::Versions { list, .. } => Ok(list),
         ServerMsg::Error { message, .. } => bail!("{message}"),
-        other => bail!("unexpected reply: {other:?}"),
+        other => Err(unexpected_reply(&other)),
     }
 }
