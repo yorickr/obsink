@@ -390,7 +390,7 @@ async fn main() {
     if auth.device_key {
         println!(
             "{}{}",
-            stdout::PAIRING_CODE,
+            stdout::pairing_code_prefix(config.pairing_ttl_secs),
             new_pairing_code(&db, config.pairing_ttl_secs)
         );
     }

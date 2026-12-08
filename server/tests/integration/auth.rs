@@ -3,9 +3,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use obsink_protocol::auth::{new_signing_key, pubkey_b64};
 use obsink_protocol::routes;
+use obsink_protocol::stdout::{pairing_code_prefix, parse_pairing_code};
 use obsink_protocol::testkit::free_port;
 use serde_json::json;
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 #[tokio::test]
@@ -206,4 +208,26 @@ async fn oldest_challenge_goes_at_the_configured_limit() {
     let second = s.challenge(&d.id).await;
     assert_eq!(s.key_login(&d.id, &d.key, &first).await.status(), 401);
     assert_eq!(s.key_login(&d.id, &d.key, &second).await.status(), 200);
+}
+
+#[test]
+fn pairing_line_shows_configured_ttl() {
+    let data = tempfile::tempdir().unwrap();
+    let mut child = Command::new(BIN)
+        .env("OBSINK_DATA", data.path())
+        .env("OBSINK_BIND", format!("127.0.0.1:{}", free_port()))
+        .env("OBSINK_PAIRING_TTL_SECS", "120")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let line = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find(|line| line.starts_with("pairing code ("));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let line = line.expect("no pairing line");
+    assert!(line.starts_with(&pairing_code_prefix(120)), "{line}");
+    assert!(parse_pairing_code(&line).is_some());
 }
