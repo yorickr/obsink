@@ -107,6 +107,7 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => p.fs.files.has("renamed.md") && !p.fs.files.has("n.md"), "rename on plugin");
     rmSync(join(cli.folder, "j.json"));
     await waitFor(() => !p.fs.files.has("j.json"), "delete on plugin");
+    await waitFor(async () => (await p.engine.auditLog()).some((e) => e.kind === "delete" && e.path === "j.json" && e.origin === "local"), "local delete from the CLI in the log");
   });
 
   it("an old copy of a note deleted by the plugin is kept and not uploaded when a CLI with no state syncs it without a terminal", async () => {

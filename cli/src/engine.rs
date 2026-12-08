@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::{Semaphore, mpsc, watch};
 use yrs::Doc;
 
-use crate::audit::{self, Fields};
+use crate::audit::{self, Fields, Origin};
 use crate::unknown::UnknownSeen;
 use crate::classify::{Classified, classify, classify_sized, format_for};
 use crate::codec::{
@@ -2138,6 +2138,7 @@ impl Engine {
                 path: Some(path),
                 doc: Some(id.to_string()),
                 message: Some("local".into()),
+                origin: Some(Origin::Local),
                 ..Fields::default()
             },
         );

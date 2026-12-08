@@ -29,6 +29,13 @@ const DOWNLOAD_FAILED = "blob download failed";
 const BLOB_RETRY_MS = [5000, 30000, 120000, 300000];
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
+export type StatusReason = "login-required" | "auth-failed" | "mass-delete";
+
+export const STATUS_TEXT: Record<StatusReason, string> = {
+  "login-required": "log in again",
+  "auth-failed": "authentication failed",
+  "mass-delete": "stopped: mass delete",
+};
 
 export type ActivityKind = "push" | "pull" | "create" | "delete" | "rename" | "conflict" | "snapshot" | "restore" | "error" | "connect" | "disconnect" | "plugin";
 
@@ -132,7 +139,7 @@ export interface EngineOptions {
   /** Asked before a scan or an index pull deletes many files. Without it, the deletes go through. */
   confirmMassDelete?: (count: number, total: number, what: "remote deletes" | "local deletes") => Promise<boolean>;
   pluginQuietMs?: number;
-  onStatus?: (s: Status, detail?: string) => void;
+  onStatus?: (s: Status, reason?: StatusReason) => void;
   onActivity?: (e: ActivityEvent) => void;
   WebSocketCtor?: typeof WebSocket;
   compactAfter?: number;
@@ -291,7 +298,7 @@ export class SyncEngine {
     this.transport = new Transport({
       url,
       auth: opts.auth,
-      onLoginRequired: () => this.setStatus("error", "log in again"),
+      onLoginRequired: () => this.setStatus("error", "login-required"),
       WebSocketCtor: opts.WebSocketCtor,
       onMessage: (serverMessage) => {
         if (serverMessage.t === "ready" && typeof serverMessage.rev === "number") {
@@ -324,11 +331,11 @@ export class SyncEngine {
     this.o.log?.(...logArguments);
   }
 
-  private setStatus(str: Status, detail?: string): void {
-    if (str === this.status && !detail) return;
+  private setStatus(str: Status, reason?: StatusReason): void {
+    if (str === this.status && !reason) return;
 
     this.status = str;
-    this.o.onStatus?.(str, detail);
+    this.o.onStatus?.(str, reason);
   }
 
   private begin(id?: string): void {
@@ -655,7 +662,7 @@ export class SyncEngine {
 
     this.emit("disconnect");
 
-    if (!this.stopped) this.setStatus(authFailed ? "error" : "offline", authFailed ? AUTH_FAILED : undefined);
+    if (!this.stopped) this.setStatus(authFailed ? "error" : "offline", authFailed ? "auth-failed" : undefined);
   }
 
   // ---------- helpers ----------
@@ -1742,7 +1749,7 @@ export class SyncEngine {
     this.epoch++;
     this.transport.stop();
     this.failIndexWaiters();
-    this.setStatus("error", "stopped: mass delete");
+    this.setStatus("error", "mass-delete");
 
     return false;
   }
@@ -2257,7 +2264,7 @@ export class SyncEngine {
 
   private async localDeleted(fileRecord: FileRec): Promise<void> {
     this.emit("delete", { path: fileRecord.path, message: "local" });
-    this.audit("delete", { path: fileRecord.path, doc: fileRecord.file, message: "local" });
+    this.audit("delete", { path: fileRecord.path, doc: fileRecord.file, message: "local", origin: "local" });
     await this.tombstone(fileRecord);
   }
 

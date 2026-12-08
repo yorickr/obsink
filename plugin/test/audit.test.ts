@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { localDeletions, type AuditEntry } from "../src/audit";
 import { sql } from "./support/server";
 import { waitFor, settle } from "./support/client";
 import { useCluster, conflictBetween } from "./support/cluster";
@@ -6,6 +7,14 @@ import { useCluster, conflictBetween } from "./support/cluster";
 const cl = useCluster();
 
 describe("shared audit log", () => {
+  it("lists the newest local delete of each file", () => {
+    const entry = (id: number, doc: string, extra: Partial<AuditEntry>): AuditEntry => ({ id, time: id, device: "d", deviceName: "D", kind: "delete", doc, ...extra });
+    const deletions = localDeletions([entry(3, "a", { origin: "local" }), entry(2, "b", { message: "old copy of x.md" }), entry(1, "a", { origin: "local" })]);
+
+    expect([...deletions.keys()]).toEqual(["a"]);
+    expect(deletions.get("a")!.id).toBe(3);
+  });
+
   it("shows the same conflict on both devices and names the other device when the path clashed", async () => {
     const [a, b] = await cl.pairOf();
     await conflictBetween(a, b, "same.md");
@@ -39,6 +48,7 @@ describe("shared audit log", () => {
     expect(rename.deviceName).toBe("A");
     expect(rename.path).toBe("two.md");
     expect(rename.message).toBe("from one.md");
+    expect(log.find((e) => e.kind === "delete")!.origin).toBe("local");
     expect(log.filter((e) => e.kind === "delete").every((e) => e.deviceName === "A")).toBe(true);
     expect(log.filter((e) => e.kind === "rename" || e.kind === "delete").some((e) => e.deviceName === "B")).toBe(false);
   });
