@@ -13,7 +13,7 @@ import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
-import { AUDIT_QUEUE_LIMIT, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
+import { AUDIT_QUEUE_LIMIT, isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind, type AuditRow } from "./audit";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
@@ -394,15 +394,19 @@ export class SyncEngine {
   private skipUnknownType(file: string, type: string): boolean {
     if ((Object.values(FileType) as string[]).includes(type)) return false;
 
-    const message = this.unknown.note("file type", file, type);
-
-    if (message) {
-      this.log(message);
-      this.audit("error", { doc: file, message });
-      this.o.notice?.(message);
-    }
+    this.reportUnknown("file type", file, type, file);
 
     return true;
+  }
+
+  private reportUnknown(what: string, id: string, value: string, doc?: string): void {
+    const message = this.unknown.note(what, id, value);
+
+    if (!message) return;
+
+    this.log(message);
+    this.audit("error", { doc, message });
+    this.o.notice?.(message);
   }
 
   /** Queues an encrypted event for the shared audit log. A failure never blocks sync. */
@@ -438,7 +442,15 @@ export class SyncEngine {
 
     if (auditReply.t !== "audit") throw new Error(auditReply.message ?? "audit pull failed");
 
-    return openAudit(this.o.codec, auditReply.rows, auditReply.devices).reverse();
+    const rows = (auditReply.rows as AuditRow[]).filter((row) => {
+      if (isKnownKind(row.kind)) return true;
+
+      this.reportUnknown("audit kind", String(row.id), row.kind);
+
+      return false;
+    });
+
+    return openAudit(this.o.codec, rows, auditReply.devices).reverse();
   }
 
   private pathOf(id: string): string {

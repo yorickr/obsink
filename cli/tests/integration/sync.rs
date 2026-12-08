@@ -338,6 +338,9 @@ fn log_shows_a_conflict_with_the_device_and_the_other_device() {
     }
     let bad = a.cmd().args(["log", "--since", "soon"]).output().unwrap();
     assert_eq!(bad.status.code(), Some(2));
+    let bogus = a.cmd().args(["log", "--kind", "bogus"]).output().unwrap();
+    assert!(!bogus.status.success());
+    assert!(bogus.stdout.is_empty());
 }
 
 #[test]
@@ -815,4 +818,26 @@ fn entry_with_an_unknown_type_is_skipped_and_reported_once() {
     let out = b.cmd().args(["log", "--kind", "error"]).output().unwrap();
     let log = String::from_utf8_lossy(&out.stdout);
     assert_eq!(log.matches("unknown file type \"folder\"").count(), 1, "{log}");
+}
+
+#[test]
+fn log_skips_and_reports_a_row_of_an_unknown_kind() {
+    let (server, a, _b) = pair();
+    a.write("good.md", "good");
+    a.once();
+    let db = rusqlite::Connection::open(server.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO audit(time, device, kind) VALUES(strftime('%s','now'), 'dev', 'bogus')",
+        [],
+    )
+    .unwrap();
+    let out = a.cmd().arg("log").output().unwrap();
+    assert!(out.status.success());
+    let log = String::from_utf8_lossy(&out.stdout);
+    assert!(log.contains("  push  "), "{log}");
+    assert!(!log.contains("bogus"), "{log}");
+    let errors: i64 = db
+        .query_row("SELECT COUNT(*) FROM audit WHERE kind = 'error'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(errors, 1);
 }

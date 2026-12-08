@@ -1,3 +1,4 @@
+use obsink_protocol::frames::AuditKind;
 use crate::AppState;
 use crate::auth::authed;
 use axum::Json;
@@ -39,7 +40,7 @@ pub async fn pair(State(app_state): Shared, Json(req): Json<PairReq>) -> Respons
     }
     let id = hex::encode(random::<[u8; 8]>());
     app_state.db.add_device(&id, &req.name, &req.pubkey, now_secs());
-    app_state.audit(&id, "pair", None, None, None);
+    app_state.audit(&id, AuditKind::Pair, None, None, None);
     Json(PairResp { device_id: id }).into_response()
 }
 
@@ -165,7 +166,7 @@ pub async fn blob_put(
     }
     app_state.audit(
         &sess.device,
-        "blob_put",
+        AuditKind::BlobPut,
         Some(&content_hash),
         None,
         Some(body.len() as i64),

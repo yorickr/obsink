@@ -9,7 +9,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use crate::auth::Session;
 use obsink_protocol::frames::{
-    AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, BlobVersionInfo, ClientMsg, Entry, RejectReason, ServerMsg,
+    AUDIT_PAYLOAD_MAX, AuditKind, BlobVersionInfo, ClientMsg, Entry, RejectReason, ServerMsg,
 };
 use obsink_protocol::ids::{FILE_ID_HEX, is_hex, valid_entry};
 use obsink_protocol::time::now_secs;
@@ -174,7 +174,7 @@ fn handle_text(
                 true
             }
             _ => {
-                app_state.audit(context.device, "reauth_fail", None, None, None);
+                app_state.audit(context.device, AuditKind::ReauthFail, None, None, None);
                 false
             }
         },
@@ -209,7 +209,7 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
     let writer = spawn_writer(sink, receiver, queued);
     let forwarder = spawn_forwarder(app_state.tx.subscribe(), sender.clone(), connection);
 
-    app_state.audit(&device, "connect", None, None, None);
+    app_state.audit(&device, AuditKind::Connect, None, None, None);
     send(
         &sender,
         &ServerMsg::Ready {
@@ -233,7 +233,7 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
             Some(Ok(Message::Text(frame_text))) => frame_text,
             Some(Err(error)) => {
                 if is_oversize_error(error) {
-                    app_state.audit(&device, "oversize", None, None, None);
+                    app_state.audit(&device, AuditKind::Oversize, None, None, None);
                 }
                 break;
             }
@@ -244,7 +244,7 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
             break;
         }
     }
-    app_state.audit(&device, "disconnect", None, None, None);
+    app_state.audit(&device, AuditKind::Disconnect, None, None, None);
     forwarder.abort();
     drop(sender);
     let _ = writer.await;
@@ -378,7 +378,7 @@ fn handle_push(context: &Ctx, id: String, doc: String, data: String) {
     let seq = context.app_state.db.push_update(&doc, &update_bytes, now_secs());
     context.app_state.audit(
         context.device,
-        "push",
+        AuditKind::Push,
         Some(&doc),
         Some(seq),
         Some(update_bytes.len() as i64),
@@ -418,7 +418,7 @@ fn handle_snapshot(context: &Ctx, id: String, doc: String, upto: i64, data: Stri
         Ok(()) => {
             context.app_state.audit(
                 context.device,
-                "snapshot",
+                AuditKind::Snapshot,
                 Some(&doc),
                 Some(upto),
                 Some(snapshot_bytes.len() as i64),
@@ -448,7 +448,7 @@ fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
         Ok(stored) => {
             let rev = stored.rev;
             context.app_state
-                .audit(context.device, "index_put", Some(&stored.file), rev, None);
+                .audit(context.device, AuditKind::IndexPut, Some(&stored.file), rev, None);
             let _ = context.app_state.tx.send(Arc::new(Event::Index {
                 origin: context.conn,
                 entry: stored,
@@ -465,7 +465,7 @@ fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
         }
         Err(PutError::Conflict(file)) => {
             context.app_state
-                .audit(context.device, "path_conflict", Some(&entry.file), None, None);
+                .audit(context.device, AuditKind::PathConflict, Some(&entry.file), None, None);
             send(
                 context.sender,
                 &ServerMsg::Reject {
@@ -479,8 +479,8 @@ fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
     }
 }
 
-fn handle_audit_put(context: &Ctx, id: String, kind: String, payload: String) {
-    if !AUDIT_CLIENT_KINDS.contains(&kind.as_str()) {
+fn handle_audit_put(context: &Ctx, id: String, kind: AuditKind, payload: String) {
+    if !kind.is_client() {
         return err(context.sender, &id, "bad audit kind");
     }
     let Some(payload_bytes) = decode(context.sender, &id, &payload) else {
@@ -490,7 +490,7 @@ fn handle_audit_put(context: &Ctx, id: String, kind: String, payload: String) {
         return err(context.sender, &id, "audit payload too large");
     }
     context.app_state
-        .audit_row(context.device, &kind, None, None, None, Some(&payload_bytes));
+        .audit_row(context.device, kind, None, None, None, Some(&payload_bytes));
     send(
         context.sender,
         &ServerMsg::Ack {

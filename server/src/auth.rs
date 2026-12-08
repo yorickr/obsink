@@ -1,3 +1,4 @@
+use obsink_protocol::frames::AuditKind;
 use crate::AppState;
 use crate::db::Db;
 use axum::Json;
@@ -266,25 +267,25 @@ impl Auth {
         device_id: &str,
         nonce: &str,
         sig: &str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), AuditKind> {
         let entry = self.challenges.lock().unwrap().remove(nonce);
         let Some((dev, exp)) = entry else {
-            return Err("nonce_reuse");
+            return Err(AuditKind::NonceReuse);
         };
         if exp <= Instant::now() || dev != device_id {
-            return Err("auth_fail");
+            return Err(AuditKind::AuthFail);
         }
         let Some(verify_key) = db.device_pubkey(device_id).and_then(|path| parse_pubkey(&path)) else {
-            return Err("auth_fail");
+            return Err(AuditKind::AuthFail);
         };
         let (Ok(nonce), Ok(sig)) = (B64.decode(nonce), B64.decode(sig)) else {
-            return Err("auth_fail");
+            return Err(AuditKind::AuthFail);
         };
         let Ok(sig) = Signature::from_slice(&sig) else {
-            return Err("auth_fail");
+            return Err(AuditKind::AuthFail);
         };
         verify_key.verify(&signed_message(device_id, &nonce), &sig)
-            .map_err(|_| "auth_fail")
+            .map_err(|_| AuditKind::AuthFail)
     }
 }
 
@@ -340,7 +341,7 @@ pub async fn login(State(app_state): Shared, Json(req): Json<LoginReq>) -> Respo
             let verdict = if provider.device_key {
                 provider.check_device_key(&app_state.db, &device_id, &nonce, &sig)
             } else {
-                Err("auth_fail")
+                Err(AuditKind::AuthFail)
             };
             match verdict {
                 Ok(()) => Some((device_id, "device_key")),
@@ -367,7 +368,7 @@ pub async fn login(State(app_state): Shared, Json(req): Json<LoginReq>) -> Respo
     };
     match ok {
         Some((device, method)) => {
-            app_state.audit(&device, "auth_ok", None, None, None);
+            app_state.audit(&device, AuditKind::AuthOk, None, None, None);
             let (session, expires) = provider.issue(device, method);
             Json(LoginResp { expires, session }).into_response()
         }

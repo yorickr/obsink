@@ -23,3 +23,20 @@ describe("an index entry with an unknown file type", () => {
     await waitFor(async () => (await errors()).length === 1, "audit row");
   });
 });
+
+describe("an audit row with an unknown kind", () => {
+  it("is skipped, with one audit error row and one notice, and the other rows show", async () => {
+    const a = await cl.client("A");
+    a.fs.userWrite("good.md", "good");
+    await waitFor(() => indexed(a, "good.md"), "good indexed");
+    sql(cl.server, "INSERT INTO audit(time, device, kind) VALUES(strftime('%s','now'), 'dev', 'bogus')");
+
+    const first = await a.engine.auditLog();
+
+    expect(first.some((entry) => entry.kind === "index_put")).toBe(true);
+    expect(first.some((entry) => entry.kind === "bogus")).toBe(false);
+    expect(a.notices).toEqual([expect.stringContaining('unknown audit kind "bogus"')]);
+    await waitFor(async () => (await a.engine.auditLog()).filter((entry) => entry.kind === "error").length === 1, "audit row");
+    expect(a.notices).toHaveLength(1);
+  });
+});

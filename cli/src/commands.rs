@@ -15,10 +15,11 @@ use crate::crypto::{Codec, derive_master_key, random_salt};
 use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, Resolve, blob_versions, fatal, list_versions};
 use crate::fs::Root;
 use crate::store::Store;
+use crate::unknown::UnknownSeen;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
 use crate::{paths, watcher};
 use obsink_protocol::auth::{new_signing_key, pubkey_b64};
-use obsink_protocol::frames::{ClientMsg, ServerMsg};
+use obsink_protocol::frames::{AuditKind, AuditRow, ClientMsg, RowKind, ServerMsg};
 use obsink_protocol::http::{KdfParams, LoginReq, VaultInfo};
 use obsink_protocol::ids::FileType;
 use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
@@ -79,7 +80,7 @@ pub enum Cmd {
         device: Option<String>,
         /// Show only events of this kind
         #[arg(long)]
-        kind: Option<String>,
+        kind: Option<AuditKind>,
     },
     /// Restore a file to an earlier version
     Restore {
@@ -636,7 +637,7 @@ pub async fn log(
     config: &Config,
     since: Option<String>,
     device: Option<String>,
-    kind: Option<String>,
+    kind: Option<AuditKind>,
 ) -> Result<()> {
     let min_time = match since {
         Some(since_text) => {
@@ -657,6 +658,9 @@ pub async fn log(
             limit: 5000,
         })
         .await;
+    if let Ok(ServerMsg::Audit { rows, .. }) = &reply {
+        report_unknown_kinds(&connection, &codec, rows).await?;
+    }
     let _ = stop.send(true);
     let (rows, devices) = match reply? {
         ServerMsg::Audit { rows, devices, .. } => (rows, devices),
@@ -673,6 +677,33 @@ pub async fn log(
             continue;
         }
         println!("{}", audit::line(&audit_entry));
+    }
+    Ok(())
+}
+
+/// Writes one audit error row for each row that `log` skips.
+async fn report_unknown_kinds(connection: &Conn, codec: &Codec, rows: &[AuditRow]) -> Result<()> {
+    let mut unknown = UnknownSeen::default();
+    for row in rows {
+        let RowKind::Unknown(value) = &row.kind else {
+            continue;
+        };
+        let Some(message) = unknown.note("audit kind", &row.id.to_string(), value) else {
+            continue;
+        };
+        let fields = audit::Fields {
+            message: Some(message),
+            app: Some(format!("obsink-cli {}", env!("CARGO_PKG_VERSION"))),
+            ..Default::default()
+        };
+        let payload = audit::seal(codec, fields);
+        connection
+            .request(|id| ClientMsg::AuditPut {
+                id,
+                kind: AuditKind::Error,
+                payload,
+            })
+            .await?;
     }
     Ok(())
 }
