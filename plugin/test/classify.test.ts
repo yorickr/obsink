@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { classify } from "../src/classify";
 
-const opts = { pluginSync: () => false, pluginRuns: () => false };
+const opts = { configDir: ".obsidian", pluginSync: () => false, pluginRuns: () => false };
 
 describe("classify", () => {
   it.each([
@@ -15,5 +15,15 @@ describe("classify", () => {
     [".obsidian/cache/x", null],
   ])("classifies %s", (path, expected) => {
     expect(classify(path, opts)).toEqual(expected);
+  });
+
+  it.each([
+    ["config/app.json", { type: "config", format: "json" }],
+    [".obsidian/app.json", null],
+    ["config/community-plugins.json", null],
+    [".trash/a.md", null],
+    ["a/.git/x", null],
+  ])("classifies %s with the config folder `config`", (path, expected) => {
+    expect(classify(path, { ...opts, configDir: "config" })).toEqual(expected);
   });
 });

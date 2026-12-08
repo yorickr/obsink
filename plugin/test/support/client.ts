@@ -11,7 +11,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "../../src/store";
 import type { Codec } from "../../src/codec";
 import { VaultSettingsStore } from "../../src/settings";
-import { runsHere, type PluginOverride } from "../../src/classify";
+import { CONFIG_DIR, runsHere, type PluginOverride } from "../../src/classify";
 import { serverBin } from "./binaries";
 import { FakeFS } from "./fs";
 import type { TestServer } from "./server";
@@ -205,7 +205,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
+    settings: () => ({ configDir: CONFIG_DIR, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
     vaultSettings,
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,

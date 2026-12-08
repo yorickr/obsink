@@ -14,7 +14,34 @@ pub struct Classified {
     pub format: Option<Format>,
 }
 
-const PER_DEVICE: [&str; 2] = [".obsidian/cache", ".obsidian/community-plugins.json"];
+/// Names in the config folder that stay on the device.
+const PER_DEVICE: [&str; 2] = ["cache", "community-plugins.json"];
+
+/// What the classification depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    pub config_dir: String,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            config_dir: CONFIG_DIR.to_string(),
+        }
+    }
+}
+
+/// The plugin IDs that run on all devices.
+pub fn shared_plugins_path(config_dir: &str) -> String {
+    format!("{config_dir}/obsink-plugins.json")
+}
+
+/// True for a path in a hidden folder, or a hidden file. The config folder at the top level is not hidden.
+pub fn hidden_skipped(path: &str, rules: &Rules) -> bool {
+    path.split('/')
+        .enumerate()
+        .any(|(i, segment)| segment.starts_with('.') && !(i == 0 && segment == rules.config_dir))
+}
 
 pub fn is_editor_temp(name: &str) -> bool {
     name == ".DS_Store"
@@ -29,18 +56,15 @@ pub fn is_editor_temp(name: &str) -> bool {
         || name == "4913"
 }
 
-pub fn classify(raw: &str) -> Option<Classified> {
+pub fn classify(raw: &str, rules: &Rules) -> Option<Classified> {
     let path = normalize_path(raw).ok()?;
     let segs: Vec<&str> = path.split('/').collect();
     let name = *segs.last()?;
-    if is_editor_temp(name) {
+    if is_editor_temp(name) || hidden_skipped(&path, rules) {
         return None;
     }
-    if segs[0] == ".obsidian" {
+    if segs.len() > 1 && segs[0] == rules.config_dir {
         return classify_config(&path, &segs);
-    }
-    if segs.iter().any(|segment| segment.starts_with('.')) {
-        return None;
     }
     Some(match ext_of(&path).as_str() {
         "md" => Classified {
@@ -67,7 +91,7 @@ pub fn classify(raw: &str) -> Option<Classified> {
 }
 
 fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
-    if PER_DEVICE.contains(&path) || path.starts_with(".obsidian/cache/") {
+    if segs.get(1) == Some(&"cache") || segs.len() == 2 && PER_DEVICE.contains(&segs[1]) {
         return None;
     }
     let ext = ext_of(path);
@@ -110,9 +134,9 @@ fn classify_config(path: &str, segs: &[&str]) -> Option<Classified> {
 }
 
 /// Type for a local file of the given size. Big text-like files become blobs.
-pub fn classify_sized(raw: &str, size: u64) -> Option<Classified> {
-    let classified = classify(raw)?;
-    if size > PLUGIN_FILE_MAX && raw.starts_with(".obsidian/plugins/") {
+pub fn classify_sized(raw: &str, size: u64, rules: &Rules) -> Option<Classified> {
+    let classified = classify(raw, rules)?;
+    if size > PLUGIN_FILE_MAX && raw.starts_with(&format!("{}/plugins/", rules.config_dir)) {
         return None;
     }
     if size > MAX_DOC_BYTES && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data)
@@ -148,54 +172,54 @@ mod tests {
 
     #[test]
     fn classifies_like_the_plugin() {
-        assert_eq!(classify("Notes/a.md").unwrap().ftype, FileType::Note);
-        assert_eq!(classify("a.canvas").unwrap().format, Some(Format::Canvas));
-        assert_eq!(classify("x.base").unwrap().format, Some(Format::Yaml));
-        assert_eq!(classify("x.JSON").unwrap().format, Some(Format::Json));
-        assert_eq!(classify("img/p.png").unwrap().ftype, FileType::Blob);
-        assert!(classify(".git/config").is_none());
-        assert!(classify("a/.hidden/b.md").is_none());
-        assert!(classify("a.md.tmp").is_none());
-        assert!(classify(".DS_Store").is_none());
-        assert!(classify("~$doc.docx").is_none());
-        assert!(classify("a.md.swp").is_none());
+        assert_eq!(classify("Notes/a.md", &Rules::default()).unwrap().ftype, FileType::Note);
+        assert_eq!(classify("a.canvas", &Rules::default()).unwrap().format, Some(Format::Canvas));
+        assert_eq!(classify("x.base", &Rules::default()).unwrap().format, Some(Format::Yaml));
+        assert_eq!(classify("x.JSON", &Rules::default()).unwrap().format, Some(Format::Json));
+        assert_eq!(classify("img/p.png", &Rules::default()).unwrap().ftype, FileType::Blob);
+        assert!(classify(".git/config", &Rules::default()).is_none());
+        assert!(classify("a/.hidden/b.md", &Rules::default()).is_none());
+        assert!(classify("a.md.tmp", &Rules::default()).is_none());
+        assert!(classify(".DS_Store", &Rules::default()).is_none());
+        assert!(classify("~$doc.docx", &Rules::default()).is_none());
+        assert!(classify("a.md.swp", &Rules::default()).is_none());
     }
 
     #[test]
     fn obsidian_rules() {
         assert_eq!(
-            classify(".obsidian/app.json").unwrap().ftype,
+            classify(".obsidian/app.json", &Rules::default()).unwrap().ftype,
             FileType::Config
         );
         assert_eq!(
-            classify(".obsidian/themes/t/theme.css").unwrap().format,
+            classify(".obsidian/themes/t/theme.css", &Rules::default()).unwrap().format,
             Some(Format::Text)
         );
         assert_eq!(
-            classify(".obsidian/snippets/a.css").unwrap().format,
+            classify(".obsidian/snippets/a.css", &Rules::default()).unwrap().format,
             Some(Format::Text)
         );
         assert_eq!(
-            classify(".obsidian/plugins/foo/data.json").unwrap().ftype,
+            classify(".obsidian/plugins/foo/data.json", &Rules::default()).unwrap().ftype,
             FileType::Config
         );
         for f in ["main.js", "manifest.json", "styles.css", "lib/x.wasm"] {
             let p = format!(".obsidian/plugins/foo/{f}");
-            assert_eq!(classify(&p).unwrap().ftype, FileType::Blob, "{p}");
+            assert_eq!(classify(&p, &Rules::default()).unwrap().ftype, FileType::Blob, "{p}");
         }
-        assert!(classify(".obsidian/plugins/foo/node_modules/a.js").is_none());
-        assert!(classify(".obsidian/plugins/foo/cache/a.bin").is_none());
-        assert!(classify(".obsidian/plugins/foo/.git/HEAD").is_none());
-        assert!(classify(".obsidian/plugins/obsink/main.js").is_none());
-        assert!(classify(".obsidian/plugins/obsink/data.json").is_none());
+        assert!(classify(".obsidian/plugins/foo/node_modules/a.js", &Rules::default()).is_none());
+        assert!(classify(".obsidian/plugins/foo/cache/a.bin", &Rules::default()).is_none());
+        assert!(classify(".obsidian/plugins/foo/.git/HEAD", &Rules::default()).is_none());
+        assert!(classify(".obsidian/plugins/obsink/main.js", &Rules::default()).is_none());
+        assert!(classify(".obsidian/plugins/obsink/data.json", &Rules::default()).is_none());
         for n in ["workspace", "workspace-mobile", "workspaces", "graph"] {
             let p = format!(".obsidian/{n}.json");
-            assert_eq!(classify(&p).unwrap().ftype, FileType::Config, "{p}");
+            assert_eq!(classify(&p, &Rules::default()).unwrap().ftype, FileType::Config, "{p}");
         }
-        assert!(classify(".obsidian/cache/x.json").is_none());
-        assert!(classify(".obsidian/community-plugins.json").is_none());
+        assert!(classify(".obsidian/cache/x.json", &Rules::default()).is_none());
+        assert!(classify(".obsidian/community-plugins.json", &Rules::default()).is_none());
         assert_eq!(
-            classify(".obsidian/obsink-plugins.json").unwrap().ftype,
+            classify(".obsidian/obsink-plugins.json", &Rules::default()).unwrap().ftype,
             FileType::Config
         );
     }
@@ -203,10 +227,22 @@ mod tests {
     #[test]
     fn big_files_are_blobs() {
         assert_eq!(
-            classify_sized("a.md", MAX_DOC_BYTES + 1).unwrap().ftype,
+            classify_sized("a.md", MAX_DOC_BYTES + 1, &Rules::default()).unwrap().ftype,
             FileType::Blob
         );
-        assert_eq!(classify_sized("a.md", 10).unwrap().ftype, FileType::Note);
-        assert!(classify_sized(".obsidian/plugins/foo/big.bin", PLUGIN_FILE_MAX + 1).is_none());
+        assert_eq!(classify_sized("a.md", 10, &Rules::default()).unwrap().ftype, FileType::Note);
+        assert!(classify_sized(".obsidian/plugins/foo/big.bin", PLUGIN_FILE_MAX + 1, &Rules::default()).is_none());
+    }
+
+    #[test]
+    fn the_config_folder_can_have_another_name() {
+        let rules = Rules {
+            config_dir: "config".to_string(),
+        };
+        assert_eq!(classify("config/app.json", &rules).unwrap().ftype, FileType::Config);
+        assert!(classify(".obsidian/app.json", &rules).is_none());
+        assert!(classify(".trash/a.md", &rules).is_none());
+        assert!(classify("a/.git/x", &rules).is_none());
+        assert!(classify("config/community-plugins.json", &rules).is_none());
     }
 }
