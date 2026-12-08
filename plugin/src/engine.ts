@@ -524,6 +524,8 @@ export class SyncEngine {
     this.dlFails.clear();
     await this.inbox.catch(() => {});
 
+    while (this.locks.size) await Promise.all(this.locks.values());
+
     for (const docState of [...this.docs.values()]) {
       docState.bound?.handle.destroy();
       await this.unload(docState);

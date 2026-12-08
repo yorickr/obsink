@@ -13,6 +13,17 @@ import { fastHash } from "../src/util";
 const cl = useCluster();
 
 describe("server restored from an old backup", () => {
+  it("finishes running file tasks before stop returns", async () => {
+    const a = await cl.client("A");
+    let done = false;
+    void (a.engine as any).lock("file", async () => {
+      await settle(200);
+      done = true;
+    });
+    await a.engine.stop();
+    expect(done).toBe(true);
+  });
+
   it("resets the docs through seq < cur, pulls the whole index again, and announces the files the backup lacks", async () => {
     const [a, b] = await cl.pairOf();
     await a.stop();
