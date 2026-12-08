@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { cliBin } from "./support/binaries";
 import { waitFor, settle, oidcLogin, indexed } from "./support/client";
 import { sql } from "./support/server";
@@ -11,6 +11,15 @@ import { useCluster, conflictBetween } from "./support/cluster";
 import { startCli } from "./support/cli";
 
 const cl = useCluster();
+
+/** The parsed JSON, or undefined while the file is missing or not complete. */
+function json(text: string | null | undefined): any {
+  try {
+    return JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+}
 
 describe("shared audit log between the CLI and the plugin engine", () => {
   it("obsink log shows a conflict that two plugin engines made, and the plugin reads an event the CLI wrote", async () => {
@@ -67,11 +76,11 @@ describe("CLI and the plugin engine", () => {
     p.fs.userWrite("img/p.png", png);
     p.fs.userWrite(".obsidian/app.json", '{"vimMode":true}');
     await waitFor(() => cli.read("Notes/a.md")?.includes("hello from plugin") === true, "note on CLI");
-    await waitFor(() => ["c.canvas", "d.json", "y.yaml", "img/p.png", ".obsidian/app.json"].every((f) => cli.exists(f) && statSync(join(cli.folder, f)).size > 0), "all files on CLI");
-    expect(JSON.parse(cli.read("c.canvas")!).nodes[0].id).toBe("n1");
-    expect(JSON.parse(cli.read("d.json")!)).toEqual({ a: 1, b: { c: [1, 2] } });
-    expect(cli.read("y.yaml")).toContain("key: value");
-    expect(readFileSync(join(cli.folder, "img/p.png"))).toEqual(Buffer.from(png));
+    await waitFor(() => json(cli.read("c.canvas"))?.nodes?.[0]?.id === "n1", "canvas on CLI");
+    await waitFor(() => isDeepStrictEqual(json(cli.read("d.json")), { a: 1, b: { c: [1, 2] } }), "json on CLI");
+    await waitFor(() => cli.read("y.yaml")?.includes("key: value") === true, "yaml on CLI");
+    await waitFor(() => cli.exists("img/p.png") && readFileSync(join(cli.folder, "img/p.png")).equals(png), "attachment on CLI");
+    await waitFor(() => json(cli.read(".obsidian/app.json"))?.vimMode === true, "config on CLI");
     p.fs.userWrite("Notes/a.md", "---\ntitle: Two\ntags: [a, b]\n---\nhello from plugin\n");
     await waitFor(() => cli.read("Notes/a.md")?.includes("title: Two") === true, "fm edit on CLI");
     p.fs.userRename("Notes/a.md", "Moved/a.md");
@@ -88,8 +97,8 @@ describe("CLI and the plugin engine", () => {
     cli.write("j.json", '{"x":1,"y":[1,2]}');
     cli.write("img/q.png", Uint8Array.from({ length: 3000 }, (_, i) => (i * 5) % 256));
     await waitFor(() => p.fs.text("n.md") === "---\ntitle: From CLI\n---\nbody\n", "note on plugin");
-    await waitFor(() => p.fs.files.has("b.canvas") && p.fs.files.has("j.json"), "files on plugin");
-    expect(JSON.parse(p.fs.text("j.json")!)).toEqual({ x: 1, y: [1, 2] });
+    await waitFor(() => json(p.fs.text("b.canvas")) !== undefined, "canvas on plugin");
+    await waitFor(() => isDeepStrictEqual(json(p.fs.text("j.json")), { x: 1, y: [1, 2] }), "json on plugin");
     await waitFor(() => p.fs.files.has("img/q.png"), "attachment on plugin");
     expect(p.fs.files.get("img/q.png")!.data.length).toBe(3000);
     cli.write("n.md", "---\ntitle: From CLI\n---\nbody changed\n");
@@ -132,7 +141,7 @@ describe("CLI and the plugin engine", () => {
     const cli = await startCli(cl, cl.master);
     const p = await cl.client("plugin");
     p.fs.userWrite("s.md", "---\ntitle: A\ntags: [x, y]\n---\nbody\n");
-    await waitFor(() => cli.exists("s.md"), "note on CLI");
+    await waitFor(() => cli.read("s.md")?.includes("body") === true, "note on CLI");
     await settle(1500);
     const writes = p.fs.writes.filter((w) => w === "s.md").length;
     await settle(1500);
