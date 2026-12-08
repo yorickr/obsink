@@ -16,6 +16,14 @@ import { AUDIT_QUEUE_LIMIT, openAudit, sealAudit, type AuditEntry, type AuditFie
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
+const UNKNOWN_FILE = "unknown file";
+const INDEX_REV_KEY = "meta:indexRev";
+const AUTH_FAILED = "authentication failed";
+const MANIFEST_FILE = "manifest.json";
+const CONFLICT_GONE = "conflict is gone";
+const BUNDLE_FAILED = "plugin bundle failed";
+const DOWNLOAD_FAILED = "blob download failed";
+
 const BLOB_RETRY_MS = [5000, 30000, 120000, 300000];
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
@@ -442,7 +450,7 @@ export class SyncEngine {
   async currentText(path: string): Promise<string> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || !fileRecord.format || fileRecord.deleted) throw new Error("unknown file");
+    if (!fileRecord || !fileRecord.format || fileRecord.deleted) throw new Error(UNKNOWN_FILE);
 
     const docState = await this.load(fileRecord.file);
 
@@ -497,7 +505,7 @@ export class SyncEngine {
   }
 
   private async loadMeta(kvStore: KV): Promise<void> {
-    this.indexRev = (await kvStore.get<number>("meta:indexRev")) ?? 0;
+    this.indexRev = (await kvStore.get<number>(INDEX_REV_KEY)) ?? 0;
     this.enrolledAt = await kvStore.get<number>("meta:enrolledAt");
 
     if (this.enrolledAt === undefined && this.indexRev === 0) {
@@ -567,13 +575,13 @@ export class SyncEngine {
     this.working.clear();
 
     if (authFailed) {
-      this.emit("error", { message: "authentication failed" });
-      this.audit("error", { message: "authentication failed" });
+      this.emit("error", { message: AUTH_FAILED });
+      this.audit("error", { message: AUTH_FAILED });
     }
 
     this.emit("disconnect");
 
-    if (!this.stopped) this.setStatus(authFailed ? "error" : "offline", authFailed ? "authentication failed" : undefined);
+    if (!this.stopped) this.setStatus(authFailed ? "error" : "offline", authFailed ? AUTH_FAILED : undefined);
   }
 
   // ---------- helpers ----------
@@ -828,7 +836,7 @@ export class SyncEngine {
 
   private async bumpIndexRev(rev: number): Promise<void> {
     this.indexRev = Math.max(this.indexRev, rev);
-    await this.o.kv.set("meta:indexRev", this.indexRev);
+    await this.o.kv.set(INDEX_REV_KEY, this.indexRev);
   }
 
   private async onIndex(indexMessage: { entries: any[]; rev: number }): Promise<void> {
@@ -989,7 +997,7 @@ export class SyncEngine {
   private async resetIndexRev(): Promise<void> {
     this.log("server index is older than this device or has a new epoch, pulling the whole index again", this.readyRev, this.indexRev);
     this.indexRev = 0;
-    await this.o.kv.set("meta:indexRev", 0);
+    await this.o.kv.set(INDEX_REV_KEY, 0);
 
     for (const fileRecord of this.files.values()) {
       fileRecord.rev = 0;
@@ -1186,10 +1194,10 @@ export class SyncEngine {
     }
 
     this.indexRev = Math.max(this.indexRev, ackRev);
-    await this.o.kv.set("meta:indexRev", this.indexRev);
+    await this.o.kv.set(INDEX_REV_KEY, this.indexRev);
     const prefix = pluginFileOf(fileRecord.path);
 
-    if (prefix?.file === "manifest.json" && !fileRecord.deleted) await this.o.kv.set("prev:" + prefix.id, ackRev);
+    if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set("prev:" + prefix.id, ackRev);
 
     if (this.pendingIdxVer.get(fileRecord.file) === ver) await this.clearPendingIndex(fileRecord.file, ackRev);
 
@@ -1428,7 +1436,7 @@ export class SyncEngine {
     const mine = this.files.get(file);
     const theirs = conflict && this.files.get(conflict.other);
 
-    if (!conflict || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    if (!conflict || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error(CONFLICT_GONE);
 
     if (conflict.kind === "blob") throw new Error("not a text conflict");
 
@@ -1440,7 +1448,7 @@ export class SyncEngine {
     const mine = this.files.get(file);
     const theirs = conflict && this.files.get(conflict.other);
 
-    if (!conflict || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error("conflict is gone");
+    if (!conflict || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error(CONFLICT_GONE);
 
     return { mine, theirs };
   }
@@ -1487,7 +1495,7 @@ export class SyncEngine {
   async resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
     const conflict = this.conflicts.get(file);
 
-    if (!conflict) throw new Error("conflict is gone");
+    if (!conflict) throw new Error(CONFLICT_GONE);
 
     const mine = this.files.get(file);
     const theirs = this.files.get(conflict.other);
@@ -1926,7 +1934,7 @@ export class SyncEngine {
     for (const fileRecord of this.files.values()) {
       const prefix = pluginFileOf(fileRecord.path);
 
-      if (!fileRecord.deleted && prefix?.file === "manifest.json") ids.add(prefix.id);
+      if (!fileRecord.deleted && prefix?.file === MANIFEST_FILE) ids.add(prefix.id);
     }
 
     return [...ids];
@@ -2051,7 +2059,7 @@ export class SyncEngine {
 
     await this.scan();
 
-    for (const id of on) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log("plugin bundle failed", id, error));
+    for (const id of on) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log(BUNDLE_FAILED, id, error));
   }
 
   notifyRenamed(from: string, to: string): void {
@@ -2736,7 +2744,7 @@ export class SyncEngine {
 
       return this.o.codec.open("blob", fileRecord.file, sealed);
     } catch (error) {
-      this.log("blob download failed", fileRecord.path, error);
+      this.log(DOWNLOAD_FAILED, fileRecord.path, error);
 
       return null;
     }
@@ -2825,7 +2833,7 @@ export class SyncEngine {
           return;
         }
 
-        void this.onRemoteBlob(cur).catch((error) => this.log("blob download failed", cur.path, error));
+        void this.onRemoteBlob(cur).catch((error) => this.log(DOWNLOAD_FAILED, cur.path, error));
       }, delay),
     );
   }
@@ -2864,10 +2872,10 @@ export class SyncEngine {
       const prefix = pluginFileOf(fileRecord.path);
 
       if (prefix) bundles.add(prefix.id);
-      else await this.onRemoteBlob(fileRecord).catch((error) => this.log("blob download failed", fileRecord.path, error));
+      else await this.onRemoteBlob(fileRecord).catch((error) => this.log(DOWNLOAD_FAILED, fileRecord.path, error));
     }
 
-    for (const id of bundles) if (alive()) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log("plugin bundle failed", id, error));
+    for (const id of bundles) if (alive()) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log(BUNDLE_FAILED, id, error));
   }
 
   // ---------- plugin bundles ----------
@@ -2882,7 +2890,7 @@ export class SyncEngine {
       bundleKey,
       setTimeout(() => {
         this.timers.delete(bundleKey);
-        void this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log("plugin bundle failed", id, error));
+        void this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log(BUNDLE_FAILED, id, error));
       }, 300),
     );
   }
@@ -2904,7 +2912,7 @@ export class SyncEngine {
 
   /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
   private async serverManifestVersion(id: string): Promise<string | null> {
-    const man = [...this.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id && pluginFileOf(fileRecord.path)!.file === "manifest.json");
+    const man = [...this.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id && pluginFileOf(fileRecord.path)!.file === MANIFEST_FILE);
 
     if (!man) return null;
 
@@ -2978,7 +2986,7 @@ export class SyncEngine {
     if (!this.o.settings().pluginRuns(id) || this.stopped) return;
 
     const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id);
-    const man = recs.find((fileRecord) => pluginFileOf(fileRecord.path)!.file === "manifest.json");
+    const man = recs.find((fileRecord) => pluginFileOf(fileRecord.path)!.file === MANIFEST_FILE);
     const todo = recs.filter((fileRecord) => this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob && !this.blobPending.has(fileRecord.file));
 
     if (!man || !todo.length) return;
@@ -3274,7 +3282,7 @@ export class SyncEngine {
   async versionText(path: string, upto: number): Promise<string> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || !fileRecord.format) throw new Error("unknown file");
+    if (!fileRecord || !fileRecord.format) throw new Error(UNKNOWN_FILE);
 
     const snapshotReply = await this.transport.request({ "t": "get_snapshot", doc: fileRecord.file, upto });
 
@@ -3293,7 +3301,7 @@ export class SyncEngine {
   async restoreVersion(path: string, upto: number): Promise<void> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || !fileRecord.format) throw new Error("unknown file");
+    if (!fileRecord || !fileRecord.format) throw new Error(UNKNOWN_FILE);
 
     const versionText = await this.versionText(path, upto);
 
@@ -3408,7 +3416,7 @@ export class SyncEngine {
   async restoreBlobVersion(path: string, rev: number): Promise<void> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || fileRecord.deleted || isDocType(fileRecord.type)) throw new Error("unknown file");
+    if (!fileRecord || fileRecord.deleted || isDocType(fileRecord.type)) throw new Error(UNKNOWN_FILE);
 
     const blobVersion = (await this.blobVersionList(fileRecord.file)).find((elem) => elem.rev === rev);
 

@@ -12,6 +12,10 @@ import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverrid
 import { PluginReloader } from "./plugins";
 import { fromHex, toHex } from "./util";
 
+const NOT_RUNNING = "Sync is not running";
+const FORGET_DEVICE = "Forget this device";
+const RESET_STATE = "Reset sync state";
+
 interface Settings {
   serverUrl: string;
   deviceName: string;
@@ -464,7 +468,7 @@ export default class LiveVaultSync extends Plugin {
   private showConflicts(): void {
     const engine = this.engine;
 
-    if (!engine) return void new Notice("Sync is not running");
+    if (!engine) return void new Notice(NOT_RUNNING);
 
     if (!engine.pendingConflicts().length) return void new Notice("No pending conflicts");
 
@@ -474,7 +478,7 @@ export default class LiveVaultSync extends Plugin {
   private showOldCopies(): void {
     const engine = this.engine;
 
-    if (!engine) return void new Notice("Sync is not running");
+    if (!engine) return void new Notice(NOT_RUNNING);
 
     if (!engine.pendingOldCopies().length) return void new Notice("No pending files");
 
@@ -504,7 +508,7 @@ export default class LiveVaultSync extends Plugin {
   private showActivity(tab: "local" | "shared" = "local"): void {
     const engine = this.engine;
 
-    if (!engine) return void new Notice("Sync is not running");
+    if (!engine) return void new Notice(NOT_RUNNING);
 
     new ActivityModal(
       this.app,
@@ -558,7 +562,7 @@ export default class LiveVaultSync extends Plugin {
   private restoreDeletedCommand(): void {
     const engine = this.engine;
 
-    if (!engine) return void new Notice("Sync is not running");
+    if (!engine) return void new Notice(NOT_RUNNING);
 
     const files = engine.listDeleted();
 
@@ -693,7 +697,7 @@ class SyncSettingTab extends PluginSettingTab {
 
   private renderForget(element: HTMLElement): void {
     new Setting(element).setName("This device").setDesc("The server refused this device.").addButton((button) =>
-      button.setButtonText("Forget this device").setWarning().onClick(async () => {
+      button.setButtonText(FORGET_DEVICE).setWarning().onClick(async () => {
         await this.plugin.forget();
         this.display();
       }),
@@ -758,11 +762,11 @@ class SyncSettingTab extends PluginSettingTab {
 
     new Setting(element).setName("Danger zone").setHeading();
     new Setting(element)
-      .setName("Reset sync state")
+      .setName(RESET_STATE)
       .setDesc("Deletes the local sync state and uploads the whole vault again. Use this after the server data was deleted. Keeps the pairing and the passphrase.")
       .addButton((button) =>
-        button.setButtonText("Reset sync state").setWarning().onClick(async () => {
-          if (!(await ask(this.app, "Delete the local sync state and upload the whole vault again?", "Reset sync state"))) return;
+        button.setButtonText(RESET_STATE).setWarning().onClick(async () => {
+          if (!(await ask(this.app, "Delete the local sync state and upload the whole vault again?", RESET_STATE))) return;
 
           try {
             await plugin.resetSyncState();
@@ -792,10 +796,10 @@ class SyncSettingTab extends PluginSettingTab {
         }),
       );
     new Setting(element)
-      .setName("Forget this device")
+      .setName(FORGET_DEVICE)
       .setDesc("Deletes the pairing and the passphrase from this device.")
       .addButton((button) =>
-        button.setButtonText("Forget this device").setWarning().onClick(async () => {
+        button.setButtonText(FORGET_DEVICE).setWarning().onClick(async () => {
           await plugin.forget();
           this.display();
         }),

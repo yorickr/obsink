@@ -3,6 +3,13 @@ import type { ActivityEvent, ConflictChoice, FileInfo, PendingConflict, SyncEngi
 import { diffLines } from "./linediff";
 import { auditText, type AuditEntry } from "./audit";
 
+const MONOSPACE_FONT = "var(--font-monospace)";
+const SMALLEST_FONT = "var(--font-smallest)";
+const ERROR_COLOR = "var(--text-error)";
+const WIDE_MODAL = "min(1000px, 95vw)";
+const RESTORE_FAILED = "Restore failed: ";
+const BUTTON_ROW_CLASS = "modal-button-container";
+
 function css(element: HTMLElement, styles: Partial<CSSStyleDeclaration>): void {
   Object.assign(element.style, styles);
 }
@@ -28,9 +35,9 @@ function eventText(activityEvent: ActivityEvent): string {
 function eventRow(parent: HTMLElement, activityEvent: ActivityEvent): HTMLElement {
   const row = parent.createDiv({ text: eventText(activityEvent) });
 
-  css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+  css(row, { fontFamily: MONOSPACE_FONT, fontSize: SMALLEST_FONT, padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
 
-  if (activityEvent.kind === "error") row.style.color = "var(--text-error)";
+  if (activityEvent.kind === "error") row.style.color = ERROR_COLOR;
 
   return row;
 }
@@ -56,7 +63,7 @@ export class ActivityModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Sync activity");
-    css(this.modalEl, { width: "min(1000px, 95vw)", maxWidth: "95vw", height: "min(800px, 90vh)", maxHeight: "90vh", display: "flex", flexDirection: "column" });
+    css(this.modalEl, { width: WIDE_MODAL, maxWidth: "95vw", height: "min(800px, 90vh)", maxHeight: "90vh", display: "flex", flexDirection: "column" });
     css(this.contentEl, { flex: "1", minHeight: "0", display: "flex", flexDirection: "column" });
     const tabs = this.contentEl.createDiv();
 
@@ -148,9 +155,9 @@ export class ActivityModal extends Modal {
         for (const entry of shown) {
           const row = element.createDiv({ text: auditText(entry) });
 
-          css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+          css(row, { fontFamily: MONOSPACE_FONT, fontSize: SMALLEST_FONT, padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
 
-          if (entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail") row.style.color = "var(--text-error)";
+          if (entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail") row.style.color = ERROR_COLOR;
         }
       },
       (error) => {
@@ -225,7 +232,7 @@ export class RestoreModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Restore file to an earlier version");
-    css(this.modalEl, { width: "min(1000px, 95vw)" });
+    css(this.modalEl, { width: WIDE_MODAL });
     const body = this.contentEl.createDiv();
 
     css(body, { display: "flex", gap: "12px", height: "60vh" });
@@ -294,7 +301,7 @@ export class RestoreModal extends Modal {
       this.diffEl?.empty();
       const element = this.diffEl?.createDiv({ text: (error as Error).message });
 
-      if (element) element.style.color = "var(--text-error)";
+      if (element) element.style.color = ERROR_COLOR;
     }
   }
 
@@ -320,7 +327,7 @@ export class RestoreModal extends Modal {
       const mark = line.op === "add" ? "+ " : line.op === "remove" ? "- " : "  ";
       const row = element.createDiv({ text: mark + line.text });
 
-      css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+      css(row, { fontFamily: MONOSPACE_FONT, fontSize: SMALLEST_FONT, whiteSpace: "pre-wrap", wordBreak: "break-all" });
 
       if (line.op === "add") row.style.background = "var(--background-modifier-success)";
 
@@ -336,7 +343,7 @@ export class RestoreModal extends Modal {
       new Notice("Restored " + this.path);
       this.close();
     } catch (error) {
-      new Notice("Restore failed: " + (error as Error).message);
+      new Notice(RESTORE_FAILED + (error as Error).message);
     }
   }
 }
@@ -400,7 +407,7 @@ export class DeletedModal extends Modal {
     label.createDiv({ text: file.path.slice(file.path.lastIndexOf("/") + 1).replace(/\.md$/, "") });
     const detail = label.createDiv();
 
-    css(detail, { color: "var(--text-muted)", fontSize: "var(--font-smallest)" });
+    css(detail, { color: "var(--text-muted)", fontSize: SMALLEST_FONT });
     const btn = row.createEl("button", { text: "Restore" });
 
     btn.addEventListener("click", () => {
@@ -412,7 +419,7 @@ export class DeletedModal extends Modal {
         },
         (error) => {
           btn.disabled = false;
-          new Notice("Restore failed: " + (error as Error).message);
+          new Notice(RESTORE_FAILED + (error as Error).message);
         },
       );
     });
@@ -493,7 +500,7 @@ export class BlobVersionsModal extends Modal {
           },
           (error) => {
             btn.disabled = false;
-            new Notice("Restore failed: " + (error as Error).message);
+            new Notice(RESTORE_FAILED + (error as Error).message);
           },
         );
       });
@@ -518,7 +525,7 @@ export class ConflictModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Sync conflicts");
-    css(this.modalEl, { width: "min(1000px, 95vw)" });
+    css(this.modalEl, { width: WIDE_MODAL });
     void this.render();
   }
 
@@ -549,7 +556,7 @@ export class ConflictModal extends Modal {
     const diffEl = element.createDiv();
 
     css(diffEl, { maxHeight: "50vh", overflow: "auto", margin: "8px 0" });
-    const row = element.createDiv({ cls: "modal-button-container" });
+    const row = element.createDiv({ cls: BUTTON_ROW_CLASS });
     const choices: [string, ConflictChoice][] = [["Keep mine", "mine"], ["Keep theirs", "theirs"], ["Keep both", "both"]];
 
     for (const [label, choice] of choices) {
@@ -589,7 +596,7 @@ export class ConflictModal extends Modal {
       const mark = line.op === "add" ? "+ " : line.op === "remove" ? "- " : "  ";
       const row = element.createDiv({ text: mark + line.text });
 
-      css(row, { fontFamily: "var(--font-monospace)", fontSize: "var(--font-smallest)", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+      css(row, { fontFamily: MONOSPACE_FONT, fontSize: SMALLEST_FONT, whiteSpace: "pre-wrap", wordBreak: "break-all" });
 
       if (line.op === "add") row.style.background = "var(--background-modifier-success)";
 
@@ -636,7 +643,7 @@ export class OldCopyModal extends Modal {
     element.createEl("p", { text: "These files have the same content as files deleted on the server. They are not synced until you choose." });
 
     for (const item of list) {
-      const row = element.createDiv({ cls: "modal-button-container" });
+      const row = element.createDiv({ cls: BUTTON_ROW_CLASS });
 
       row.createSpan({ text: item.path });
       const choices: [string, "remove" | "keep"][] = [["Remove local copy", "remove"], ["Keep and sync as new file", "keep"]];
@@ -665,7 +672,7 @@ export function ask(app: App, question: string, action: string): Promise<boolean
     const modal = new Modal(app);
 
     modal.contentEl.createEl("p", { text: question });
-    const row = modal.contentEl.createDiv({ cls: "modal-button-container" });
+    const row = modal.contentEl.createDiv({ cls: BUTTON_ROW_CLASS });
 
     row.createEl("button", { text: "Cancel" }).onclick = () => modal.close();
     const ok = row.createEl("button", { text: action, cls: "mod-warning" });
