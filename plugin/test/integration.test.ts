@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { withOidc } from "./support/issuer";
-import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed, fileId } from "./support/client";
+import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed, fileId, countingSocket } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { FakeFS } from "./support/fs";
 import { LoginRequired } from "../src/auth";
@@ -10,6 +10,22 @@ import { fastHash } from "../src/util";
 const cl = useCluster();
 
 describe("two clients and the real server", () => {
+  it("keeps its cursor when the answer of an older pull arrives after a live update", async () => {
+    const frames = countingSocket();
+    const a = await cl.client("A", { WebSocketCtor: frames.Ctor });
+    a.fs.userWrite("late.md", "text");
+    await waitFor(() => indexed(a, "late.md"), "indexed");
+    await settle();
+    const engine = a.engine as any;
+    const doc = fileId(a, "late.md");
+    expect(engine.cursors.get(doc)).toBe(1);
+    frames.reset();
+    engine.enqueue({ t: "synced", doc, seq: 0, after: 0 });
+    await settle();
+    expect(engine.cursors.get(doc)).toBe(1);
+    expect(frames.sent["push"] ?? 0).toBe(0);
+  });
+
   it("answers each caller that waits for the index at the same time", async () => {
     const a = await cl.client("A");
     const engine = a.engine as any;

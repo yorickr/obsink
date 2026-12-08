@@ -241,6 +241,8 @@ export class SyncEngine {
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
+  /** The `after` of each sent `pull` without an answer, oldest first. */
+  private pullsSent = new Map<string, number[]>();
   private broken = new Set<string>();
   /** One entry for each `index_pull` without an answer, oldest first. */
   private indexWaiters: ((ok: boolean) => void)[] = [];
@@ -291,6 +293,8 @@ export class SyncEngine {
           this.readyRev = serverMessage.rev;
           this.readyEpoch = typeof serverMessage.epoch === "string" ? serverMessage.epoch : null;
         }
+
+        if (serverMessage.t === "synced") serverMessage.after = this.pullsSent.get(serverMessage.doc)?.shift();
 
         this.enqueue(serverMessage);
       },
@@ -602,6 +606,7 @@ export class SyncEngine {
 
     this.pullWaiters.clear();
     this.pulling.clear();
+    this.pullsSent.clear();
     this.busy = 0;
     this.working.clear();
 
@@ -913,7 +918,7 @@ export class SyncEngine {
         await this.applyRemote(serverMessage);
         break;
       case "synced":
-        await this.onSynced(serverMessage.doc, serverMessage.seq);
+        await this.onSynced(serverMessage.doc, serverMessage.seq, serverMessage.after);
         break;
       case "awareness":
         await this.onAwareness(serverMessage);
@@ -972,14 +977,16 @@ export class SyncEngine {
     if (this.undecided.has(match.doc)) this.retryCollision(match.doc);
   }
 
-  private async moveCursorToSynced(doc: string, seq: number): Promise<void> {
-    const cur = this.cursors.get(doc);
-
+  /** A `seq` below the `after` of the pull means that the server lost updates (restored backup).
+   *  A `seq` below the cursor only can also mean that a live update passed the answer of the pull. */
+  private async moveCursorToSynced(doc: string, seq: number, after: number | undefined): Promise<void> {
     if (this.broken.has(doc)) return;
 
-    this.setCursor(doc, seq);
+    const lost = after !== undefined && seq < after;
 
-    if (cur === undefined || seq >= cur) return;
+    this.setCursor(doc, lost ? seq : Math.max(seq, this.cursors.get(doc) ?? 0));
+
+    if (!lost) return;
 
     const docState = await this.load(doc);
 
@@ -1010,8 +1017,8 @@ export class SyncEngine {
     );
   }
 
-  private async onSynced(doc: string, seq: number): Promise<void> {
-    await this.moveCursorToSynced(doc, seq);
+  private async onSynced(doc: string, seq: number, after: number | undefined): Promise<void> {
+    await this.moveCursorToSynced(doc, seq, after);
     this.pulling.delete(doc);
     const was = this.pullDirty.delete(doc);
 
@@ -1043,7 +1050,11 @@ export class SyncEngine {
         () => {
           if (!this.pulling.has(id)) return;
 
-          if (!this.transport.send({ "t": "pull", doc: id, after: this.cursors.get(id) ?? 0 })) fail();
+          const after = this.cursors.get(id) ?? 0;
+
+          if (!this.transport.send({ "t": "pull", doc: id, after })) return fail();
+
+          this.pullsSent.set(id, [...(this.pullsSent.get(id) ?? []), after]);
         },
         fail,
       );
