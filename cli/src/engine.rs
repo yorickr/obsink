@@ -9,7 +9,7 @@ use yrs::Doc;
 
 use crate::audit::{self, Fields, Origin};
 use crate::unknown::UnknownSeen;
-use crate::classify::{CONFIG_DIR, Classified, classify, classify_sized, format_for};
+use crate::classify::{Classified, Rules, classify, classify_sized, format_for};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
@@ -285,6 +285,7 @@ pub struct Engine {
     last_scan_ver: u64,
     next_scan: Instant,
     settings: SettingsState,
+    rules: Rules,
 }
 
 fn load_client_id(store: &Store) -> Result<u64> {
@@ -480,6 +481,7 @@ impl Engine {
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
             settings: SettingsState::default(),
+            rules: Rules::default(),
             cfg: config,
         };
         engine.reload_settings();
@@ -491,7 +493,7 @@ impl Engine {
 
     /// Reads the synced settings again. A changed value brings the next scan forward.
     fn reload_settings(&mut self) {
-        if self.settings.reload(&self.root.path, CONFIG_DIR) {
+        if self.settings.reload(&self.root.path, &self.rules.config_dir) {
             self.next_scan = Instant::now();
         }
     }
@@ -1290,7 +1292,7 @@ impl Engine {
                 continue;
             };
             if self.files.contains_key(&entry.file)
-                || !entry.deleted && (self.root.resolve(&path).is_err() || classify(&path).is_none())
+                || !entry.deleted && (self.root.resolve(&path).is_err() || classify(&path, &self.rules).is_none())
             {
                 continue;
             }
@@ -1324,7 +1326,7 @@ impl Engine {
     ) -> FirstSyncCounts {
         let mut counts = FirstSyncCounts::default();
         for local_path in local.iter().filter(|local_path| !remote.contains_key(&fold_path(local_path))) {
-            let classified = classify(local_path).unwrap();
+            let classified = classify(local_path, &self.rules).unwrap();
             let found = self.old_copy(local_path, &classified).await;
             let path_key = self.path_key(local_path);
             if matches!(found, Ok(Some(OldCopy::Moved { .. }))) {
@@ -1345,7 +1347,7 @@ impl Engine {
             .root
             .list()
             .into_iter()
-            .filter(|remote_path| classify(remote_path).is_some())
+            .filter(|remote_path| classify(remote_path, &self.rules).is_some())
             .collect();
         if local.is_empty() {
             return Ok(());
@@ -1427,7 +1429,7 @@ impl Engine {
             debug_msg(format_args!("rejected remote path {path}"));
             return None;
         }
-        if classify(&path).is_none() {
+        if classify(&path, &self.rules).is_none() {
             debug_msg(format_args!("remote file {path} is not synced on this device"));
             return None;
         }
@@ -2025,7 +2027,7 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        let Some(classified) = classify(to) else {
+        let Some(classified) = classify(to, &self.rules) else {
             self.local_deleted(id).await?;
             return Ok(());
         };
@@ -2068,13 +2070,13 @@ impl Engine {
     }
 
     async fn local_changed(&mut self, path: &str) -> Result<()> {
-        if path == settings_path(CONFIG_DIR) {
+        if path == settings_path(&self.rules.config_dir) {
             self.reload_settings();
         }
         let Some(file_stat) = self.root.stat(path) else {
             return Ok(());
         };
-        let Some(classified) = classify_sized(path, file_stat.size) else {
+        let Some(classified) = classify_sized(path, file_stat.size, &self.rules) else {
             return Ok(());
         };
         if !self.ready || self.root.is_ignored(path, false) {
@@ -2435,7 +2437,7 @@ impl Engine {
             let Some(file_stat) = self.root.stat(path) else {
                 continue;
             };
-            let Some(classified) = classify_sized(path, file_stat.size) else {
+            let Some(classified) = classify_sized(path, file_stat.size, &self.rules) else {
                 continue;
             };
             seen.insert(path.clone());
@@ -2673,7 +2675,7 @@ impl Engine {
                 Pass::Done => break,
             }
         }
-        if file_record.path == settings_path(CONFIG_DIR) {
+        if file_record.path == settings_path(&self.rules.config_dir) {
             self.reload_settings();
         }
         self.push_diff(id).await
@@ -3005,7 +3007,7 @@ impl Engine {
         let Some(file_stat) = self.root.stat(alt) else {
             return Ok(());
         };
-        let Some(classified) = classify_sized(alt, file_stat.size) else {
+        let Some(classified) = classify_sized(alt, file_stat.size, &self.rules) else {
             return Ok(());
         };
         self.create_local(alt, classified, file_stat).await?;

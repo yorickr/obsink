@@ -3,10 +3,12 @@ import { FakeFS } from "./support/fs";
 import { backupData, restoreData, sql } from "./support/server";
 import { waitFor, settle, type ClientOptions, type TestClient } from "./support/client";
 import { useCluster, clashBetween } from "./support/cluster";
-import { ENABLED_PLUGINS, SHARED_PLUGINS, type PluginOverride } from "../src/classify";
+import { CONFIG_DIR, enabledPluginsPath, sharedPluginsPath, type PluginOverride } from "../src/classify";
 import { cmpVersion, type PluginHooks } from "../src/engine";
 
 const cl = useCluster();
+const ENABLED_PLUGINS = enabledPluginsPath(CONFIG_DIR);
+const SHARED_PLUGINS = sharedPluginsPath(CONFIG_DIR);
 const P = ".obsidian/plugins/foo/";
 
 function hooks() {

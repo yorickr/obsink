@@ -4,10 +4,12 @@ import { FileType, Format } from "./models";
 export const PLUGIN_ID = "obsink";
 export const CONFIG_DIR = ".obsidian";
 
+const ENABLED_PLUGINS_FILE = "community-plugins.json";
+
 /** The plugin IDs that run on all devices. Syncs as a config file. */
-export const SHARED_PLUGINS = ".obsidian/obsink-plugins.json";
+export const sharedPluginsPath = (configDir: string): string => `${configDir}/obsink-plugins.json`;
 /** The plugins that run on this device. Per device: Obsink writes it from the shared list and the overrides. */
-export const ENABLED_PLUGINS = ".obsidian/community-plugins.json";
+export const enabledPluginsPath = (configDir: string): string => `${configDir}/${ENABLED_PLUGINS_FILE}`;
 
 export type PluginOverride = "on" | "off";
 
@@ -24,6 +26,7 @@ export const PLUGIN_FILE_MAX = 50 * 1024 * 1024;
 const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
 
 export interface ClassifyOptions {
+  configDir: string;
   /** Plugin code sync is on: the bundle files of every installed plugin classify, for upload. */
   pluginSync(id: string): boolean;
   /** The plugin runs on this device: its bundle downloads and installs here. */
@@ -35,10 +38,13 @@ export interface Classified {
   format: Format | null;
 }
 
-const PER_DEVICE = new Set([
-  ".obsidian/cache",
-  ENABLED_PLUGINS,
-]);
+/** Names in the config folder that stay on the device. */
+const PER_DEVICE = new Set(["cache", ENABLED_PLUGINS_FILE]);
+
+/** True for a path in a hidden folder, or a hidden file. The config folder at the top level is not hidden. */
+export function hiddenSkipped(path: string, opts: ClassifyOptions): boolean {
+  return path.split("/").some((segment, i) => segment.startsWith(".") && !(i === 0 && segment === opts.configDir));
+}
 
 export function classify(rawPath: string, opts: ClassifyOptions): Classified | null {
   let path: string;
@@ -85,11 +91,9 @@ function classifyInner(path: string, opts: ClassifyOptions): FileType | null {
   const segs = path.split("/");
   const seg = segs[segs.length - 1];
 
-  if (IGNORED_NAMES.has(seg) || seg.endsWith(".tmp")) return null;
+  if (IGNORED_NAMES.has(seg) || seg.endsWith(".tmp") || hiddenSkipped(path, opts)) return null;
 
-  if (segs[0] === ".obsidian") return classifyConfig(path, segs, opts);
-
-  if (segs.some((segment) => segment.startsWith("."))) return null;
+  if (segs.length > 1 && segs[0] === opts.configDir) return classifyConfig(path, segs, opts);
 
   return BY_EXTENSION.get(extOf(path)) ?? FileType.Blob;
 }
@@ -107,7 +111,7 @@ function classifyPlugin(segs: string[], opts: ClassifyOptions): FileType | null 
 }
 
 function classifyConfig(path: string, segs: string[], opts: ClassifyOptions): FileType | null {
-  if (PER_DEVICE.has(path)) return null;
+  if (segs.length === 2 && PER_DEVICE.has(segs[1])) return null;
 
   if (segs[1] === "plugins") return classifyPlugin(segs, opts);
 
@@ -120,16 +124,28 @@ function classifyConfig(path: string, segs: string[], opts: ClassifyOptions): Fi
   return null;
 }
 
-/** A file in a plugin folder other than `data.json`: part of the plugin bundle. */
-export function pluginFileOf(path: string): { id: string; file: string } | null {
-  const match = /^\.obsidian\/plugins\/([^/]+)\/(.+)$/.exec(path);
+/** The plugin ID and the file of a path in a plugin folder. Null for the folder of this plugin. */
+function pluginPathOf(path: string, configDir: string): { id: string; file: string } | null {
+  const prefix = `${configDir}/plugins/`;
 
-  return match && match[1] !== PLUGIN_ID && match[2] !== "data.json" ? { id: match[1], file: match[2] } : null;
+  if (!path.startsWith(prefix)) return null;
+
+  const [id, ...rest] = path.slice(prefix.length).split("/");
+  const file = rest.join("/");
+
+  return id && file && id !== PLUGIN_ID ? { id, file } : null;
 }
 
-/** The plugin ID of `.obsidian/plugins/<id>/data.json`. */
-export function pluginSettingsOf(path: string): string | null {
-  const match = /^\.obsidian\/plugins\/([^/]+)\/data\.json$/.exec(path);
+/** A file in a plugin folder other than `data.json`: part of the plugin bundle. */
+export function pluginFileOf(path: string, configDir: string): { id: string; file: string } | null {
+  const found = pluginPathOf(path, configDir);
 
-  return match && match[1] !== PLUGIN_ID ? match[1] : null;
+  return found && found.file !== "data.json" ? found : null;
+}
+
+/** The plugin ID of `<config folder>/plugins/<id>/data.json`. */
+export function pluginSettingsOf(path: string, configDir: string): string | null {
+  const found = pluginPathOf(path, configDir);
+
+  return found?.file === "data.json" ? found.id : null;
 }

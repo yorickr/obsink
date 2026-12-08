@@ -1,7 +1,7 @@
 import { Notice } from "obsidian";
 import type { ObsidianInternals } from "./obsidian-internals";
 import type { PluginHooks, SyncEngine } from "./engine";
-import { pluginSettingsOf } from "./classify";
+import { CONFIG_DIR, pluginSettingsOf } from "./classify";
 
 const CORE_CONFIG = new Set([".obsidian/core-plugins.json", ".obsidian/app.json", ".obsidian/appearance.json", ".obsidian/hotkeys.json"]);
 const SETTLE_MS = 1000;
@@ -86,7 +86,7 @@ export class PluginReloader implements PluginHooks {
 
     if (CORE_CONFIG.has(path)) return this.appReload();
 
-    const id = pluginSettingsOf(path);
+    const id = pluginSettingsOf(path, CONFIG_DIR);
 
     if (id) this.schedule("settings:" + id, () => this.reloadSettings(id));
   }

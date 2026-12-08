@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, formatFor, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
+import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, PLUGIN_FILE_MAX, PLUGIN_ID, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
@@ -349,6 +349,18 @@ export class SyncEngine {
     return this.transport.connected;
   }
 
+  private get sharedPath(): string {
+    return sharedPluginsPath(this.o.settings().configDir);
+  }
+
+  private get enabledPath(): string {
+    return enabledPluginsPath(this.o.settings().configDir);
+  }
+
+  private pluginFile(path: string): { id: string; file: string } | null {
+    return pluginFileOf(path, this.o.settings().configDir);
+  }
+
   private log(...logArguments: unknown[]): void {
     this.o.log?.(...logArguments);
   }
@@ -616,8 +628,8 @@ export class SyncEngine {
     this.stopped = false;
     await this.loadState(this.o.kv);
 
-    this.shared = (await this.readIds(SHARED_PLUGINS)) ?? new Set();
-    this.enabled = (await this.readIds(ENABLED_PLUGINS)) ?? new Set();
+    this.shared = (await this.readIds(this.sharedPath)) ?? new Set();
+    this.enabled = (await this.readIds(this.enabledPath)) ?? new Set();
     await this.reloadSettings();
 
     if (this.indexRev > 0) this.ready = true;
@@ -1325,7 +1337,7 @@ export class SyncEngine {
 
     this.indexRev = Math.max(this.indexRev, ackRev);
     await this.o.kv.set(META.INDEX_REV, this.indexRev);
-    const prefix = pluginFileOf(fileRecord.path);
+    const prefix = this.pluginFile(fileRecord.path);
 
     if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set(PREFIX.PREV_REV + prefix.id, ackRev);
 
@@ -1714,7 +1726,7 @@ export class SyncEngine {
     const disk = await this.o.fs.read(fileRecord.path);
     const docState = await this.load(fileRecord.file);
     const remote = renderFile(docState.ydoc, fileRecord.format, disk);
-    const merged = fileRecord.path === SHARED_PLUGINS ? mergeIdLists(remote, disk) : mergeData(fileRecord.format, remote, disk);
+    const merged = fileRecord.path === this.sharedPath ? mergeIdLists(remote, disk) : mergeData(fileRecord.format, remote, disk);
 
     if (merged === null) return;
 
@@ -1858,7 +1870,7 @@ export class SyncEngine {
 
     if (old.type === FileType.Blob && (await this.blobEditedLocally(old))) return this.keepEditedBlob(old);
 
-    const plugin = pluginFileOf(old.path);
+    const plugin = this.pluginFile(old.path);
 
     if (plugin) return this.deletePluginFile(old, plugin.id);
 
@@ -2072,7 +2084,7 @@ export class SyncEngine {
   /** For a bundle file of a plugin that does not sync on this device: forgets the local copy and returns true.
    *  The local delete does not reach the other devices, and the next `applyBundle` downloads the file again. */
   private skipExcluded(fileRecord: FileRec): boolean {
-    const prefix = pluginFileOf(fileRecord.path);
+    const prefix = this.pluginFile(fileRecord.path);
 
     if (!prefix || this.o.settings().pluginRuns(prefix.id)) return false;
 
@@ -2087,7 +2099,7 @@ export class SyncEngine {
     const ids = new Set<string>();
 
     for (const fileRecord of this.files.values()) {
-      const prefix = pluginFileOf(fileRecord.path);
+      const prefix = this.pluginFile(fileRecord.path);
 
       if (!fileRecord.deleted && prefix?.file === MANIFEST_FILE) ids.add(prefix.id);
     }
@@ -2101,7 +2113,7 @@ export class SyncEngine {
     await this.o.plugins?.removing(id);
 
     for (const fileRecord of [...this.files.values()]) {
-      if (fileRecord.deleted || (pluginFileOf(fileRecord.path)?.id ?? pluginSettingsOf(fileRecord.path)) !== id) continue;
+      if (fileRecord.deleted || (this.pluginFile(fileRecord.path)?.id ?? pluginSettingsOf(fileRecord.path, this.o.settings().configDir)) !== id) continue;
 
       await this.lock(fileRecord.file, async () => {
         await this.removeLocal(fileRecord);
@@ -2119,7 +2131,7 @@ export class SyncEngine {
 
   /** Writes the shared plugin list. It syncs to the other devices. */
   async setSharedPlugins(ids: Iterable<string>): Promise<void> {
-    await this.o.fs.write(SHARED_PLUGINS, JSON.stringify([...new Set(ids)].sort(), null, 2));
+    await this.o.fs.write(this.sharedPath, JSON.stringify([...new Set(ids)].sort(), null, 2));
     await this.sharedWritten();
   }
 
@@ -2128,11 +2140,11 @@ export class SyncEngine {
   async ensureSharedPlugins(): Promise<void> {
     if (!this.o.pluginOverrides?.()) return;
 
-    const fileRecord = this.recByPath(SHARED_PLUGINS);
+    const fileRecord = this.recByPath(this.sharedPath);
 
-    if ((fileRecord && !fileRecord.deleted) || (await this.o.fs.stat(SHARED_PLUGINS))) return;
+    if ((fileRecord && !fileRecord.deleted) || (await this.o.fs.stat(this.sharedPath))) return;
 
-    const ids = (await this.readIds(ENABLED_PLUGINS)) ?? new Set<string>();
+    const ids = (await this.readIds(this.enabledPath)) ?? new Set<string>();
 
     ids.delete(PLUGIN_ID);
     await this.setSharedPlugins(ids);
@@ -2141,7 +2153,7 @@ export class SyncEngine {
   /** Writes `community-plugins.json` as Obsink's own write, so it does not change the shared list. */
   async writeEnabled(ids: Iterable<string>): Promise<void> {
     const want = new Set(ids);
-    const cur = await this.readIds(ENABLED_PLUGINS);
+    const cur = await this.readIds(this.enabledPath);
 
     this.enabled = want;
 
@@ -2149,8 +2161,8 @@ export class SyncEngine {
 
     const listText = JSON.stringify([...want], null, 2);
 
-    this.tag(ENABLED_PLUGINS, listText);
-    await this.o.fs.write(ENABLED_PLUGINS, listText);
+    this.tag(this.enabledPath, listText);
+    await this.o.fs.write(this.enabledPath, listText);
   }
 
   private async readIds(path: string): Promise<Set<string> | null> {
@@ -2165,7 +2177,7 @@ export class SyncEngine {
 
   /** After a write of the shared list: installs the bundles that now run here and tells the app. */
   private async sharedWritten(): Promise<void> {
-    const next = await this.readIds(SHARED_PLUGINS);
+    const next = await this.readIds(this.sharedPath);
 
     if (!next) return;
 
@@ -2180,7 +2192,7 @@ export class SyncEngine {
 
   /** A local write of `community-plugins.json` that Obsink did not make: plugins turned on or off without an override go to the shared list. */
   private async enabledWritten(): Promise<void> {
-    const now = await this.readIds(ENABLED_PLUGINS);
+    const now = await this.readIds(this.enabledPath);
 
     if (!now) return;
 
@@ -2261,7 +2273,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(pendingKey);
         this.background("local change " + path, this.localChanged(path));
-      }, pluginFileOf(path) ? (this.o.pluginQuietMs ?? PLUGIN_QUIET_MS) : (this.o.quietMs ?? LOCAL_QUIET_MS)),
+      }, this.pluginFile(path) ? (this.o.pluginQuietMs ?? PLUGIN_QUIET_MS) : (this.o.quietMs ?? LOCAL_QUIET_MS)),
     );
   }
 
@@ -2277,13 +2289,13 @@ export class SyncEngine {
   }
 
   private async localChanged(path: string): Promise<void> {
-    if (path === ENABLED_PLUGINS && !this.stopped) return this.enabledWritten();
+    if (path === this.enabledPath && !this.stopped) return this.enabledWritten();
 
     const classified = classify(path, this.o.settings());
 
     if (!classified || !this.active()) return;
 
-    const prefix = pluginFileOf(path);
+    const prefix = this.pluginFile(path);
 
     if (prefix) return this.scheduleUpload(prefix.id);
 
@@ -2343,7 +2355,7 @@ export class SyncEngine {
 
   /** A plugin file outside of an upload of its bundle, or a too large one, is not a new file. */
   private async isUnsyncedPluginFile(path: string): Promise<boolean> {
-    const prefix = pluginFileOf(path);
+    const prefix = this.pluginFile(path);
 
     if (!prefix) return false;
 
@@ -2595,7 +2607,7 @@ export class SyncEngine {
       if (!classified) continue;
 
       seen.add(path);
-      const prefix = pluginFileOf(path);
+      const prefix = this.pluginFile(path);
 
       if (prefix) bundles.add(prefix.id);
 
@@ -2734,7 +2746,7 @@ export class SyncEngine {
 
     if (fileStat) this.setStat(id, fileStat);
 
-    if (fileRecord.path === SHARED_PLUGINS) this.background("shared plugin list", this.sharedWritten());
+    if (fileRecord.path === this.sharedPath) this.background("shared plugin list", this.sharedWritten());
 
     await this.pushDiff(docState);
   }
@@ -2864,7 +2876,7 @@ export class SyncEngine {
   }
 
   private async uploadBlob(fileRecord: FileRec): Promise<boolean> {
-    const prefix = pluginFileOf(fileRecord.path);
+    const prefix = this.pluginFile(fileRecord.path);
 
     if (prefix && (((await this.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.localManifestVersion(prefix.id)))) return false;
 
@@ -2941,7 +2953,7 @@ export class SyncEngine {
 
     if (synced && synced.blob === fileRecord.blob) return;
 
-    const prefix = pluginFileOf(fileRecord.path);
+    const prefix = this.pluginFile(fileRecord.path);
 
     if (prefix) return this.scheduleBundle(prefix.id);
 
@@ -3045,7 +3057,7 @@ export class SyncEngine {
 
       if (!this.missingBlob(fileRecord)) continue;
 
-      const prefix = pluginFileOf(fileRecord.path);
+      const prefix = this.pluginFile(fileRecord.path);
 
       if (prefix) bundles.add(prefix.id);
       else await this.onRemoteBlob(fileRecord).catch((error) => this.log(DOWNLOAD_FAILED, fileRecord.path, error));
@@ -3088,7 +3100,7 @@ export class SyncEngine {
 
   /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
   private async serverManifestVersion(id: string): Promise<string | null> {
-    const man = [...this.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id && pluginFileOf(fileRecord.path)!.file === MANIFEST_FILE);
+    const man = [...this.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id && this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
 
     if (!man) return null;
 
@@ -3146,7 +3158,7 @@ export class SyncEngine {
 
       const version = (await this.localManifestVersion(id))!;
       const man = `.obsidian/plugins/${id}/manifest.json`;
-      const paths = (await this.o.fs.list()).filter((path) => pluginFileOf(path)?.id === id && classify(path, this.o.settings()));
+      const paths = (await this.o.fs.list()).filter((path) => this.pluginFile(path)?.id === id && classify(path, this.o.settings()));
 
       await this.uploadBundleFiles(id, paths, man);
 
@@ -3161,8 +3173,8 @@ export class SyncEngine {
   private async applyBundle(id: string): Promise<void> {
     if (!this.o.settings().pluginRuns(id) || this.stopped) return;
 
-    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && pluginFileOf(fileRecord.path)?.id === id);
-    const man = recs.find((fileRecord) => pluginFileOf(fileRecord.path)!.file === MANIFEST_FILE);
+    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id);
+    const man = recs.find((fileRecord) => this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
     const todo = recs.filter((fileRecord) => this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob && !this.blobPending.has(fileRecord.file));
 
     if (!man || !todo.length) return;
@@ -3268,7 +3280,7 @@ export class SyncEngine {
 
   /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */
   private async publishBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }, known: boolean): Promise<void> {
-    const prefix = pluginFileOf(fileRecord.path);
+    const prefix = this.pluginFile(fileRecord.path);
 
     if (prefix && !this.bundleUploading.has(prefix.id)) {
       if (!known && fileRecord.blob && this.o.settings().pluginRuns(prefix.id)) this.scheduleBundle(prefix.id);

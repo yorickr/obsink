@@ -8,7 +8,7 @@ import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, st
 import { KV } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
-import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
+import { CONFIG_DIR, PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
 import { VaultSettingsStore, parseVaultSettings, type VaultSettings } from "./settings";
 import { ObsidianInternals } from "./obsidian-internals";
@@ -352,7 +352,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   classifyOptions(): ClassifyOptions {
-    return { pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
+    return { configDir: CONFIG_DIR, pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
   }
 
   async pauseSync(): Promise<void> {
