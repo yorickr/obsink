@@ -1,6 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsink_protocol::frames::{AuditDevice, AuditRow, Entry, VersionInfo};
+use obsink_protocol::frames::{AuditDevice, AuditRow, Entry, EntryType, VersionInfo};
+use obsink_protocol::ids::FileType;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
@@ -453,7 +454,8 @@ impl Db {
             )
             .optional()
             .unwrap();
-        check_index_entry(&transaction, entry, existing.as_ref().map(|(kind, _)| kind.as_str()))?;
+        let existing_kind = existing.as_ref().and_then(|(kind, _)| FileType::parse(kind));
+        check_index_entry(&transaction, entry, existing_kind)?;
         let rev: i64 = transaction
             .query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |row| {
                 row.get(0)
@@ -461,7 +463,7 @@ impl Db {
             .unwrap();
         transaction.execute(
             "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
-            params![entry.file, entry.kind, entry.path_key, entry.meta, entry.blob, entry.deleted as i64, rev],
+            params![entry.file, entry.kind.as_str(), entry.path_key, entry.meta, entry.blob, entry.deleted as i64, rev],
         )
         .unwrap();
         if let Some(content_hash) = &entry.blob {
@@ -489,7 +491,7 @@ impl Db {
             .query_map(params![after], |row| {
                 Ok(Entry {
                     file: row.get(0)?,
-                    kind: row.get(1)?,
+                    kind: entry_type(row.get(1)?),
                     path_key: row.get(2)?,
                     meta: row.get(3)?,
                     blob: row.get(4)?,
@@ -603,13 +605,20 @@ impl Db {
     }
 }
 
+fn entry_type(name: String) -> EntryType {
+    match FileType::parse(&name) {
+        Some(file_type) => file_type.into(),
+        None => EntryType::Unknown(name),
+    }
+}
+
 /// Rejects an index entry whose type changed, whose blob is missing or whose path is taken.
 fn check_index_entry(
     txn: &rusqlite::Transaction,
     entry: &Entry,
-    existing_kind: Option<&str>,
+    existing_kind: Option<FileType>,
 ) -> Result<(), PutError> {
-    if existing_kind.is_some_and(|kind| kind != entry.kind) {
+    if existing_kind.is_some_and(|kind| entry.kind != kind.into()) {
         return Err(PutError::Invalid("type is immutable"));
     }
     if let Some(content_hash) = &entry.blob {
@@ -658,7 +667,7 @@ mod tests {
     fn entry(file: &str, key_digit: &str, deleted: bool) -> Entry {
         Entry {
             file: file.repeat(32),
-            kind: "note".into(),
+            kind: FileType::Note.into(),
             path_key: key_digit.repeat(64),
             meta: "AA==".into(),
             blob: None,
@@ -787,7 +796,7 @@ mod tests {
         d.record_blob(&kept_hash, 1, 0);
         d.record_blob(&dropped_hash, 1, 0);
         let mut e = entry("a", "1", false);
-        e.kind = "blob".into();
+        e.kind = FileType::Blob.into();
         e.blob = Some(kept_hash.clone());
         d.index_put(&e, 0).ok().unwrap();
         assert!(d.gc_blobs(g + 100, 50).is_empty());
@@ -804,7 +813,7 @@ mod tests {
     fn index_put_rejects_unknown_blob() {
         let d = db();
         let mut e = entry("a", "1", false);
-        e.kind = "blob".into();
+        e.kind = FileType::Blob.into();
         e.blob = Some("1".repeat(64));
         assert!(matches!(
             d.index_put(&e, 0),
@@ -829,7 +838,7 @@ mod tests {
         };
         assert!(since(&d).is_some());
         let mut e = entry("a", "1", false);
-        e.kind = "blob".into();
+        e.kind = FileType::Blob.into();
         e.blob = Some(h.clone());
         d.index_put(&e, 0).ok().unwrap();
         assert!(since(&d).is_none());
@@ -851,7 +860,7 @@ mod tests {
         d.record_blob(&a, 1, 0);
         d.record_blob(&b, 2, 0);
         let mut e = entry("a", "1", false);
-        e.kind = "blob".into();
+        e.kind = FileType::Blob.into();
         for (h, now) in [(&a, 10), (&b, 20), (&b, 30)] {
             e.blob = Some(h.clone());
             d.index_put(&e, now).ok().unwrap();
@@ -873,7 +882,7 @@ mod tests {
         d.record_blob(&a, 1, 0);
         d.record_blob(&b, 2, 0);
         let mut e = entry("a", "1", false);
-        e.kind = "blob".into();
+        e.kind = FileType::Blob.into();
         for h in [&a, &b] {
             e.blob = Some(h.clone());
             d.index_put(&e, 0).ok().unwrap();

@@ -20,6 +20,7 @@ use crate::{paths, watcher};
 use obsink_protocol::auth::{new_signing_key, pubkey_b64};
 use obsink_protocol::frames::{ClientMsg, ServerMsg};
 use obsink_protocol::http::{KdfParams, LoginReq, VaultInfo};
+use obsink_protocol::ids::FileType;
 use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
 
 #[derive(Parser)]
@@ -597,7 +598,7 @@ pub async fn history(config: &Config, path: &Path) -> Result<()> {
         })?;
     drop(store);
     let (connection, stop) = open_session(config).await?;
-    if file_record.ftype == "blob" {
+    if file_record.ftype == FileType::Blob {
         let codec = Codec::new(&config.master_key()?);
         let list = blob_versions(&connection, &codec, &file_record.file).await;
         let _ = stop.send(true);

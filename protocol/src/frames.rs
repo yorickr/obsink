@@ -1,10 +1,40 @@
+use crate::ids::FileType;
 use serde::{Deserialize, Serialize};
+
+/// The type of an index entry. A newer program can send a type that this one does not know.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum EntryType {
+    Known(FileType),
+    Unknown(String),
+}
+
+impl EntryType {
+    pub fn as_str(&self) -> &str {
+        match self {
+            EntryType::Known(file_type) => file_type.as_str(),
+            EntryType::Unknown(name) => name,
+        }
+    }
+}
+
+impl From<FileType> for EntryType {
+    fn from(file_type: FileType) -> EntryType {
+        EntryType::Known(file_type)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectReason {
+    PathConflict,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
     pub file: String,
     #[serde(rename = "type")]
-    pub kind: String,
+    pub kind: EntryType,
     pub path_key: String,
     pub meta: String,
     pub blob: Option<String>,
@@ -154,7 +184,7 @@ pub enum ServerMsg {
     },
     Reject {
         id: String,
-        reason: String,
+        reason: RejectReason,
         file: String,
     },
     Versions {

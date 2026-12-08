@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use obsink_protocol::ids::FileType;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -10,7 +11,7 @@ pub struct FileRow {
     pub file: String,
     pub path: String,
     pub path_key: String,
-    pub ftype: String,
+    pub ftype: FileType,
     pub blob: Option<String>,
     pub deleted: bool,
     pub rev: i64,
@@ -132,12 +133,16 @@ impl Store {
 
     // ---------- files ----------
 
-    fn row(record: &rusqlite::Row) -> rusqlite::Result<FileRow> {
-        Ok(FileRow {
+    /// Returns None for a row with an unknown file type.
+    fn row(record: &rusqlite::Row) -> rusqlite::Result<Option<FileRow>> {
+        let Some(ftype) = FileType::parse(&record.get::<_, String>(3)?) else {
+            return Ok(None);
+        };
+        Ok(Some(FileRow {
             file: record.get(0)?,
             path: record.get(1)?,
             path_key: record.get(2)?,
-            ftype: record.get(3)?,
+            ftype,
             blob: record.get(4)?,
             deleted: record.get::<_, i64>(5)? != 0,
             rev: record.get(6)?,
@@ -146,7 +151,7 @@ impl Store {
             size: record.get(9)?,
             synced_blob: record.get(10)?,
             blob_pending: record.get::<_, i64>(11)? != 0,
-        })
+        }))
     }
 
     pub fn files(&self) -> Result<Vec<FileRow>> {
@@ -155,8 +160,21 @@ impl Store {
         )?;
         let rows = stmt
             .query_map([], Self::row)?
+            .filter_map(Result::transpose)
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// The file ID and the type of each row that `files` skips.
+    pub fn unknown_files(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.db.prepare("SELECT file,ftype FROM files")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, ftype)| FileType::parse(ftype).is_none())
+            .collect())
     }
 
     pub fn reset_file_revs(&self) -> Result<()> {
@@ -170,7 +188,7 @@ impl Store {
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(file) DO UPDATE SET path=?2,path_key=?3,ftype=?4,blob=?5,deleted=?6,rev=?7,last_hash=?8,
                mtime_ms=?9,size=?10,synced_blob=?11,blob_pending=?12",
-            params![row.file, row.path, row.path_key, row.ftype, row.blob, row.deleted as i64, row.rev, row.last_hash, row.mtime_ms, row.size, row.synced_blob, row.blob_pending as i64],
+            params![row.file, row.path, row.path_key, row.ftype.as_str(), row.blob, row.deleted as i64, row.rev, row.last_hash, row.mtime_ms, row.size, row.synced_blob, row.blob_pending as i64],
         )?;
         Ok(())
     }
@@ -357,7 +375,7 @@ mod tests {
             file: id.into(),
             path: "a.md".into(),
             path_key: "k".into(),
-            ftype: "note".into(),
+            ftype: FileType::Note,
             blob: None,
             deleted: false,
             rev: 3,
@@ -397,6 +415,22 @@ mod tests {
         assert!(dr.dirty && dr.has_cursor && dr.seq == 4);
         s.add_pending("index_put", "f1").unwrap();
         assert_eq!(s.pending("index_put").unwrap(), ["f1"]);
+    }
+
+    #[test]
+    fn file_type_roundtrip_and_unknown_type_is_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().join("s.db")).unwrap();
+        let canvas = FileRow {
+            ftype: FileType::Canvas,
+            ..row("f1")
+        };
+        s.put_file(&canvas).unwrap();
+        s.put_file(&row("f2")).unwrap();
+        s.db.execute("UPDATE files SET ftype='folder' WHERE file='f2'", [])
+            .unwrap();
+        assert_eq!(s.files().unwrap(), vec![canvas]);
+        assert_eq!(s.unknown_files().unwrap(), [("f2".to_string(), "folder".to_string())]);
     }
 
     #[test]

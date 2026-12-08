@@ -427,3 +427,24 @@ async fn blob_versions_lists_old_blobs() {
     assert!(list[0]["rev"].as_i64() > list[1]["rev"].as_i64());
     assert_eq!(list[0]["size"], 19);
 }
+
+#[tokio::test]
+async fn index_put_rejects_an_unknown_type() {
+    let s = start();
+    let mut a = s.ws(&s.pair("a").await).await;
+    let mut entry = index_entry("a");
+    entry["type"] = json!("folder");
+    let r = a.request(index_put("1", entry)).await;
+    assert_eq!(r["t"], "error");
+    assert_eq!(r["message"], "bad type");
+}
+
+#[tokio::test]
+async fn stored_row_with_an_unknown_type_is_sent_unchanged() {
+    let s = start();
+    let mut a = s.ws(&s.pair("a").await).await;
+    assert_eq!(a.request(index_put("1", index_entry("a"))).await["t"], "ack");
+    let db = rusqlite::Connection::open(s.db_path()).unwrap();
+    db.execute("UPDATE files SET type = 'folder'", []).unwrap();
+    assert_eq!(a.index_pull().await["entries"][0]["type"], "folder");
+}
