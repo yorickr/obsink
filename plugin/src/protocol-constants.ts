@@ -22,6 +22,9 @@ export const BLOB_RETRY_MS = [5000, 30000, 120000, 300000] as const;
 export const DEFAULT_COMPACT_AFTER = 200;
 export const COMPACT_AGED_MIN_CHANGES = 10;
 export const COMPACT_AGED_MS = 600000;
+export const SETTINGS_FILE = "obsink-settings.json";
+export const LARGE_FILE_LIMIT_MIB_DEFAULT = 10;
+export const LARGE_FILE_LIMIT_MIB_MAX = 255;
 export const ROUTE = {
   HEALTH: "/health",
   PAIR: "/pair",

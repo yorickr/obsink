@@ -10,6 +10,7 @@ import { fetchHttp, type Http } from "../../src/http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../../src/auth";
 import { KV } from "../../src/store";
 import type { Codec } from "../../src/codec";
+import { VaultSettingsStore } from "../../src/settings";
 import { runsHere, type PluginOverride } from "../../src/classify";
 import { serverBin } from "./binaries";
 import { FakeFS } from "./fs";
@@ -26,6 +27,7 @@ export interface TestClient {
   log: string[];
   notices: string[];
   vaultId: string;
+  vaultSettings: VaultSettingsStore;
   stop(): Promise<void>;
 }
 
@@ -192,6 +194,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
   const log: string[] = [];
   const seqs = new Map<string, number>();
   const notices: string[] = [];
+  const vaultSettings = new VaultSettingsStore();
   const engine = new SyncEngine({
     fs,
     kv,
@@ -203,6 +206,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     deviceName: name,
     vaultId,
     settings: () => ({ pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
+    vaultSettings,
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,
     confirmMassDelete: o.confirmMassDelete,
@@ -239,6 +243,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     log,
     notices,
     vaultId,
+    vaultSettings,
     async stop() {
       running.delete(engine);
       await engine.stop();

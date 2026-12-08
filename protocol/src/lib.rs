@@ -6,6 +6,7 @@ pub mod http;
 pub mod ids;
 pub mod limits;
 pub mod routes;
+pub mod settings;
 pub mod stdout;
 #[cfg(feature = "testkit")]
 pub mod testkit;

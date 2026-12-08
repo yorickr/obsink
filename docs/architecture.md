@@ -204,6 +204,7 @@ One log for all devices, kept on the server. It shows what happened and which de
 
 - With the toggle on, the tab shows one row for each plugin that is installed on the device, has a `manifest.json` on the server, or is in the shared list. Each row has a toggle "Enabled on all devices" (the shared list), a dropdown "On this device" (the override), and the "Delete" button. The list redraws through `ObsidianInternals.onPluginsChanged`.
 - Delete a plugin: the "Delete" button calls `deletePlugin` (`plugin/src/engine.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `ObsidianInternals.uninstall` to remove the folder.
+- Section "Synced settings": `addSyncedSetting` (`plugin/src/main.ts`) adds one field for each key of `VaultSettings` (`plugin/src/settings.ts`). A valid value goes into `obsink-settings.json` (`VaultSettingsStore.save`). An invalid value shows a notice and is not saved.
 
 ### Send and receive
 

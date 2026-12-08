@@ -3,6 +3,7 @@ use crate::paths::{ext_of, normalize_path};
 use obsink_protocol::ids::FileType;
 
 pub const PLUGIN_ID: &str = "obsink";
+pub const CONFIG_DIR: &str = ".obsidian";
 pub const MAX_DOC_BYTES: u64 = 50 * 1024 * 1024;
 pub const PLUGIN_FILE_MAX: u64 = 50 * 1024 * 1024;
 const PLUGIN_SKIP_DIRS: [&str; 4] = ["node_modules", ".git", "cache", "index"];

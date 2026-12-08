@@ -1,0 +1,16 @@
+{
+  "cases": [
+    { "name": "empty object", "input": "{}", "valid": true, "values": { "largeFileLimitMiB": 10 } },
+    { "name": "limit 25", "input": "{\"largeFileLimitMiB\": 25}", "valid": true, "values": { "largeFileLimitMiB": 25 } },
+    { "name": "lowest limit", "input": "{\"largeFileLimitMiB\": 1}", "valid": true, "values": { "largeFileLimitMiB": 1 } },
+    { "name": "highest limit", "input": "{\"largeFileLimitMiB\": 255}", "valid": true, "values": { "largeFileLimitMiB": 255 } },
+    { "name": "limit 0", "input": "{\"largeFileLimitMiB\": 0}", "valid": false },
+    { "name": "limit 256", "input": "{\"largeFileLimitMiB\": 256}", "valid": false },
+    { "name": "fraction", "input": "{\"largeFileLimitMiB\": 2.5}", "valid": false },
+    { "name": "string", "input": "{\"largeFileLimitMiB\": \"12\"}", "valid": false },
+    { "name": "null", "input": "{\"largeFileLimitMiB\": null}", "valid": false },
+    { "name": "not JSON", "input": "largeFileLimitMiB = 12", "valid": false },
+    { "name": "array", "input": "[]", "valid": false },
+    { "name": "unknown key", "input": "{\"largeFileLimitMiB\": 12, \"other\": true}", "valid": true, "values": { "largeFileLimitMiB": 12 } }
+  ]
+}

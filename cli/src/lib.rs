@@ -10,6 +10,7 @@ pub mod fs;
 pub mod keys;
 pub mod models;
 pub mod paths;
+pub mod settings;
 pub mod store;
 pub mod transport;
 pub mod unknown;
