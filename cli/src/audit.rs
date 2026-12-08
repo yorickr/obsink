@@ -71,6 +71,29 @@ pub struct Entry {
     pub unreadable: bool,
 }
 
+impl Entry {
+    /// The fields that the server stores in the clear.
+    fn from_row(row: AuditRow, kind: AuditKind, name_of: impl Fn(&str) -> String) -> Entry {
+        Entry {
+            id: row.id,
+            time: row.time,
+            device_name: name_of(&row.device),
+            device: row.device,
+            kind,
+            doc: row.doc,
+            seq: row.seq,
+            size: row.size,
+            path: None,
+            message: None,
+            upto: None,
+            other: None,
+            other_device: None,
+            app: None,
+            unreadable: false,
+        }
+    }
+}
+
 /// Decrypts audit rows. Skips a row of an unknown kind. A conflict names the device that last wrote the file it lost to.
 pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) -> Vec<Entry> {
     let names: HashMap<&str, &str> = devices
@@ -92,27 +115,12 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
     }
     rows.into_iter()
         .filter_map(|row| {
-            let RowKind::Known(kind) = row.kind else {
+            let &RowKind::Known(kind) = &row.kind else {
                 return None;
             };
-            let mut entry = Entry {
-                id: row.id,
-                time: row.time,
-                device_name: name_of(&row.device),
-                device: row.device,
-                kind,
-                doc: row.doc,
-                seq: row.seq,
-                size: row.size,
-                path: None,
-                message: None,
-                upto: None,
-                other: None,
-                other_device: None,
-                app: None,
-                unreadable: false,
-            };
-            if let Some(pth) = row.payload {
+            let payload = row.payload.clone();
+            let mut entry = Entry::from_row(row, kind, name_of);
+            if let Some(pth) = payload {
                 let opened = b64d(&pth)
                     .ok()
                     .and_then(|raw| codec.open(Kind::Audit, AUDIT_ID, &raw).ok())
