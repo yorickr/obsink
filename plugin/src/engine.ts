@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, PLUGIN_FILE_MAX, PLUGIN_ID, type ClassifyOptions, type PluginOverride } from "./classify";
+import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, PLUGIN_FILE_MAX, PLUGIN_ID, type Classified, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
@@ -359,6 +359,11 @@ export class SyncEngine {
 
   private pluginFile(path: string): { id: string; file: string } | null {
     return pluginFileOf(path, this.o.settings().configDir);
+  }
+
+  /** Classifies a file on disk by its path and size. */
+  private async classifyPath(path: string): Promise<Classified | null> {
+    return classify(path, this.o.settings(), (await this.o.fs.stat(path))?.size);
   }
 
   private log(...logArguments: unknown[]): void {
@@ -2237,7 +2242,7 @@ export class SyncEngine {
 
       if (!fileRecord || fileRecord.deleted) return this.notifyModified(to);
 
-      const classified = classify(to, this.o.settings());
+      const classified = await this.classifyPath(to);
 
       await this.lock(fileRecord.file, async () => {
         if (!classified) return void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord)));
@@ -2291,7 +2296,7 @@ export class SyncEngine {
   private async localChanged(path: string): Promise<void> {
     if (path === this.enabledPath && !this.stopped) return this.enabledWritten();
 
-    const classified = classify(path, this.o.settings());
+    const classified = await this.classifyPath(path);
 
     if (!classified || !this.active()) return;
 
@@ -2602,7 +2607,7 @@ export class SyncEngine {
     const fresh: ScanFresh[] = [];
 
     for (const path of paths) {
-      const classified = classify(path, this.o.settings());
+      const classified = await this.classifyPath(path);
 
       if (!classified) continue;
 
@@ -3029,13 +3034,14 @@ export class SyncEngine {
   /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `fileRecord`. */
   private async keepBlobCopy(fileRecord: FileRec): Promise<void> {
     const alt = this.uniquePath(fileRecord.path);
-    const classified = classify(alt, this.o.settings());
 
     this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}`, pending: true });
     this.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment changed on both sides, renamed from ${fileRecord.path}` });
     await this.renameLocal(fileRecord.path, alt);
     this.markBlobPending(fileRecord.file, false);
     this.keptAfterDelete.add(alt);
+    const classified = await this.classifyPath(alt);
+
     await this.createLocal(alt, classified?.type ?? FileType.Blob, classified?.format ?? null);
     this.keptAfterDelete.delete(alt);
     const copy = this.recByPath(alt);

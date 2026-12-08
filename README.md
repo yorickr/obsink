@@ -123,6 +123,7 @@ One invalid key makes the whole file invalid. The device then keeps the last val
 - The shared audit log shows which device pushed, renamed, deleted or conflicted, for the last 7 days. The server sees the device, the time, the doc ID and the size of each row. Paths and messages are encrypted. Read it with the command "Show shared audit log" in the plugin, `obsink log` in the CLI, or `obsink-server audit` (plaintext columns only).
 - Version history has the granularity of snapshots, not single keystrokes.
 - The largest blob is 256 MiB.
+- A note, canvas or data file above the large file limit (`largeFileLimitMiB`, default 10 MiB) syncs as a blob. A blob has no character merge. A change on both sides makes a conflict copy.
 
 ## Repository layout
 

@@ -858,3 +858,45 @@ fn a_pull_batch_of_one_syncs_three_files() {
         assert_eq!(b.read(name).as_deref(), Some(name));
     }
 }
+
+const LIMIT_1_MIB: &str = "{\"largeFileLimitMiB\": 1}";
+
+fn big_note() -> String {
+    "a line of text\n".repeat(150_000)
+}
+
+fn live_files_of_type(server: &Server, ftype: &str) -> i64 {
+    let db = rusqlite::Connection::open(server.db_path()).unwrap();
+    db.query_row(
+        "SELECT count(*) FROM files WHERE type = ? AND deleted = 0",
+        [ftype],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_note_over_the_large_file_limit_is_a_blob() {
+    let (s, mut a, mut b) = pair();
+    a.write(".obsidian/obsink-settings.json", LIMIT_1_MIB);
+    a.start();
+    b.start();
+    let note = big_note();
+    a.write("big.md", &note);
+    b.expect_file("big.md", &note);
+    assert_eq!(live_files_of_type(&s, "blob"), 1);
+    assert_eq!(live_files_of_type(&s, "note"), 0);
+}
+
+#[test]
+fn a_limit_from_another_device_applies_to_new_notes() {
+    let (s, mut a, mut b) = pair();
+    a.start();
+    b.start();
+    a.write(".obsidian/obsink-settings.json", LIMIT_1_MIB);
+    b.expect_json(".obsidian/obsink-settings.json", LIMIT_1_MIB);
+    let note = big_note();
+    b.write("big.md", &note);
+    a.expect_file("big.md", &note);
+    assert_eq!(live_files_of_type(&s, "blob"), 1);
+}

@@ -27,6 +27,8 @@ const PLUGIN_SKIP_DIRS = new Set(["node_modules", ".git", "cache", "index"]);
 
 export interface ClassifyOptions {
   configDir: string;
+  /** Note, canvas and data files above this size are blobs. */
+  largeFileBytes(): number;
   /** Plugin code sync is on: the bundle files of every installed plugin classify, for upload. */
   pluginSync(id: string): boolean;
   /** The plugin runs on this device: its bundle downloads and installs here. */
@@ -46,7 +48,8 @@ export function hiddenSkipped(path: string, opts: ClassifyOptions): boolean {
   return path.split("/").some((segment, i) => segment.startsWith(".") && !(i === 0 && segment === opts.configDir));
 }
 
-export function classify(rawPath: string, opts: ClassifyOptions): Classified | null {
+/** Without `size`, the type that the path alone gives. */
+export function classify(rawPath: string, opts: ClassifyOptions, size = 0): Classified | null {
   let path: string;
 
   try {
@@ -55,10 +58,16 @@ export function classify(rawPath: string, opts: ClassifyOptions): Classified | n
     return null;
   }
 
-  const type = classifyInner(path, opts);
+  const byPath = classifyInner(path, opts);
 
-  return type ? { type, format: formatFor(path, type) } : null;
+  if (!byPath) return null;
+
+  const type = SIZE_LIMITED.has(byPath) && size > opts.largeFileBytes() ? FileType.Blob : byPath;
+
+  return { type, format: formatFor(path, type) };
 }
+
+const SIZE_LIMITED = new Set<FileType>([FileType.Note, FileType.Canvas, FileType.Data]);
 
 const BY_EXTENSION = new Map<string, FileType>([
   [Ext.Md, FileType.Note],

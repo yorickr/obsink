@@ -1,10 +1,11 @@
 use crate::models::Format;
 use crate::paths::{ext_of, normalize_path};
 use obsink_protocol::ids::FileType;
+use obsink_protocol::settings::LARGE_FILE_LIMIT_MIB_DEFAULT;
 
 pub const PLUGIN_ID: &str = "obsink";
 pub const CONFIG_DIR: &str = ".obsidian";
-pub const MAX_DOC_BYTES: u64 = 50 * 1024 * 1024;
+pub const MIB: u64 = 1024 * 1024;
 pub const PLUGIN_FILE_MAX: u64 = 50 * 1024 * 1024;
 const PLUGIN_SKIP_DIRS: [&str; 4] = ["node_modules", ".git", "cache", "index"];
 
@@ -21,12 +22,15 @@ const PER_DEVICE: [&str; 2] = ["cache", "community-plugins.json"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {
     pub config_dir: String,
+    /// Note, canvas and data files above this size are blobs.
+    pub large_file_bytes: u64,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         Rules {
             config_dir: CONFIG_DIR.to_string(),
+            large_file_bytes: u64::from(LARGE_FILE_LIMIT_MIB_DEFAULT) * MIB,
         }
     }
 }
@@ -139,7 +143,7 @@ pub fn classify_sized(raw: &str, size: u64, rules: &Rules) -> Option<Classified>
     if size > PLUGIN_FILE_MAX && raw.starts_with(&format!("{}/plugins/", rules.config_dir)) {
         return None;
     }
-    if size > MAX_DOC_BYTES && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data)
+    if size > rules.large_file_bytes && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data)
     {
         return Some(Classified {
             ftype: FileType::Blob,
@@ -226,11 +230,16 @@ mod tests {
 
     #[test]
     fn big_files_are_blobs() {
-        assert_eq!(
-            classify_sized("a.md", MAX_DOC_BYTES + 1, &Rules::default()).unwrap().ftype,
-            FileType::Blob
-        );
-        assert_eq!(classify_sized("a.md", 10, &Rules::default()).unwrap().ftype, FileType::Note);
+        let rules = Rules {
+            large_file_bytes: MIB,
+            ..Rules::default()
+        };
+        let sized = |path, size| classify_sized(path, size, &rules).unwrap().ftype;
+        assert_eq!(sized("a.md", MIB), FileType::Note);
+        for path in ["a.md", "a.canvas", "a.json", "a.yaml"] {
+            assert_eq!(sized(path, MIB + 1), FileType::Blob, "{path}");
+        }
+        assert_eq!(sized(".obsidian/hotkeys.json", MIB + 1), FileType::Config);
         assert!(classify_sized(".obsidian/plugins/foo/big.bin", PLUGIN_FILE_MAX + 1, &Rules::default()).is_none());
     }
 
@@ -238,6 +247,7 @@ mod tests {
     fn the_config_folder_can_have_another_name() {
         let rules = Rules {
             config_dir: "config".to_string(),
+            ..Rules::default()
         };
         assert_eq!(classify("config/app.json", &rules).unwrap().ftype, FileType::Config);
         assert!(classify(".obsidian/app.json", &rules).is_none());
