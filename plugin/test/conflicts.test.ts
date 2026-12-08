@@ -85,6 +85,23 @@ describe("path conflicts", () => {
     expect(names(b, "data")).toEqual(["data.json"]);
   });
 
+  it("does not move a json file aside when a reconcile runs while the device adopts the other file", async () => {
+    const [a, b] = await cl.pairOf();
+    const engine = b.engine as any;
+    const forget = engine.forgetUnsynced.bind(engine);
+    engine.forgetUnsynced = async (mine: unknown) => {
+      await forget(mine);
+      const other = [...b.engine.files.values()].find((r) => r.path === "data.json")!;
+      await engine.pull(other.file);
+      await engine.reconcile(other.file);
+    };
+    await clashBetween(a, b, "data.json", '{"a": 1}\n', '{"b": 2}\n');
+    await waitFor(() => !!b.fs.text("data.json")?.includes('"a"'), "A's key on B");
+    await settle(1000);
+    expect(names(b, "data")).toEqual(["data.json"]);
+    expect(JSON.parse(b.fs.text("data.json")!)).toEqual({ a: 1, b: 2 });
+  });
+
   async function renameThenClash(path: string, to: string, textB: string, text = '{"a": 1}\n') {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite(path, text);
@@ -156,7 +173,7 @@ describe("path conflicts", () => {
     const b = await cl.client("B", { collisionWaitMs: 1500 });
     holdPush(a);
     await clashBetween(a, b, "same.md", "same text\n", "same text\n");
-    await waitFor(() => names(b, "same").length === 2, "conflict copy on B", 10000);
+    await waitFor(() => names(b, "same").length === 2, "conflict copy on B");
     expect(b.engine.pendingConflicts()).toHaveLength(1);
   });
 });

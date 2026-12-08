@@ -1243,7 +1243,6 @@ export class SyncEngine {
     if (this.collisionSettled(cur, otherId)) return;
 
     if (adoptsWithoutCompare(cur)) {
-      this.collisionHold.delete(otherId);
       await this.adopt(cur, otherId);
 
       return;
@@ -1256,7 +1255,6 @@ export class SyncEngine {
       const verdict = await this.collisionVerdict(cur, otherId);
 
       if (verdict === "adopt") {
-        this.collisionHold.delete(otherId);
         await this.adopt(cur, otherId);
 
         return;
@@ -1543,6 +1541,20 @@ export class SyncEngine {
   }
 
   private async adopt(mine: FileRec, otherId: string): Promise<void> {
+    // A reconcile of the other file before the merge would move the local file aside.
+    this.collisionHold.add(otherId);
+
+    try {
+      await this.replaceByOther(mine, otherId);
+    } finally {
+      this.collisionHold.delete(otherId);
+    }
+
+    if (this.files.has(otherId)) await this.reconcile(otherId);
+  }
+
+  /** Removes the local file record and takes the other file in its place. */
+  private async replaceByOther(mine: FileRec, otherId: string): Promise<void> {
     this.emit("conflict", { path: mine.path, message: "adopted the remote file" });
     this.audit("conflict", { path: mine.path, doc: mine.file, other: otherId, message: "adopted the remote file" });
 
@@ -1565,17 +1577,9 @@ export class SyncEngine {
 
     if (merge && !this.lastHash.has(otherId)) this.setLastHash(otherId, "adopted");
 
-    if (merge) this.collisionHold.add(otherId);
+    await this.pull(otherId);
 
-    try {
-      await this.pull(otherId);
-
-      if (merge) await this.mergeIntoDisk(fileRecord);
-    } finally {
-      this.collisionHold.delete(otherId);
-    }
-
-    await this.reconcile(otherId);
+    if (merge) await this.mergeIntoDisk(fileRecord);
   }
 
   /** Puts the keys of the file on disk into the shared document. The next reconcile writes the result to disk,
