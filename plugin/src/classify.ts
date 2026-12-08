@@ -39,12 +39,6 @@ const PER_DEVICE = new Set([
   ENABLED_PLUGINS,
 ]);
 
-const SUPPORTED: Set<FileType> = new Set<FileType>(Object.values(FileType));
-
-export function enableTypes(...fileTypes: FileType[]): void {
-  for (const fileType of fileTypes) SUPPORTED.add(fileType);
-}
-
 export function classify(rawPath: string, opts: ClassifyOptions): Classified | null {
   let path: string;
 
@@ -56,7 +50,7 @@ export function classify(rawPath: string, opts: ClassifyOptions): Classified | n
 
   const type = classifyInner(path, opts);
 
-  return type && SUPPORTED.has(type) ? { type, format: formatFor(path, type) } : null;
+  return type ? { type, format: formatFor(path, type) } : null;
 }
 
 const BY_EXTENSION = new Map<string, FileType>([
