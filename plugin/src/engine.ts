@@ -6,7 +6,7 @@ import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
 import { classify, formatFor, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
-import { applyFile, applyFileAt, renderFile, renderFileAt, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
+import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -1582,7 +1582,7 @@ export class SyncEngine {
 
     if (merged === null) return;
 
-    if (!contentEqual(fileRecord.format, merged, remote) && !applyFileAt(docState.ydoc, fileRecord.path, fileRecord.format, merged, LOCAL)) return;
+    if (!contentEqual(fileRecord.format, merged, remote) && !applyFile(docState.ydoc, fileRecord.format, merged, LOCAL)) return;
 
     this.setLastHash(fileRecord.file, fastHash(disk));
   }
@@ -1596,7 +1596,7 @@ export class SyncEngine {
 
     if (merged === null) return false;
 
-    if (!applyFileAt(docState.ydoc, fileRecord.path, format, merged, LOCAL)) return false;
+    if (!applyFile(docState.ydoc, format, merged, LOCAL)) return false;
 
     this.tag(fileRecord.path, merged);
 
@@ -2224,7 +2224,7 @@ export class SyncEngine {
     const raw = await this.o.fs.read(path);
     const docState = await this.load(fileRecord.file);
 
-    applyFileAt(docState.ydoc, path, format!, raw, LOCAL);
+    applyFile(docState.ydoc, format!, raw, LOCAL);
     this.setLastHash(fileRecord.file, fastHash(raw));
     const fileStat = await this.o.fs.stat(path);
 
@@ -2333,7 +2333,7 @@ export class SyncEngine {
 
     const docState = await this.load(fileRecord.file);
 
-    return this.cursors.has(fileRecord.file) && contentEqual(fmt, renderFileAt(docState.ydoc, fileRecord.path, fmt, disk), disk);
+    return this.cursors.has(fileRecord.file) && contentEqual(fmt, renderFile(docState.ydoc, fmt, disk), disk);
   }
 
   private renamedInScan = new Set<string>();
@@ -2574,7 +2574,7 @@ export class SyncEngine {
 
     if (disk === null || fastHash(disk) === this.lastHash.get(id) || this.editorNewer.get(id) === fastHash(disk)) return { stop: false, disk };
 
-    const remote = renderFileAt(docState.ydoc, fileRecord.path, format, disk);
+    const remote = renderFile(docState.ydoc, format, disk);
 
     if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
       await this.moveDiskAside(fileRecord);
@@ -2584,7 +2584,7 @@ export class SyncEngine {
 
     this.log("apply disk", fileRecord.path);
 
-    if (applyFileAt(docState.ydoc, fileRecord.path, format, disk, LOCAL)) {
+    if (applyFile(docState.ydoc, format, disk, LOCAL)) {
       this.invalid.delete(id);
 
       return { stop: false, disk };
@@ -2610,7 +2610,7 @@ export class SyncEngine {
   /** Writes the doc text to disk when it differs. Returns false when the reconcile must end here. */
   private async writeRendered(fileRecord: FileRec, docState: DocState, format: Format, disk: string | null): Promise<boolean> {
     const id = fileRecord.file;
-    const rendered = renderFileAt(docState.ydoc, fileRecord.path, format, disk);
+    const rendered = renderFile(docState.ydoc, format, disk);
 
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
       this.setLastHash(id, fastHash(disk));

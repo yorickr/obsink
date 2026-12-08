@@ -110,7 +110,6 @@ A synced JSON, YAML, canvas or config file that does not parse is not synced unt
 Device-local config, not synced:
 
 - `.obsidian/community-plugins.json`.
-- The key `mobileToolbarCommands` in `.obsidian/app.json`. It is not read into the shared doc and not written to disk from it. The device keeps its own value. The code is `device_local_keys` in `cli/src/models.rs` and `deviceLocalKeys` in `plugin/src/models.ts`.
 
 ## Conflicts on paths
 

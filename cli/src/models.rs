@@ -763,83 +763,6 @@ pub fn merge_data(format: Format, remote: &str, local: &str) -> Option<String> {
     Some(yaml_fresh(&value))
 }
 
-/// Keys that stay on the device: they are never read into the shared document
-/// and never written to disk from it.
-pub fn device_local_keys(path: &str) -> &'static [&'static str] {
-    match path {
-        ".obsidian/app.json" => &["mobileToolbarCommands"],
-        _ => &[],
-    }
-}
-
-fn json_object(raw: &str) -> Option<Obj> {
-    match serde_json::from_str::<Value>(raw).ok()? {
-        Value::Object(fields) => Some(fields),
-        _ => None,
-    }
-}
-
-fn strip_local_keys(path: &str, raw: &str) -> Option<String> {
-    let keys = device_local_keys(path);
-    let mut fields = json_object(raw)?;
-    if !keys.iter().any(|field_key| fields.contains_key(*field_key)) {
-        return None;
-    }
-    for field_key in keys {
-        fields.shift_remove(*field_key);
-    }
-    let out = json_stringify(&Value::Object(fields), &indent_of(Some(raw)));
-    Some(if raw.ends_with('\n') { out + "\n" } else { out })
-}
-
-fn keep_local_keys(path: &str, rendered: String, disk: Option<&str>) -> String {
-    let keys = device_local_keys(path);
-    if keys.is_empty() {
-        return rendered;
-    }
-    let Some(mut fields) = json_object(&rendered) else {
-        return rendered;
-    };
-    let mine = disk.and_then(json_object).unwrap_or_default();
-    let mut changed = false;
-    for field_key in keys {
-        match (mine.get(*field_key), fields.get(*field_key)) {
-            (Some(value), Some(w)) if value == w => {}
-            (Some(value), _) => {
-                fields.insert((*field_key).to_string(), value.clone());
-                changed = true;
-            }
-            (None, Some(_)) => {
-                fields.shift_remove(*field_key);
-                changed = true;
-            }
-            (None, None) => {}
-        }
-    }
-    if !changed {
-        return rendered;
-    }
-    let out = json_stringify(&Value::Object(fields), &indent_of(disk.or(Some(&rendered))));
-    if disk.or(Some(&rendered)).is_some_and(|disk_text| disk_text.ends_with('\n')) {
-        out + "\n"
-    } else {
-        out
-    }
-}
-
-/// `apply_file` for the file at `path`, without the device-local keys.
-pub fn apply_file_at(doc: &Doc, path: &str, format: Format, raw: &str, origin: &str) -> bool {
-    match strip_local_keys(path, raw) {
-        Some(stripped) => apply_file(doc, format, &stripped, origin),
-        None => apply_file(doc, format, raw, origin),
-    }
-}
-
-/// `render_file` for the file at `path`, with the device-local keys of `hint`.
-pub fn render_file_at(doc: &Doc, path: &str, format: Format, hint: Option<&str>) -> String {
-    keep_local_keys(path, render_file(doc, format, hint), hint)
-}
-
 pub fn content_equal(format: Format, left_text: &str, right_text: &str) -> bool {
     if left_text == right_text {
         return true;
@@ -916,32 +839,6 @@ mod same_value_tests {
         assert_eq!(ra, render_file(&b, Format::Json, None));
         assert_eq!(serde_json::from_str::<Value>(&ra).unwrap(), serde_json::json!({"x": "y"}));
     }
-}
-
-#[cfg(test)]
-mod device_local_tests {
-    use super::*;
-    use crate::codec::LOCAL;
-
-    #[test]
-    fn app_json_keeps_the_toolbar_on_the_device() {
-        let p = ".obsidian/app.json";
-        let doc = crate::codec::new_doc();
-        assert!(apply_file_at(
-            &doc,
-            p,
-            Format::Json,
-            "{\n  \"a\": 1,\n  \"mobileToolbarCommands\": [\"x\"]\n}\n",
-            LOCAL
-        ));
-        assert!(!render_file(&doc, Format::Json, None).contains("mobileToolbarCommands"));
-        let disk = "{\n  \"a\": 0,\n  \"mobileToolbarCommands\": [\"mine\"]\n}\n";
-        let out = render_file_at(&doc, p, Format::Json, Some(disk));
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["a"], 1);
-        assert_eq!(v["mobileToolbarCommands"], serde_json::json!(["mine"]));
-        assert!(!render_file_at(&doc, p, Format::Json, Some("{\"a\": 1}\n")).contains("mobile"));
-    }
 
     #[test]
     fn merge_data_keeps_the_keys_of_both_and_local_wins() {
@@ -956,5 +853,24 @@ mod device_local_tests {
             v,
             serde_json::json!({"a": 9, "n": {"x": 1, "y": 2}, "b": 2})
         );
+    }
+}
+
+#[cfg(test)]
+mod app_json_syncs_the_toolbar {
+    use super::*;
+    use crate::codec::LOCAL;
+
+    #[test]
+    fn app_json_syncs_the_toolbar() {
+        let doc = crate::codec::new_doc();
+        assert!(apply_file(
+            &doc,
+            Format::Json,
+            "{\n  \"a\": 1,\n  \"mobileToolbarCommands\": [\"x\"]\n}\n",
+            LOCAL
+        ));
+        let v: Value = serde_json::from_str(&render_file(&doc, Format::Json, None)).unwrap();
+        assert_eq!(v["mobileToolbarCommands"], serde_json::json!(["x"]));
     }
 }

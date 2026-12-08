@@ -416,69 +416,6 @@ export function mergeData(format: Format, remote: string, local: string): string
   }
 }
 
-/** Keys that stay on the device: never read into the shared document, never written to disk from it. */
-export function deviceLocalKeys(path: string): readonly string[] {
-  return path === ".obsidian/app.json" ? ["mobileToolbarCommands"] : [];
-}
-
-function jsonObject(raw: string | null): Obj | null {
-  if (raw === null) return null;
-
-  try {
-    const parsedValue = JSON.parse(raw);
-
-    return isObj(parsedValue) ? parsedValue : null;
-  } catch {
-    return null;
-  }
-}
-
-function stringifyLike(obj: Obj, hint: string): string {
-  const out = JSON.stringify(obj, null, indentOf(hint));
-
-  return hint.endsWith("\n") ? out + "\n" : out;
-}
-
-/** `applyFile` for the file at `path`, without the device-local keys. */
-export function applyFileAt(doc: YDoc.Doc, path: string, format: Format, raw: string, origin: string = LOCAL): boolean {
-  const keys = deviceLocalKeys(path);
-  const obj = keys.length ? jsonObject(raw) : null;
-
-  if (obj && keys.some((fieldKey) => fieldKey in obj)) {
-    for (const fieldKey of keys) delete obj[fieldKey];
-
-    return applyFile(doc, format, stringifyLike(obj, raw), origin);
-  }
-
-  return applyFile(doc, format, raw, origin);
-}
-
-/** `renderFile` for the file at `path`, with the device-local keys of `hint`. */
-export function renderFileAt(doc: YDoc.Doc, path: string, format: Format, hint: string | null): string {
-  const rendered = renderFile(doc, format, hint);
-  const keys = deviceLocalKeys(path);
-  const obj = keys.length ? jsonObject(rendered) : null;
-
-  if (!obj) return rendered;
-
-  const mine = jsonObject(hint) ?? {};
-  let changed = false;
-
-  for (const fieldKey of keys) {
-    if (fieldKey in mine) {
-      if (!deepEqual(mine[fieldKey], obj[fieldKey])) {
-        obj[fieldKey] = mine[fieldKey];
-        changed = true;
-      }
-    } else if (fieldKey in obj) {
-      delete obj[fieldKey];
-      changed = true;
-    }
-  }
-
-  return changed ? stringifyLike(obj, hint ?? rendered) : rendered;
-}
-
 function notesEqual(leftText: string, rightText: string): boolean {
   const noteSplit = splitNote(leftText);
   const right = splitNote(rightText);
