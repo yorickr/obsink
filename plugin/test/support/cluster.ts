@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "vitest";
 import { startServer, restartServer, type TestServer } from "./server";
-import { makeClient, makeMaster, waitFor, settle, indexed, type ClientOptions, type TestClient } from "./client";
+import { makeClient, makeMaster, waitFor, settle, indexed, deviceReport, forgetDevices, type ClientOptions, type TestClient } from "./client";
 import type { FakeFS } from "./fs";
 
 export interface Cluster {
@@ -18,6 +18,8 @@ export interface Cluster {
   restart(env?: Record<string, string>): Promise<void>;
   reset(): Promise<void>;
 }
+
+const STUCK_MS = 60_000;
 
 /** Connected, and the first index pull is done, so the engine takes local writes. */
 const synced = (c: TestClient): boolean => c.engine.connected && (c.engine as any).ready;
@@ -39,10 +41,15 @@ export function useCluster(opts: { serverEnv?: Record<string, string> } = {}): C
     master = await makeMaster();
   });
 
-  afterEach(async () => {
+  afterEach(async ({ task }) => {
+    const failed = task.result?.state === "fail";
+    if (failed) console.log(`\n=== ${task.name} failed\n${deviceReport()}`);
+    const stuck = setTimeout(() => console.log(`\n=== ${task.name}: cleanup hangs\n${deviceReport()}`), STUCK_MS);
     try {
       await stopAll();
     } finally {
+      clearTimeout(stuck);
+      forgetDevices();
       server?.stop();
     }
   });
@@ -120,6 +127,7 @@ export async function clashBetween(a: TestClient, b: TestClient, path: string, t
   await settle(200);
   a.fs.userWrite(path, textA);
   b.fs.userWrite(path, textB);
+  await waitFor(() => !!a.engine.recByPath(path) && !!b.engine.recByPath(path), "both files registered");
   await settle(300);
   a.engine.resume();
   await waitFor(() => indexed(a, path), "A indexed");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -67,7 +67,7 @@ describe("CLI and the plugin engine", () => {
     p.fs.userWrite("img/p.png", png);
     p.fs.userWrite(".obsidian/app.json", '{"vimMode":true}');
     await waitFor(() => cli.read("Notes/a.md")?.includes("hello from plugin") === true, "note on CLI");
-    await waitFor(() => cli.exists("c.canvas") && cli.exists("d.json") && cli.exists("y.yaml") && cli.exists("img/p.png") && cli.exists(".obsidian/app.json"), "all files on CLI");
+    await waitFor(() => ["c.canvas", "d.json", "y.yaml", "img/p.png", ".obsidian/app.json"].every((f) => cli.exists(f) && statSync(join(cli.folder, f)).size > 0), "all files on CLI");
     expect(JSON.parse(cli.read("c.canvas")!).nodes[0].id).toBe("n1");
     expect(JSON.parse(cli.read("d.json")!)).toEqual({ a: 1, b: { c: [1, 2] } });
     expect(cli.read("y.yaml")).toContain("key: value");
@@ -125,7 +125,7 @@ describe("CLI and the plugin engine", () => {
     p.fs.userWrite("m.md", "the quick fox jumps\n");
     await settle(700);
     p.engine.resume();
-    await waitFor(() => p.fs.text("m.md") === "the quick brown fox jumps\n" && cli.read("m.md") === "the quick brown fox jumps\n", "merged", 20000);
+    await waitFor(() => p.fs.text("m.md") === "the quick brown fox jumps\n" && cli.read("m.md") === "the quick brown fox jumps\n", "merged");
   });
 
   it("does not make the plugin and CLI fight over the same file", async () => {
@@ -153,7 +153,7 @@ describe("CLI and the plugin engine", () => {
     pKey.fs.userWrite("pk.md", "from plugin key\n");
     pOidc.fs.userWrite("po.md", "from plugin oidc\n");
     const all = ["k.md", "o.md", "pk.md", "po.md"];
-    await waitFor(() => all.every((f) => cliKey.exists(f) && cliOidc.exists(f) && pKey.fs.files.has(f) && pOidc.fs.files.has(f)), "every note on every device", 20000);
+    await waitFor(() => all.every((f) => cliKey.read(f) && cliOidc.read(f) && pKey.fs.text(f) && pOidc.fs.text(f)), "every note on every device");
     expect(pOidc.fs.text("k.md")).toBe("from cli key\n");
     expect(cliKey.read("po.md")).toBe("from plugin oidc\n");
   });

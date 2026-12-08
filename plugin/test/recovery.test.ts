@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { backupData, restoreCommand, restoreData, sql } from "./support/server";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { makeClient, waitFor, settle, indexed, fileId, type TestClient } from "./support/client";
+import { makeClient, waitFor, settle, sleep, indexed, fileId, type TestClient } from "./support/client";
 import { FakeFS } from "./support/fs";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
@@ -17,7 +17,7 @@ describe("server restored from an old backup", () => {
     const a = await cl.client("A");
     let done = false;
     void (a.engine as any).lock("file", async () => {
-      await settle(200);
+      await sleep(200);
       done = true;
     });
     await a.engine.stop();
@@ -229,6 +229,7 @@ describe("server restored with a new epoch", () => {
     const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
     cl.track(a2);
     await waitFor(() => a2.engine.connected, "A connected");
+    await settle();
     a2.fs.userWrite("x1.md", "x1");
     a2.fs.userWrite("x2.md", "x2");
     await waitFor(() => indexed(a2, "x1.md") && indexed(a2, "x2.md"), "x files indexed");
@@ -406,7 +407,7 @@ describe("local client state", () => {
     await waitFor(() => b2.engine.connected, "B2 connected");
     await settle(500);
     a.fs.userWrite("before.md", "one two!");
-    await waitFor(() => b2.fs.text("before.md") === "one two!" && a.fs.text("before.md") === "one two!", "converged with the remote edit kept", 3000);
+    await waitFor(() => b2.fs.text("before.md") === "one two!" && a.fs.text("before.md") === "one two!", "converged with the remote edit kept");
   });
 
   it("settles on connected without duplicate pushes when the app suspends and resumes during resync", async () => {

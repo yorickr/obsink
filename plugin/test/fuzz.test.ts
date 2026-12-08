@@ -47,7 +47,7 @@ describe("concurrent edits", () => {
     const base = Array.from({ length: 9000 }, (_, i) => `line ${i} of a very long note`).join("\n") + "\n";
     expect(base.length * 2).toBeGreaterThan(400_000);
     a.fs.userWrite("huge.md", base);
-    await waitFor(() => b.fs.text("huge.md") === base && indexed(b, "huge.md"), "base on B", 30000);
+    await waitFor(() => b.fs.text("huge.md") === base && indexed(b, "huge.md"), "base on B");
     await settle(300);
     await cl.offline(a, b);
     const left = base.replaceAll("line", "LINE");
@@ -56,12 +56,12 @@ describe("concurrent edits", () => {
     b.fs.userWrite("huge.md", right);
     await settle(1000);
     cl.resumeAll(a, b);
-    await converged([a, b], 60000);
+    await converged([a, b]);
     const merged = a.fs.text("huge.md")!;
     expect(merged.length).toBeGreaterThan(base.length * 1.9);
     expect(merged.includes("LINE 0")).toBe(true);
     expect(merged.includes("> line 0")).toBe(true);
-  }, 120000);
+  });
 
   it("keeps all 100 notes when two offline devices create 50 notes with the same paths", async () => {
     const [a, b] = await cl.group(["A", "B"]);
@@ -72,10 +72,10 @@ describe("concurrent edits", () => {
     }
     await settle(1500);
     a.engine.resume();
-    await waitFor(() => livePaths(a).length === 50 && [...a.engine.files.values()].every((r) => r.rev > 0), "A indexed", 30000);
+    await waitFor(() => livePaths(a).length === 50 && [...a.engine.files.values()].every((r) => r.rev > 0), "A indexed");
     b.engine.resume();
-    await waitFor(() => a.fs.paths().length === 100 && b.fs.paths().length === 100, "100 notes on both", 60000);
-    await converged([a, b], 60000);
+    await waitFor(() => a.fs.paths().length === 100 && b.fs.paths().length === 100, "100 notes on both");
+    await converged([a, b]);
     const texts = a.fs.paths().map((p) => a.fs.text(p)!);
     for (let i = 0; i < 50; i++) {
       expect(texts).toContain(`from A ${i}`);
@@ -83,7 +83,7 @@ describe("concurrent edits", () => {
     }
     expect(new Set(folded(a.fs.paths())).size).toBe(100);
     expect(a.fs.paths().filter((p) => p.includes("(conflict B)")).length).toBe(50);
-  }, 150000);
+  });
 
   it("keeps both texts when a fresh device holds a note at the path of a synced note", async () => {
     const fb = new FakeFS();
@@ -93,7 +93,7 @@ describe("concurrent edits", () => {
     fb.userWrite("fresh.md", "from B");
     const b = await makeClient(cl.server, "B", cl.master, { fs: fb });
     cl.track(b);
-    await waitFor(() => a.fs.paths().length === 2 && b.fs.paths().length === 2, "both notes on both devices", 10000);
+    await waitFor(() => a.fs.paths().length === 2 && b.fs.paths().length === 2, "both notes on both devices");
     await converged([a, b]);
     expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual(["from A", "from B"]);
   });
@@ -104,13 +104,13 @@ describe("concurrent edits", () => {
     const a = await makeClient(cl.server, "A", cl.master, { fs: fa });
     const b = await makeClient(cl.server, "B", cl.master);
     cl.track(a, b);
-    await waitFor(() => b.fs.paths().length === 1000 && livePaths(b).length === 1000 && [...b.engine.files.values()].every((r) => r.rev > 0), "1000 notes on B", 90000);
+    await waitFor(() => b.fs.paths().length === 1000 && livePaths(b).length === 1000 && [...b.engine.files.values()].every((r) => r.rev > 0), "1000 notes on B");
     await settle(500);
     for (let i = 0; i < 1000; i++) a.fs.userRename(`dir/f${i}.md`, `dir2/f${i}.md`);
-    await waitFor(() => b.fs.paths().length === 1000 && b.fs.paths().every((p) => p.startsWith("dir2/")), "renamed on B", 90000);
+    await waitFor(() => b.fs.paths().length === 1000 && b.fs.paths().every((p) => p.startsWith("dir2/")), "renamed on B");
     expect(b.fs.text("dir2/f999.md")).toBe("note 999");
     expect(a.fs.paths().every((p) => p.startsWith("dir2/"))).toBe(true);
-  }, 240000);
+  });
 
   it("syncs both notes when a case-sensitive device holds two names that fold to one", async () => {
     const fa = new FakeFS();
@@ -119,7 +119,7 @@ describe("concurrent edits", () => {
     const a = await makeClient(cl.server, "A", cl.master, { fs: fa });
     const b = await makeClient(cl.server, "B", cl.master, { fs: new FoldingFS() });
     cl.track(a, b);
-    await waitFor(() => b.fs.paths().length === 2, "two notes on B", 10000);
+    await waitFor(() => b.fs.paths().length === 2, "two notes on B");
     await settle(1000);
     expect(b.fs.paths().map((p) => b.fs.text(p)).sort()).toEqual(["lower", "upper"]);
     expect(new Set(folded(b.fs.paths())).size).toBe(2);
@@ -160,7 +160,7 @@ describe("concurrent edits", () => {
           return "";
         }
       };
-      await waitFor(() => tagsOf(a) !== "" && tagsOf(a) === tagsOf(b) && [a, b].every((c) => c.engine.connected && c.engine.summary().working === 0), `tags equal in round ${round}`, 15000);
+      await waitFor(() => tagsOf(a) !== "" && tagsOf(a) === tagsOf(b) && [a, b].every((c) => c.engine.connected && c.engine.summary().working === 0), `tags equal in round ${round}`);
       await settle(500);
       expect(tagsOf(a)).toBe(tagsOf(b));
       const tags: string[] = parse(a.fs.text("fm.md")!.split("---")[1]).tags;
@@ -171,5 +171,5 @@ describe("concurrent edits", () => {
       current = tags.join(", ");
     }
     expect(wins.A + wins.B).toBe(8);
-  }, 180000);
+  });
 });

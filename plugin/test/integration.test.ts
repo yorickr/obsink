@@ -474,6 +474,6 @@ describe("login methods", () => {
     await expect(auth.session(true)).rejects.toBeInstanceOf(LoginRequired);
     const details: string[] = [];
     (b.engine as any).o.onStatus = (s: string, d?: string) => details.push(`${s}:${d ?? ""}`);
-    await waitFor(() => details.includes("error:log in again"), "log in again", 10000);
+    await waitFor(() => details.includes("error:log in again"), "log in again");
   });
 });

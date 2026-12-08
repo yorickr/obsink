@@ -41,7 +41,7 @@ describe("random operation lists", () => {
             created.add(tag);
             cs[0].fs.userWrite(p, `${tag}\n`);
           }
-          await waitFor(() => cs.every((c) => base.every((p) => c.fs.text(p)?.startsWith("T") && indexed(c, p))), "base everywhere", 15000);
+          await waitFor(() => cs.every((c) => base.every((p) => c.fs.text(p)?.startsWith("T") && indexed(c, p))), "base everywhere");
           await settle(300);
           for (const [i, c] of cs.entries()) for (const p of base) model[i].set(p.toLowerCase(), cs[0].fs.text(p)!.trim());
           await cl.offline(...cs);
@@ -77,7 +77,7 @@ describe("random operation lists", () => {
           }
           await settle(400);
           cl.resumeAll(...cs);
-          await converged(cs, 40000);
+          await converged(cs);
           const paths = cs[0].fs.paths();
           expect(new Set(folded(paths)).size).toBe(paths.length);
           const text = paths.map((p) => cs[0].fs.text(p)).join("\n");
@@ -86,6 +86,5 @@ describe("random operation lists", () => {
         { seed: FUZZ_SEED, numRuns: 20, verbose: 1 },
       );
     },
-    600000,
   );
 });

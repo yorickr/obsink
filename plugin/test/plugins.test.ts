@@ -297,7 +297,8 @@ describe("shared plugin list", () => {
     engine.mergeIntoDisk = async (rec: unknown) => {
       await merge(rec);
       a.fs.userWrite(SHARED_PLUGINS, '["foo"]');
-      await settle(600);
+      const doc = () => engine.docs.get((rec as { file: string }).file)?.ydoc;
+      await waitFor(() => JSON.stringify(doc()?.toJSON()).includes("foo"), "foo in the doc of B");
     };
     await clashBetween(a, b, SHARED_PLUGINS, "[]", "[]");
     await settle(1500);
