@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
+use tungstenite::error::CapacityError;
 
 static CONN_IDS: AtomicU64 = AtomicU64::new(1);
 
@@ -149,9 +150,12 @@ fn spawn_forwarder(
     })
 }
 
-fn is_oversize_error(error: &axum::Error) -> bool {
-    let error_text = format!("{error} {error:?}").to_lowercase();
-    error_text.contains("too long") || error_text.contains("toolong") || error_text.contains("limit")
+fn is_oversize_error(error: axum::Error) -> bool {
+    let inner = error.into_inner();
+    matches!(
+        inner.downcast_ref::<tungstenite::Error>(),
+        Some(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. }))
+    )
 }
 
 /// Handles one text frame. Returns false when the connection must close.
@@ -227,7 +231,7 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
         let frame_text = match frame {
             Some(Ok(Message::Text(frame_text))) => frame_text,
             Some(Err(error)) => {
-                if is_oversize_error(&error) {
+                if is_oversize_error(error) {
                     app_state.audit(&device, "oversize", None, None, None);
                 }
                 break;
@@ -495,4 +499,37 @@ fn handle_audit_put(context: &Ctx, id: String, kind: String, payload: String) {
             rev: None,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_oversize_error;
+    use tungstenite::error::CapacityError;
+
+    #[test]
+    fn is_oversize_for_a_message_too_long_error() {
+        let error = tungstenite::Error::Capacity(CapacityError::MessageTooLong {
+            size: 2,
+            max_size: 1,
+        });
+        assert!(is_oversize_error(axum::Error::new(error)));
+    }
+
+    #[test]
+    fn is_oversize_not_for_another_capacity_error() {
+        let error = tungstenite::Error::Capacity(CapacityError::TooManyHeaders);
+        assert!(!is_oversize_error(axum::Error::new(error)));
+    }
+
+    #[test]
+    fn is_oversize_not_for_a_closed_connection() {
+        let error = tungstenite::Error::ConnectionClosed;
+        assert!(!is_oversize_error(axum::Error::new(error)));
+    }
+
+    #[test]
+    fn is_oversize_not_for_an_io_error_with_limit_text() {
+        let error = std::io::Error::other("frame limit reached");
+        assert!(!is_oversize_error(axum::Error::new(error)));
+    }
 }
