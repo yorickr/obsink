@@ -10,7 +10,7 @@ import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { CONFIG_DIR, PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
-import { VaultSettingsStore, parseVaultSettings, type VaultSettings } from "./settings";
+import { VaultSettingsStore, parseVaultSettings, type VaultSettings, type MassDeleteRule } from "./settings";
 import { ObsidianInternals } from "./obsidian-internals";
 import { AUTH_KEY, dbName } from "./keys";
 import { fromHex, toHex } from "./util";
@@ -397,6 +397,7 @@ export default class LiveVaultSync extends Plugin {
       vaultId: this.settings.vaultId,
       settings: () => this.classifyOptions(),
       vaultSettings: this.vaultSettings,
+      massDelete: () => this.vaultSettings.current.massDelete,
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
       ...engineLimits(this.settings),
@@ -807,6 +808,13 @@ class SyncSettingTab extends PluginSettingTab {
     new Setting(this.containerEl).setName("Synced settings").setDesc("These settings apply to all devices.").setHeading();
     this.addSyncedSetting("Large file limit (MiB)", "largeFileLimitMiB", String, (text) => (text.trim() ? Number(text) : NaN));
     this.addSyncedSetting("Sync allowlist", "allowlist", (patterns) => patterns.join("\n"), (text) => text.split("\n").map((line) => line.trim()).filter(Boolean), true);
+    this.addMassDeleteSetting("File count", "fileCount");
+    this.addMassDeleteSetting("Minimum files for percent rule", "percentMinFiles");
+    this.addMassDeleteSetting("Percent", "percent");
+  }
+
+  private addMassDeleteSetting(name: string, field: keyof MassDeleteRule): void {
+    this.addSyncedSetting(name, "massDelete", (rule) => String(rule[field]), (text) => ({ ...this.plugin.vaultSettings.current.massDelete, [field]: text.trim() ? Number(text) : NaN }));
   }
 
   private addSyncedSetting<K extends keyof VaultSettings>(name: string, key: K, toText: (value: VaultSettings[K]) => string, fromText: (text: string) => VaultSettings[K], multiline = false): void {

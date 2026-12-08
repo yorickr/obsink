@@ -19,7 +19,7 @@ import { isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, t
 import { AUDIT_QUEUE_LIMIT, BLOB_RETRY_MS, COLLISION_WAIT_MS, COMPACT_AGED_MIN_CHANGES, COMPACT_AGED_MS, DEFAULT_COMPACT_AFTER, ROUTE, SELF_WRITE_TTL_MS } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
-import type { VaultSettingsStore } from "./settings";
+import { isMassDelete, type MassDeleteRule, type VaultSettingsStore } from "./settings";
 
 const UNKNOWN_FILE = "unknown file";
 const AUTH_FAILED = "authentication failed";
@@ -102,8 +102,6 @@ export interface EngineSummary {
 
 export type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string } | { kind: "ask"; file: string };
 
-const MASS_DELETE_COUNT = 20;
-const MASS_DELETE_MIN_PERCENT = 5;
 const ACTIVITY_LIMIT = 500;
 const FILE_EVENTS = 20;
 const PULL_BATCH = 24;
@@ -154,6 +152,7 @@ export interface EngineOptions {
   vaultId: string;
   settings: () => ClassifyOptions;
   vaultSettings: VaultSettingsStore;
+  massDelete: () => MassDeleteRule;
   /** The per-device plugin overrides. Null when plugin code sync is off. */
   pluginOverrides?: () => Record<string, PluginOverride> | null;
   plugins?: PluginHooks;
@@ -1781,7 +1780,7 @@ export class SyncEngine {
   private async massGuard(count: number, what: "remote deletes" | "local deletes"): Promise<boolean> {
     const total = Math.max(this.liveCount(), 1);
 
-    if (!(count > MASS_DELETE_COUNT || (count > MASS_DELETE_MIN_PERCENT && count * 4 > total))) return true;
+    if (!isMassDelete(this.o.massDelete(), count, total)) return true;
 
     if (!this.o.confirmMassDelete || (await this.o.confirmMassDelete(count, total, what))) return true;
 

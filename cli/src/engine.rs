@@ -211,8 +211,6 @@ enum OldCopy {
     Moved { file: String, to: String },
 }
 
-const MASS_DELETE_COUNT: usize = 20;
-const MASS_DELETE_MIN_PERCENT: usize = 5;
 const SAFETY_SCAN: Duration = Duration::from_secs(30);
 const NEW_DOC_DELAY: Duration = Duration::from_millis(1500);
 const TAG_TTL: Duration = SELF_WRITE_TTL;
@@ -823,7 +821,7 @@ impl Engine {
 
     fn mass_guard(&self, count: usize, what: &str) -> Result<()> {
         let total = self.all_known_live().max(1);
-        if count > MASS_DELETE_COUNT || (count > MASS_DELETE_MIN_PERCENT && count * 4 > total) {
+        if self.settings.current.mass_delete.is_mass_delete(count as u64, total as u64) {
             if self.cfg.allow_mass_delete {
                 tracing::warn!(
                     "mass delete of {count} files ({what}) allowed by --allow-mass-delete"

@@ -2,7 +2,8 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
+use obsink_protocol::mass_delete::MassDeleteRule;
 use obsink_protocol::settings::{
     DEFAULT_ALLOWLIST, LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, SETTINGS_FILE,
 };
@@ -16,6 +17,8 @@ pub struct Settings {
     #[serde(rename = "largeFileLimitMiB")]
     pub large_file_limit_mib: u32,
     pub allowlist: Vec<String>,
+    #[serde(rename = "massDelete")]
+    pub mass_delete: MassDeleteRule,
 }
 
 impl Default for Settings {
@@ -23,6 +26,7 @@ impl Default for Settings {
         Settings {
             large_file_limit_mib: LARGE_FILE_LIMIT_MIB_DEFAULT,
             allowlist: DEFAULT_ALLOWLIST.map(str::to_string).to_vec(),
+            mass_delete: MassDeleteRule::default(),
         }
     }
 }
@@ -31,12 +35,14 @@ impl Default for Settings {
 pub fn parse(text: &str) -> Result<Settings> {
     let raw: serde_json::Value = serde_json::from_str(text)?;
     ensure!(raw.is_object(), "not a JSON object");
+    ensure!(raw.get("massDelete").is_none_or(serde_json::Value::is_object), "massDelete is not an object");
     let settings: Settings = serde_json::from_value(raw)?;
     ensure!(
         (1..=LARGE_FILE_LIMIT_MIB_MAX).contains(&settings.large_file_limit_mib),
         "largeFileLimitMiB is not from 1 to {LARGE_FILE_LIMIT_MIB_MAX}"
     );
     compile_allowlist(&settings.allowlist)?;
+    settings.mass_delete.validate().map_err(|why| anyhow!("massDelete: {why}"))?;
     Ok(settings)
 }
 

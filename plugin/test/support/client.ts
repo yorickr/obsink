@@ -10,7 +10,7 @@ import { fetchHttp, type Http } from "../../src/http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../../src/auth";
 import { KV } from "../../src/store";
 import type { Codec } from "../../src/codec";
-import { VaultSettingsStore } from "../../src/settings";
+import { DEFAULT_MASS_DELETE, VaultSettingsStore, type MassDeleteRule } from "../../src/settings";
 import { CONFIG_DIR, runsHere, type PluginOverride } from "../../src/classify";
 import { serverBin } from "./binaries";
 import { FakeFS } from "./fs";
@@ -72,6 +72,7 @@ export interface ClientOptions {
   http?: Http;
   WebSocketCtor?: typeof WebSocket;
   confirmMassDelete?: EngineOptions["confirmMassDelete"];
+  massDelete?: MassDeleteRule;
 }
 
 export interface Gate {
@@ -207,6 +208,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     vaultId,
     settings: () => ({ configDir: CONFIG_DIR, allowlist: vaultSettings.allowlist, largeFileBytes: () => vaultSettings.largeFileBytes, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
     vaultSettings,
+    massDelete: () => o.massDelete ?? DEFAULT_MASS_DELETE,
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,
     confirmMassDelete: o.confirmMassDelete,

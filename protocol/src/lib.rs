@@ -5,6 +5,7 @@ pub mod frames;
 pub mod http;
 pub mod ids;
 pub mod limits;
+pub mod mass_delete;
 pub mod routes;
 pub mod settings;
 pub mod stdout;

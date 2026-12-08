@@ -16,6 +16,11 @@
     { "name": "invalid pattern", "input": "{\"allowlist\": [\"a//b\"]}", "valid": false },
     { "name": "pattern not a string", "input": "{\"allowlist\": [1]}", "valid": false },
     { "name": "allowlist not an array", "input": "{\"allowlist\": \"**\"}", "valid": false },
+    {"name": "one mass delete value", "input": "{\"massDelete\": {\"fileCount\": 3}}", "valid": true, "values": {"massDelete": {"fileCount": 3, "percentMinFiles": 5, "percent": 25}}},
+    {"name": "percent over 100", "input": "{\"massDelete\": {\"percent\": 101}}", "valid": false},
+    {"name": "negative file count", "input": "{\"massDelete\": {\"fileCount\": -1}}", "valid": false},
+    {"name": "mass delete not an object", "input": "{\"massDelete\": 20}", "valid": false},
+    {"name": "mass delete as an array", "input": "{\"massDelete\": [1, 2, 3]}", "valid": false},
     { "name": "unknown key", "input": "{\"largeFileLimitMiB\": 12, \"other\": true}", "valid": true, "values": { "largeFileLimitMiB": 12 } }
   ]
 }

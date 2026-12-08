@@ -1,7 +1,7 @@
 use obsink_protocol::envelope;
 use obsink_protocol::frames::{AUDIT_FIELD_MAX, AUDIT_QUEUE_LIMIT};
 use obsink_protocol::http::{KdfParams, MAX_BLOB_BYTES};
-use obsink_protocol::{limits, routes, settings, timers};
+use obsink_protocol::{limits, mass_delete, routes, settings, timers};
 
 use std::time::Duration;
 
@@ -79,6 +79,9 @@ fn render() -> String {
         constant("LARGE_FILE_LIMIT_MIB_DEFAULT", settings::LARGE_FILE_LIMIT_MIB_DEFAULT),
         constant("LARGE_FILE_LIMIT_MIB_MAX", settings::LARGE_FILE_LIMIT_MIB_MAX),
         constant("DEFAULT_ALLOWLIST", string_list(&settings::DEFAULT_ALLOWLIST)),
+        constant("MASS_DELETE_FILE_COUNT", mass_delete::DEFAULT_FILE_COUNT),
+        constant("MASS_DELETE_PERCENT_MIN_FILES", mass_delete::DEFAULT_PERCENT_MIN_FILES),
+        constant("MASS_DELETE_PERCENT", mass_delete::DEFAULT_PERCENT),
         route_table(),
     ]
     .concat()

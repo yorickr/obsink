@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 25}, "count": 20, "total": 1000, "mass": false},
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 25}, "count": 21, "total": 1000, "mass": true},
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 25}, "count": 5, "total": 10, "mass": false},
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 25}, "count": 6, "total": 23, "mass": true},
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 25}, "count": 6, "total": 24, "mass": false},
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 0}, "count": 6, "total": 1000, "mass": true},
+    {"rule": {"fileCount": 20, "percentMinFiles": 5, "percent": 25}, "count": 0, "total": 0, "mass": false}
+  ],
+  "invalidRules": [
+    {"fileCount": 20, "percentMinFiles": 5, "percent": 101},
+    {"fileCount": -1, "percentMinFiles": 5, "percent": 25}
+  ]
+}

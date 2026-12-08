@@ -208,6 +208,9 @@ fn settings_files_parse_like_the_plugin() {
             if let Some(allowlist) = case["values"].get("allowlist") {
                 assert_eq!(serde_json::json!(settings.allowlist), *allowlist, "{name}");
             }
+            if let Some(rule) = case["values"].get("massDelete") {
+                assert_eq!(serde_json::json!(settings.mass_delete), *rule, "{name}");
+            }
         }
     }
 }
