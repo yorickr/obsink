@@ -738,6 +738,15 @@ fn merge_values(remote: Value, local: Value) -> Value {
     }
 }
 
+/// The sorted union of two JSON arrays of plugin IDs. None when one side is not an array.
+pub fn merge_id_lists(remote: &str, local: &str) -> Option<String> {
+    let mut ids: Vec<Value> = serde_json::from_str(remote).ok()?;
+    ids.extend(serde_json::from_str::<Vec<Value>>(local).ok()?);
+    ids.sort_by_cached_key(|id| id.as_str().map_or_else(|| id.to_string(), str::to_string));
+    ids.dedup();
+    serde_json::to_string_pretty(&ids).ok()
+}
+
 /// Merges the objects of two files that never shared history. Keys from both stay.
 /// For a key in both, `local` wins. None when the format has no keys or a text does not parse.
 pub fn merge_data(format: Format, remote: &str, local: &str) -> Option<String> {

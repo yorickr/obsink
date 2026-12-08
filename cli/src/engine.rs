@@ -9,7 +9,9 @@ use yrs::Doc;
 
 use crate::audit::{self, Fields, Origin};
 use crate::unknown::UnknownSeen;
-use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for};
+use crate::classify::{
+    Classified, MIB, Rules, classify, classify_sized, converts_to, format_for, shared_plugins_path,
+};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
@@ -18,7 +20,7 @@ use crate::crypto::{Codec, Kind};
 use crate::keys;
 use crate::fs::{Root, Stat, sha256_file};
 use crate::models::{
-    Format, apply_file, content_equal, merge_data, render_file,
+    Format, apply_file, content_equal, merge_data, merge_id_lists, render_file,
 };
 use crate::paths::{compile_allowlist, base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::settings::{SettingsState, settings_path};
@@ -1945,7 +1947,12 @@ impl Engine {
             return Ok(());
         };
         let remote = render_file(&self.docs[&other_record.file].doc, format, Some(&disk));
-        let Some(merged) = merge_data(format, &remote, &disk) else {
+        let merged = if other_record.path == shared_plugins_path(&self.rules.config_dir) {
+            merge_id_lists(&remote, &disk)
+        } else {
+            merge_data(format, &remote, &disk)
+        };
+        let Some(merged) = merged else {
             return Ok(());
         };
         if merged != disk && !content_equal(format, &merged, &disk) {
