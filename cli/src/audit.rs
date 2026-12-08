@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use obsink_protocol::frames::{AuditDevice, AuditKind, AuditRow, RowKind};
+use obsink_protocol::frames::{AUDIT_FIELD_MAX, AuditDevice, AuditKind, AuditRow, RowKind};
 use obsink_protocol::time::fmt_utc;
 use serde::Serialize;
 use serde_json::Value;
@@ -8,8 +8,6 @@ use serde_json::Value;
 use crate::crypto::{Codec, Kind};
 use crate::transport::{b64d, b64e};
 
-pub const QUEUE_LIMIT: usize = 200;
-const FIELD_MAX: usize = 400;
 const AUDIT_ID: &str = "audit";
 
 /// Where a delete came from.
@@ -41,7 +39,7 @@ pub struct Fields {
 }
 
 fn clip(field_text: Option<String>) -> Option<String> {
-    field_text.map(|field_text| field_text.chars().take(FIELD_MAX).collect())
+    field_text.map(|field_text| field_text.chars().take(AUDIT_FIELD_MAX).collect())
 }
 
 pub fn seal(codec: &Codec, mut file: Fields) -> String {

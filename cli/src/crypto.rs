@@ -8,15 +8,12 @@ use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 
 use crate::paths::fold_path;
+use obsink_protocol::envelope::{NONCE_LEN, OVERHEAD, TAG_LEN, VERSION};
 use obsink_protocol::http::KdfParams;
 
 const CTX: &[u8; 8] = b"obsinkv1";
 const KEY_CHECK_TEXT: &str = "obsink-key-check";
-const VERSION: u8 = 1;
 const BAD_ENVELOPE: &str = "bad envelope";
-const NONCE_LEN: usize = 24;
-const TAG_LEN: usize = 16;
-pub const OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -257,7 +254,7 @@ mod tests {
             kdf,
         )
         .unwrap();
-        let nonce: [u8; 24] = hex_of(&v["nonce_hex"]).try_into().unwrap();
+        let nonce: [u8; NONCE_LEN] = hex_of(&v["nonce_hex"]).try_into().unwrap();
         let codec = Codec::new(&master).with_fixed_nonce(nonce);
         (v, master, codec)
     }

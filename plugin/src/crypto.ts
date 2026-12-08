@@ -1,6 +1,7 @@
 import sodium from "libsodium-wrappers-sumo";
 import type { Codec, SealKind } from "./codec";
 import { foldPath } from "./paths";
+import { ENVELOPE_OVERHEAD, ENVELOPE_VERSION, KDF_INTERACTIVE, KDF_MAX_MEMLIMIT, KDF_MAX_OPSLIMIT, KDF_MIN_MEMLIMIT, KDF_MIN_OPSLIMIT, NONCE_LEN, SALT_LEN } from "./protocol-constants";
 import { b64dec, b64enc, toHex } from "./util";
 
 export interface KdfParams {
@@ -10,13 +11,6 @@ export interface KdfParams {
 
 const CTX = "obsinkv1";
 const KEY_CHECK_TEXT = "obsink-key-check";
-const VERSION = 1;
-
-export const KDF_MIN_OPS = 1;
-export const KDF_MAX_OPS = 16;
-export const KDF_MIN_MEM = 8 * 1024;
-export const KDF_MAX_MEM = 1024 * 1024 * 1024;
-export const SALT_LEN = 16;
 
 /** Checks values that the server sent before they go to the key derivation. */
 export function validateKdf(kdf: KdfParams | null, saltLen: number): void {
@@ -24,21 +18,19 @@ export function validateKdf(kdf: KdfParams | null, saltLen: number): void {
 
   if (saltLen !== SALT_LEN) throw new Error("server sent a salt of the wrong length");
 
-  if (kdf.opslimit < KDF_MIN_OPS || kdf.opslimit > KDF_MAX_OPS) throw new Error("server sent kdf opslimit out of range");
+  if (kdf.opslimit < KDF_MIN_OPSLIMIT || kdf.opslimit > KDF_MAX_OPSLIMIT) throw new Error("server sent kdf opslimit out of range");
 
-  if (kdf.memlimit < KDF_MIN_MEM || kdf.memlimit > KDF_MAX_MEM) throw new Error("server sent kdf memlimit out of range");
+  if (kdf.memlimit < KDF_MIN_MEMLIMIT || kdf.memlimit > KDF_MAX_MEMLIMIT) throw new Error("server sent kdf memlimit out of range");
 }
 
 export async function defaultKdf(): Promise<KdfParams> {
-  await sodium.ready;
-
-  return { opslimit: sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE, memlimit: sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE };
+  return { ...KDF_INTERACTIVE };
 }
 
 export async function randomSalt(): Promise<Uint8Array> {
   await sodium.ready;
 
-  return sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
+  return sodium.randombytes_buf(SALT_LEN);
 }
 
 export async function deriveMasterKey(passphrase: string, salt: Uint8Array, kdf: KdfParams): Promise<Uint8Array> {
@@ -68,11 +60,11 @@ export class SodiumCodec implements Codec {
   }
 
   seal(sealKind: SealKind, id: string, plainBytes: Uint8Array): Uint8Array {
-    const nonce = this.fixedNonce ?? sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+    const nonce = this.fixedNonce ?? sodium.randombytes_buf(NONCE_LEN);
     const content = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plainBytes, `${sealKind}:${id}`, null, nonce, this.contentKey);
     const out = new Uint8Array(1 + nonce.length + content.length);
 
-    out[0] = VERSION;
+    out[0] = ENVELOPE_VERSION;
     out.set(nonce, 1);
     out.set(content, 1 + nonce.length);
 
@@ -80,11 +72,11 @@ export class SodiumCodec implements Codec {
   }
 
   open(sealKind: SealKind, id: string, sealedBytes: Uint8Array): Uint8Array {
-    if (sealedBytes.length < 1 + 24 + 16 || sealedBytes[0] !== VERSION) throw new Error("bad envelope");
+    if (sealedBytes.length < ENVELOPE_OVERHEAD || sealedBytes[0] !== ENVELOPE_VERSION) throw new Error("bad envelope");
 
-    const nonce = sealedBytes.subarray(1, 25);
+    const nonce = sealedBytes.subarray(1, 1 + NONCE_LEN);
 
-    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealedBytes.subarray(25), `${sealKind}:${id}`, nonce, this.contentKey);
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealedBytes.subarray(1 + NONCE_LEN), `${sealKind}:${id}`, nonce, this.contentKey);
   }
 
   pathKey(path: string): string {

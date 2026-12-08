@@ -23,7 +23,7 @@ use crate::models::{
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
-use obsink_protocol::frames::{AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
+use obsink_protocol::frames::{AUDIT_QUEUE_LIMIT, AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
 use obsink_protocol::ids::{FileType, new_file_id, sha256_hex};
 use obsink_protocol::time::now_ms;
 
@@ -1664,8 +1664,8 @@ impl Engine {
         file.app = Some(env!("CARGO_PKG_VERSION").to_string());
         self.audit_q
             .push((kind, audit::seal(&self.cfg.codec, file)));
-        if self.audit_q.len() > audit::QUEUE_LIMIT {
-            let extra = self.audit_q.len() - audit::QUEUE_LIMIT;
+        if self.audit_q.len() > AUDIT_QUEUE_LIMIT {
+            let extra = self.audit_q.len() - AUDIT_QUEUE_LIMIT;
             self.audit_q.drain(..extra);
         }
     }

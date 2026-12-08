@@ -15,7 +15,8 @@ import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
 import { KV } from "./store";
 import { Transport } from "./transport";
-import { AUDIT_QUEUE_LIMIT, isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
+import { isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, type AuditKind } from "./audit";
+import { AUDIT_QUEUE_LIMIT, ROUTE } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
@@ -293,7 +294,7 @@ export class SyncEngine {
     // eslint-disable-next-line id-length
     this.o = opts;
     this.api = new Api(opts.http, opts.baseUrl, opts.auth);
-    const url = opts.baseUrl.replace(/\/+$/, "").replace(/^http/, "ws") + "/ws";
+    const url = opts.baseUrl.replace(/\/+$/, "").replace(/^http/, "ws") + ROUTE.WS;
 
     this.transport = new Transport({
       url,

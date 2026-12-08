@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { localDeletions, type AuditEntry } from "../src/audit";
+import { localDeletions, openAudit, sealAudit, type AuditEntry } from "../src/audit";
+import { SodiumCodec } from "../src/crypto";
 import { sql } from "./support/server";
 import { waitFor, settle } from "./support/client";
 import { useCluster, conflictBetween } from "./support/cluster";
@@ -7,6 +8,14 @@ import { useCluster, conflictBetween } from "./support/cluster";
 const cl = useCluster();
 
 describe("shared audit log", () => {
+  it("clips a field by whole characters", async () => {
+    const codec = await SodiumCodec.create(new Uint8Array(32));
+    const payload = sealAudit(codec, { message: "\u{1F600}".repeat(401) }, undefined);
+    const [entry] = openAudit(codec, [{ id: 1, time: 1, device: "d", kind: "error", payload }], []);
+
+    expect(entry.message).toBe("\u{1F600}".repeat(400));
+  });
+
   it("lists the newest local delete of each file", () => {
     const entry = (id: number, doc: string, extra: Partial<AuditEntry>): AuditEntry => ({ id, time: id, device: "d", deviceName: "D", kind: "delete", doc, ...extra });
     const deletions = localDeletions([entry(3, "a", { origin: "local" }), entry(2, "b", { message: "old copy of x.md" }), entry(1, "a", { origin: "local" })]);

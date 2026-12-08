@@ -1,4 +1,5 @@
 import type { Auth } from "./auth";
+import { ENVELOPE_OVERHEAD, MAX_BLOB_BYTES, ROUTE } from "./protocol-constants";
 
 export interface HttpResponse {
   status: number;
@@ -80,9 +81,6 @@ export const fetchHttp: Http = {
   },
 };
 
-export const MAX_BLOB_BYTES = 256 * 1024 * 1024;
-const SEAL_OVERHEAD = 1 + 24 + 16;
-
 export class Api {
   constructor(private http: Http, private base: string, private auth: Auth | null) {}
 
@@ -101,7 +99,7 @@ export class Api {
   }
 
   async getVault(): Promise<{ initialized: boolean; salt: string | null; kdf: { opslimit: number; memlimit: number } | null; key_check: string | null }> {
-    const response = await this.call("GET", "/vault");
+    const response = await this.call("GET", ROUTE.VAULT);
 
     if (response.status !== 200) throw new Error(`vault request failed (${response.status})`);
 
@@ -109,7 +107,7 @@ export class Api {
   }
 
   async putVault(vault: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
-    const response = await this.call("PUT", "/vault", JSON.stringify(vault));
+    const response = await this.call("PUT", ROUTE.VAULT, JSON.stringify(vault));
 
     if (response.status === 409) return false;
 
@@ -119,17 +117,17 @@ export class Api {
   }
 
   async putBlob(blobHash: string, blobBytes: Uint8Array): Promise<void> {
-    const head = await this.call("HEAD", `/blob/${blobHash}`);
+    const head = await this.call("HEAD", `${ROUTE.BLOB_PREFIX}${blobHash}`);
 
     if (head.status === 200) return;
 
-    const response = await this.call("PUT", `/blob/${blobHash}`, blobBytes);
+    const response = await this.call("PUT", `${ROUTE.BLOB_PREFIX}${blobHash}`, blobBytes);
 
     if (response.status !== 204) throw new Error(`blob upload failed (${response.status})`);
   }
 
   async getBlob(blobHash: string, maxBytes = MAX_BLOB_BYTES): Promise<Uint8Array> {
-    const response = await this.call("GET", `/blob/${blobHash}`, undefined, maxBytes + SEAL_OVERHEAD);
+    const response = await this.call("GET", `${ROUTE.BLOB_PREFIX}${blobHash}`, undefined, maxBytes + ENVELOPE_OVERHEAD);
 
     if (response.status !== 200) throw new Error(`blob download failed (${response.status})`);
 

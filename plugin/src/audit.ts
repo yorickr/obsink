@@ -1,4 +1,5 @@
 import type { Codec } from "./codec";
+import { AUDIT_FIELD_MAX } from "./protocol-constants";
 import { b64dec, b64enc } from "./util";
 
 export type AuditKind = "conflict" | "rename" | "delete" | "restore" | "compact" | "error" | "resync";
@@ -55,13 +56,11 @@ export interface AuditEntry {
   unreadable?: boolean;
 }
 
-export const AUDIT_QUEUE_LIMIT = 200;
-const FIELD_MAX = 400;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 export function sealAudit(codec: Codec, auditFields: AuditFields, app: string | undefined): string {
-  const clip = (fieldText: string | undefined) => (fieldText === undefined ? undefined : fieldText.slice(0, FIELD_MAX));
+  const clip = (fieldText: string | undefined) => (fieldText === undefined ? undefined : Array.from(fieldText).slice(0, AUDIT_FIELD_MAX).join(""));
   const body = { ...auditFields, path: clip(auditFields.path), message: clip(auditFields.message), app: clip(app) };
 
   return b64enc(codec.seal("audit", "audit", enc.encode(JSON.stringify(body))));

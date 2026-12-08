@@ -132,5 +132,6 @@ A client that has applied all updates up to `seq = N` encodes the full doc state
 ## Encryption envelope (`vectors/crypto.json`)
 
 `envelope = 0x01 || nonce(24) || XChaCha20-Poly1305-IETF(key, nonce, plaintext, aad)`. The AAD is the ASCII string `kind:id` where kind is `update`, `snapshot`, `blob`, `meta`, `awareness` or `audit`, and id is the doc ID, file ID, or empty.
+The size of `nonce` and of the tag come from `protocol/src/envelope.rs` and `plugin/src/protocol-constants.ts`.
 Key: Argon2id (libsodium `crypto_pwhash`, `ALG_ARGON2ID13`) of the passphrase with the vault salt gives a 32-byte master key. Subkeys come from `crypto_kdf_derive_from_key(32, id, "obsinkv1", master)`: id 1 content key, id 2 path-key key.
 `key_check` is the envelope of the ASCII text `obsink-key-check` with AAD `meta:key_check`.

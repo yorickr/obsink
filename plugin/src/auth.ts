@@ -1,3 +1,4 @@
+import { ROUTE } from "./protocol-constants";
 import type { Http } from "./http";
 import { b64dec, b64enc, toHex } from "./util";
 
@@ -14,7 +15,7 @@ function url(base: string, path: string): string {
 }
 
 export async function getAuthConfig(http: Http, base: string): Promise<AuthConfig> {
-  const response = await http.request("GET", url(base, "/auth/config"));
+  const response = await http.request("GET", url(base, ROUTE.AUTH_CONFIG));
 
   if (response.status !== 200) throw new Error(`auth config request failed (${response.status})`);
 
@@ -38,7 +39,7 @@ const ECDSA = { name: "ECDSA", namedCurve: "P-256" } as const;
 export async function pairDevice(http: Http, base: string, code: string, name: string): Promise<{ deviceId: string; key: CryptoKey }> {
   const pair = await crypto.subtle.generateKey(ECDSA, false, ["sign"]);
   const pubkey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const response = await http.request("POST", url(base, "/pair"), { body: JSON.stringify({ code, name, pubkey: b64enc(pubkey) }) });
+  const response = await http.request("POST", url(base, ROUTE.PAIR), { body: JSON.stringify({ code, name, pubkey: b64enc(pubkey) }) });
 
   if (response.status !== 200) throw new Error(`pairing failed (${response.status})`);
 
@@ -69,7 +70,7 @@ export abstract class Auth {
 
   private async login(): Promise<string> {
     const body = await this.credentials();
-    const response = await this.http.request("POST", url(this.base, "/auth/login"), { body: JSON.stringify(body) });
+    const response = await this.http.request("POST", url(this.base, ROUTE.AUTH_LOGIN), { body: JSON.stringify(body) });
 
     if (response.status === 401) throw new LoginRequired("the server refused the login");
 
@@ -90,7 +91,7 @@ export class DeviceKeyAuth extends Auth {
   }
 
   protected async credentials(): Promise<Record<string, unknown>> {
-    const response = await this.http.request("POST", url(this.base, "/auth/challenge"), { body: JSON.stringify({ device_id: this.deviceId }) });
+    const response = await this.http.request("POST", url(this.base, ROUTE.AUTH_CHALLENGE), { body: JSON.stringify({ device_id: this.deviceId }) });
 
     if (response.status !== 200) throw new Error(`challenge failed (${response.status})`);
 
