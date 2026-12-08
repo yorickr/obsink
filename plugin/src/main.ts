@@ -579,9 +579,9 @@ export default class LiveVaultSync extends Plugin {
     try {
       const blobs = await engine.listBlobVersions(file.path);
 
-      if (blobs.length) return void new BlobVersionsModal(this.app, file.path, blobs, engine).open();
-
       versions = await engine.listVersions(file.path);
+
+      if (blobs.length) return void new BlobVersionsModal(this.app, file.path, blobs, versions, engine).open();
     } catch (error) {
       return void new Notice("Cannot list versions: " + (error as Error).message);
     }

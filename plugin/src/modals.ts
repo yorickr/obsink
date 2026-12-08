@@ -469,7 +469,8 @@ export class BlobVersionsModal extends Modal {
     app: App,
     private path: string,
     private versions: { rev: number; created: number; device: string | null; size: number }[],
-    private engine: Pick<SyncEngine, "restoreBlobVersion">,
+    private snapshots: { upto: number; created: number; size: number }[],
+    private engine: Pick<SyncEngine, "restoreBlobVersion" | "restoreVersion">,
   ) {
     super(app);
   }
@@ -480,29 +481,44 @@ export class BlobVersionsModal extends Modal {
 
     css(element, { maxHeight: "60vh", overflowY: "auto" });
 
-    for (const version of this.versions) {
-      const row = element.createDiv();
+    const rows = [
+      ...this.versions.map((version) => ({
+        created: version.created,
+        text: `${version.device ?? "unknown device"} (${version.size} bytes)`,
+        restore: () => this.engine.restoreBlobVersion(this.path, version.rev),
+      })),
+      ...this.snapshots.map((snapshot) => ({
+        created: snapshot.created,
+        text: `text snapshot (${snapshot.size} bytes)`,
+        restore: () => this.engine.restoreVersion(this.path, snapshot.upto),
+      })),
+    ];
 
-      css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
-      const label = row.createDiv({ text: `${stamp(version.created * 1000)}, ${version.device ?? "unknown device"} (${version.size} bytes)` });
+    for (const row of rows.sort((left, right) => right.created - left.created)) this.addRow(element, row);
+  }
 
-      css(label, { flex: "1" });
-      const btn = row.createEl("button", { text: "Restore" });
+  private addRow(element: HTMLElement, version: { created: number; text: string; restore: () => Promise<void> }): void {
+    const row = element.createDiv();
 
-      btn.addEventListener("click", () => {
-        btn.disabled = true;
-        void this.engine.restoreBlobVersion(this.path, version.rev).then(
-          () => {
-            new Notice("Restored " + this.path);
-            this.close();
-          },
-          (error) => {
-            btn.disabled = false;
-            new Notice(RESTORE_FAILED + (error as Error).message);
-          },
-        );
-      });
-    }
+    css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
+    const label = row.createDiv({ text: `${stamp(version.created * 1000)}, ${version.text}` });
+
+    css(label, { flex: "1" });
+    const btn = row.createEl("button", { text: "Restore" });
+
+    btn.addEventListener("click", () => {
+      btn.disabled = true;
+      void version.restore().then(
+        () => {
+          new Notice("Restored " + this.path);
+          this.close();
+        },
+        (error) => {
+          btn.disabled = false;
+          new Notice(RESTORE_FAILED + (error as Error).message);
+        },
+      );
+    });
   }
 
   onClose(): void {

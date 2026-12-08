@@ -12,7 +12,7 @@ use crate::audit;
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
-use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, PULL_BATCH, Resolve, blob_versions, fatal, list_versions};
+use crate::engine::{Action, BlobVer, Engine, EngineCfg, Fatal, FsEvent, PULL_BATCH, Resolve, blob_versions, fatal, list_versions};
 use crate::keys;
 use crate::fs::Root;
 use crate::store::Store;
@@ -20,7 +20,7 @@ use crate::unknown::UnknownSeen;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
 use crate::{paths, watcher};
 use obsink_protocol::auth::{new_signing_key, pubkey_b64};
-use obsink_protocol::frames::{AuditKind, AuditRow, ClientMsg, RowKind, ServerMsg};
+use obsink_protocol::frames::{VersionInfo, AuditKind, AuditRow, ClientMsg, RowKind, ServerMsg};
 use obsink_protocol::http::{KdfParams, LoginReq, VaultInfo};
 use obsink_protocol::ids::FileType;
 use obsink_protocol::limits::DEFAULT_COMPACT_AFTER;
@@ -609,16 +609,23 @@ pub async fn history(config: &Config, path: &Path) -> Result<()> {
         })?;
     drop(store);
     let (connection, stop) = open_session(config).await?;
-    if file_record.ftype == FileType::Blob {
-        let codec = Codec::new(&config.master_key()?);
-        let list = blob_versions(&connection, &codec, &file_record.file).await;
-        let _ = stop.send(true);
-        let list = list?;
-        if list.is_empty() {
-            println!("no older versions");
-        }
+    let codec = Codec::new(&config.master_key()?);
+    let blobs = blob_versions(&connection, &codec, &file_record.file).await;
+    let snapshots = list_versions(&connection, &file_record.file).await;
+    let _ = stop.send(true);
+    print_history(file_record.ftype, blobs?, snapshots?);
+    Ok(())
+}
+
+/// Prints the blob versions and the snapshots of one file ID. A converted file has both.
+fn print_history(ftype: FileType, blobs: Vec<BlobVer>, mut snapshots: Vec<VersionInfo>) {
+    let is_blob = ftype == FileType::Blob;
+    if blobs.is_empty() && snapshots.is_empty() {
+        println!("{}", if is_blob { "no older versions" } else { "no saved versions yet" });
+    }
+    if is_blob || !blobs.is_empty() {
         println!("{:>8}  {:<24} {:>10}  device", "rev", "time", "size");
-        for version in list {
+        for version in blobs {
             println!(
                 "{:>8}  {:<24} {:>10}  {}",
                 version.rev,
@@ -627,20 +634,14 @@ pub async fn history(config: &Config, path: &Path) -> Result<()> {
                 version.device.unwrap_or_default()
             );
         }
-        return Ok(());
     }
-    let list = list_versions(&connection, &file_record.file).await;
-    let _ = stop.send(true);
-    let mut list = list?;
-    list.sort_by_key(|version| version.upto);
-    if list.is_empty() {
-        println!("no saved versions yet");
+    snapshots.sort_by_key(|version| version.upto);
+    if !is_blob || !snapshots.is_empty() {
+        println!("{:>8}  {:<24} {:>10}", "version", "time", "size");
+        for version in snapshots {
+            println!("{:>8}  {:<24} {:>10}", version.upto, fmt_utc(version.created), version.size);
+        }
     }
-    println!("{:>8}  {:<24} {:>10}", "version", "time", "size");
-    for version in list {
-        println!("{:>8}  {:<24} {:>10}", version.upto, fmt_utc(version.created), version.size);
-    }
-    Ok(())
 }
 
 pub async fn log(

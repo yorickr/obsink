@@ -77,6 +77,14 @@ Entry {
 
 `meta` is encrypted client data: a JSON object with `path` and, from the plugin, `dev` (the name of the device that sent the entry). `blob` is set only for `type = blob`. An `index_put` whose `blob` was never uploaded gets `error` (`blob not uploaded`). Last write wins by server arrival order. An `index_put` whose `path_key` is held by a different non-deleted file is rejected with `path_conflict`.
 
+The `type` of a file ID can change from `blob` to `note`, `canvas`, `data` or `config`, from each of these to `blob`, and from `data` to `config`. All other type changes get `error` (`type is immutable`). A client that changes the type keeps the ID:
+
+- To `blob`: upload the blob, then send the entry.
+- From `blob`: pull the doc of the ID, apply the file content as a diff, push, then send the entry.
+- `data` to `config`: send the entry.
+
+A client that gets a new type for a known ID writes the new content. A local edit that it has not sent stays as a conflict copy.
+
 ## WebSocket `/ws`
 
 First client frame must be `auth`. The server closes the socket on a bad session.

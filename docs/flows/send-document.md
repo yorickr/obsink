@@ -39,7 +39,7 @@ sequenceDiagram
     Y->>E: onDocUpdate: mark dirty (no push, rev is 0)
     E->>E: putIndex: mark pidx pending
     E->>S: index_put {file, type, path_key, meta: seal("meta", file, {path}), blob: null, deleted: false}
-    S->>DB: type changed? path_key used by other live file?
+    S->>DB: type change allowed? path_key used by other live file?
     alt path_key used
         S-->>E: reject {reason: "path_conflict", file}
         E->>E: same content: adopt the other file. Different content: rename to "name (conflict DEVICE).md" and store a pending conflict

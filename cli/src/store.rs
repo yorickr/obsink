@@ -206,6 +206,11 @@ impl Store {
 
     // ---------- docs ----------
 
+    pub fn del_doc(&self, doc: &str) -> Result<()> {
+        self.db.execute("DELETE FROM docs WHERE doc=?1", [doc])?;
+        Ok(())
+    }
+
     pub fn doc(&self, doc: &str) -> Result<Option<DocRow>> {
         Ok(self
             .db

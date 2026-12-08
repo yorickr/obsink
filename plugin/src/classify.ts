@@ -78,6 +78,11 @@ const BY_EXTENSION = new Map<string, FileType>([
   [Ext.Json, FileType.Data],
 ]);
 
+/** True for a type change that a local edit makes. The server accepts the same changes. */
+export function typeChangeAllowed(from: FileType, to: FileType): boolean {
+  return from !== to && (from === FileType.Blob || to === FileType.Blob || (from === FileType.Data && to === FileType.Config));
+}
+
 /** The format of a synced file, from its path and type. */
 export function formatFor(path: string, type: FileType): Format | null {
   switch (type) {

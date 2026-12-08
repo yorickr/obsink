@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf } from "./paths";
-import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, PLUGIN_FILE_MAX, PLUGIN_ID, type Classified, type ClassifyOptions, type PluginOverride } from "./classify";
+import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, typeChangeAllowed, PLUGIN_FILE_MAX, PLUGIN_ID, type Classified, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
@@ -282,6 +282,10 @@ export class SyncEngine {
   private conflicts = new Map<string, PendingConflict>();
   private collisionHold = new Set<string>();
   private invalid = new Set<string>();
+  /** Docs whose edit turns them into a blob. Their edit is not pushed. */
+  private noPush = new Set<string>();
+  /** Blobs on their way to a doc. */
+  private converting = new Set<string>();
   private collisionSince = new Map<string, number>();
   private undecided = new Map<string, string>();
   private inbox: Promise<void> = Promise.resolve();
@@ -879,7 +883,7 @@ export class SyncEngine {
   private canPush(id: string): boolean {
     const fileRecord = this.files.get(id);
 
-    return this.transport.connected && !!fileRecord && fileRecord.rev > 0 && !this.pendingIdx.has(id);
+    return this.transport.connected && !!fileRecord && fileRecord.rev > 0 && !this.pendingIdx.has(id) && !this.noPush.has(id);
   }
 
   private onDocUpdate(docState: DocState, updateBytes: Uint8Array, origin: unknown): void {
@@ -1923,9 +1927,15 @@ export class SyncEngine {
     if (!old || old.deleted) return;
 
     if (fileRecord.deleted) await this.onRemoteDelete(old);
-    else if (old.path !== fileRecord.path) await this.onRemoteRename(old, fileRecord);
+    else await this.onRemoteChange(old, fileRecord);
 
     if (this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);
+  }
+
+  private async onRemoteChange(old: FileRec, fileRecord: FileRec): Promise<void> {
+    if (isDocType(old.type) !== isDocType(fileRecord.type)) await this.lock(old.file, () => this.receiveConversion(old, fileRecord));
+
+    if (old.path !== fileRecord.path) await this.onRemoteRename(old, fileRecord);
   }
 
   /** Stores the record. Returns the other file that holds the same path, if any. */
@@ -1970,7 +1980,7 @@ export class SyncEngine {
   private async afterApply(fileRecord: FileRec, old: FileRec | undefined): Promise<void> {
     if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
 
-    if ((!old || old.deleted) && this.transport.connected) this.background("pull " + fileRecord.path, this.pull(fileRecord.file));
+    if ((!old || old.deleted || !isDocType(old.type)) && this.transport.connected) this.background("pull " + fileRecord.path, this.pull(fileRecord.file));
   }
 
   private clearDirty(id: string): void {
@@ -2242,12 +2252,12 @@ export class SyncEngine {
 
       if (!fileRecord || fileRecord.deleted) return this.notifyModified(to);
 
-      const classified = await this.classifyPath(to);
+      const classified = classify(to, this.o.settings());
 
       await this.lock(fileRecord.file, async () => {
         if (!classified) return void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord)));
 
-        if (classified.type !== fileRecord.type) {
+        if (!this.keepsType(fileRecord, to)) {
           await this.localDeleted(fileRecord);
 
           return this.debounceLocal(to);
@@ -2258,7 +2268,7 @@ export class SyncEngine {
         this.byPathKey.delete(fileRecord.pathKey);
         fileRecord.path = to;
         fileRecord.pathKey = this.o.codec.pathKey(to);
-        fileRecord.format = classified.format;
+        fileRecord.format = formatFor(to, fileRecord.type);
         this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
         await this.putIndex(fileRecord);
       });
@@ -2544,8 +2554,7 @@ export class SyncEngine {
 
     for (const file of fresh) {
       try {
-        const contentHash = isDocType(file.type) ? fastHash(await this.o.fs.read(file.path)) : await sha256Hex(await this.o.fs.readBinary(file.path));
-        const fileRecord = byHash.get(file.type + ":" + contentHash)?.shift();
+        const fileRecord = await this.takeRenameMatch(byHash, file);
 
         if (!fileRecord) continue;
 
@@ -2558,6 +2567,19 @@ export class SyncEngine {
     }
 
     return handled;
+  }
+
+  /** The missing record with the content of the fresh file. Looks for the type by size and the type by path. */
+  private async takeRenameMatch(byHash: Map<string, FileRec[]>, file: { path: string; type: FileType }): Promise<FileRec | undefined> {
+    const byPath = classify(file.path, this.o.settings())?.type ?? file.type;
+
+    for (const type of new Set([file.type, byPath])) {
+      const contentHash = isDocType(type) ? fastHash(await this.o.fs.read(file.path)) : await sha256Hex(await this.o.fs.readBinary(file.path));
+      const list = byHash.get(type + ":" + contentHash) ?? [];
+      const found = list.findIndex((fileRecord) => this.keepsType(fileRecord, file.path));
+
+      if (found >= 0) return list.splice(found, 1)[0];
+    }
   }
 
   private recordsByHash(missing: FileRec[]): Map<string, FileRec[]> {
@@ -2582,7 +2604,7 @@ export class SyncEngine {
     this.byPathKey.delete(fileRecord.pathKey);
     fileRecord.path = file.path;
     fileRecord.pathKey = this.o.codec.pathKey(file.path);
-    fileRecord.format = file.format;
+    fileRecord.format = formatFor(file.path, fileRecord.type);
     this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
     await this.putIndex(fileRecord);
   }
@@ -2725,7 +2747,11 @@ export class SyncEngine {
 
     const docState = await this.load(id);
 
-    if (!docState.bound) await this.reconcileDoc(fileRecord, docState);
+    if (!docState.bound) return this.reconcileDoc(fileRecord, docState);
+
+    const target = docState.ver > 0 ? await this.conversion(fileRecord) : null;
+
+    if (target) await this.convertType(fileRecord, target);
   }
 
   private async reconcileDoc(fileRecord: FileRec, docState: DocState): Promise<void> {
@@ -2737,15 +2763,7 @@ export class SyncEngine {
 
     if (gate === "skip") return this.clearEditorNewer(id);
 
-    const unknownHash = !this.lastHash.has(id);
-    const format = fileRecord.format ?? Format.Text;
-    const merged = await this.mergeDisk(fileRecord, docState, format, exists ? await this.o.fs.read(fileRecord.path) : null, unknownHash);
-
-    if (merged.stop) return this.clearEditorNewer(id);
-
-    if (!(await this.writeRendered(fileRecord, docState, format, merged.disk))) return;
-
-    this.clearEditorNewer(id);
+    if (!(await this.syncAndConvert(fileRecord, docState, exists ? await this.o.fs.read(fileRecord.path) : null))) return;
 
     const fileStat = await this.o.fs.stat(fileRecord.path);
 
@@ -2754,6 +2772,50 @@ export class SyncEngine {
     if (fileRecord.path === this.sharedPath) this.background("shared plugin list", this.sharedWritten());
 
     await this.pushDiff(docState);
+  }
+
+  /** Syncs the disk text with the doc and converts an edited file. Returns false when the reconcile must end here. */
+  private async syncAndConvert(fileRecord: FileRec, docState: DocState, disk: string | null): Promise<boolean> {
+    const id = fileRecord.file;
+    const target = disk !== null && this.editedOnDisk(id, disk) ? await this.conversion(fileRecord) : null;
+
+    if (target && !isDocType(target.type)) this.noPush.add(id);
+
+    try {
+      if (!(await this.syncDisk(fileRecord, docState, disk))) return false;
+
+      if (target) await this.convertType(fileRecord, target);
+
+      return !target;
+    } finally {
+      this.noPush.delete(id);
+    }
+  }
+
+  /** True when a synced file holds text that the engine did not write or read before. */
+  private editedOnDisk(id: string, disk: string): boolean {
+    const contentHash = fastHash(disk);
+
+    return this.lastHash.has(id) && contentHash !== this.lastHash.get(id) && contentHash !== this.editorNewer.get(id);
+  }
+
+  /** Merges the disk text and the doc. Returns false when the reconcile must end here. */
+  private async syncDisk(fileRecord: FileRec, docState: DocState, disk: string | null): Promise<boolean> {
+    const id = fileRecord.file;
+    const format = fileRecord.format ?? Format.Text;
+    const merged = await this.mergeDisk(fileRecord, docState, format, disk, !this.lastHash.has(id));
+
+    if (merged.stop) {
+      this.clearEditorNewer(id);
+
+      return false;
+    }
+
+    if (!(await this.writeRendered(fileRecord, docState, format, merged.disk))) return false;
+
+    this.clearEditorNewer(id);
+
+    return true;
   }
 
   /** Decides whether a doc is reconciled now, skipped, or its missing file is a local delete. */
@@ -2848,6 +2910,129 @@ export class SyncEngine {
     this.settingsTouched(fileRecord.path);
 
     return true;
+  }
+
+  // ---------- type conversion ----------
+
+  /** The type that a local edit gives the file, when it differs from the current one. */
+  private async conversion(fileRecord: FileRec): Promise<Classified | null> {
+    const classified = await this.classifyPath(fileRecord.path);
+
+    return classified && typeChangeAllowed(fileRecord.type, classified.type) ? classified : null;
+  }
+
+  /** True when a rename to `to` keeps the type of the file. A rename is not an edit. */
+  private keepsType(fileRecord: FileRec, to: string): boolean {
+    const next = classify(to, this.o.settings())?.type;
+
+    return !!next && (next === fileRecord.type || next === classify(fileRecord.path, this.o.settings())?.type);
+  }
+
+  /** Forgets the local copy of a doc, so the next load starts from the server. */
+  private async dropDoc(id: string): Promise<void> {
+    const docState = await this.load(id);
+
+    docState.bound?.handle.destroy();
+    await this.cursorWrites.get(id);
+    this.docs.delete(id);
+    docState.awareness?.destroy();
+    await docState.persistence?.clearData();
+    docState.ydoc.destroy();
+    this.cursors.delete(id);
+    this.snapUpto.delete(id);
+    this.invalid.delete(id);
+    this.broken.delete(id);
+    this.clearEditorNewer(id);
+    this.clearDirty(id);
+    this.setLastHash(id, undefined);
+
+    for (const prefix of [PREFIX.CURSOR, PREFIX.SNAPSHOT, PREFIX.STATE_VECTOR]) await this.o.kv.del(prefix + id);
+  }
+
+  /** Changes the type of a file after a local edit. The file keeps its ID. */
+  private async convertType(fileRecord: FileRec, target: Classified): Promise<void> {
+    this.log("convert", fileRecord.path, fileRecord.type, target.type);
+
+    if (!isDocType(target.type)) return this.convertToBlob(fileRecord);
+
+    if (!isDocType(fileRecord.type)) return this.convertFromBlob(fileRecord, target);
+
+    Object.assign(fileRecord, target);
+    await this.putIndex(fileRecord);
+  }
+
+  /** Uploads the blob. The index entry with the new type follows the upload. */
+  private async convertToBlob(fileRecord: FileRec): Promise<void> {
+    await this.dropDoc(fileRecord.file);
+    Object.assign(fileRecord, { type: FileType.Blob, format: null, blob: null });
+    this.setBlobState(fileRecord.file, { blob: "", plain: "" });
+    this.markBlobPending(fileRecord.file, true);
+    await this.persistRec(fileRecord);
+
+    if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
+  }
+
+  /** Puts the file into the doc that the server has for this ID. Without a connection, the next scan tries again.
+   *  Runs in the background: the pull needs the lock of the file. */
+  private convertFromBlob(fileRecord: FileRec, target: Classified): void {
+    const id = fileRecord.file;
+
+    if (!this.transport.connected || this.converting.has(id)) return;
+
+    this.converting.add(id);
+
+    const work = async () => {
+      await this.dropDoc(id);
+
+      if (await this.pull(id)) await this.lock(id, () => this.pushAsDoc(fileRecord, target));
+    };
+
+    this.background("convert " + fileRecord.path, work().finally(() => this.converting.delete(id)));
+  }
+
+  private async pushAsDoc(fileRecord: FileRec, target: Classified): Promise<void> {
+    const id = fileRecord.file;
+    const fileStat = await this.o.fs.stat(fileRecord.path);
+
+    if (this.files.get(id) !== fileRecord || fileRecord.deleted || !fileStat) return;
+
+    const disk = await this.o.fs.read(fileRecord.path);
+    const docState = await this.load(id);
+    const isText = enc.encode(disk).length === fileStat.size;
+
+    if (!isText || !applyFile(docState.ydoc, target.format!, disk, LOCAL)) {
+      await this.dropDoc(id);
+
+      if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
+
+      return;
+    }
+
+    this.setBlobState(id, null);
+    this.markBlobPending(id, false);
+    Object.assign(fileRecord, target, { blob: null });
+    this.setLastHash(id, fastHash(disk));
+    this.setStat(id, fileStat);
+    await this.putIndex(fileRecord);
+  }
+
+  /** An entry turned a doc into a blob, or back. A local edit stays as a conflict copy. */
+  private async receiveConversion(old: FileRec, fileRecord: FileRec): Promise<void> {
+    const id = old.file;
+    const edited = isDocType(old.type) ? await this.docEditedLocally(old) : await this.blobEditedLocally(old);
+
+    await this.dropDoc(id);
+    this.setBlobState(id, null);
+    this.markBlobPending(id, false);
+    this.setStat(id, null);
+
+    if (edited) return this.keepBlobCopy(old);
+
+    if (!(await this.o.fs.stat(old.path))) return;
+
+    if (isDocType(fileRecord.type)) this.setLastHash(id, fastHash(await this.o.fs.read(old.path)));
+    // An empty synced blob differs from the new one, so the download replaces the unchanged file.
+    else this.setBlobState(id, { blob: "", plain: await sha256Hex(await this.o.fs.readBinary(old.path)) });
   }
 
   // ---------- blobs ----------
@@ -3260,6 +3445,8 @@ export class SyncEngine {
   }
 
   private async reconcileBlob(fileRecord: FileRec): Promise<void> {
+    if (this.converting.has(fileRecord.file)) return;
+
     const fileStat = await this.o.fs.stat(fileRecord.path);
     const synced = this.blobState.get(fileRecord.file);
 
@@ -3296,6 +3483,14 @@ export class SyncEngine {
 
     if (!known && fileRecord.blob && !prefix) return this.adoptRemoteBlob(fileRecord, plain, str);
 
+    await this.publishEdit(fileRecord, known && !prefix);
+  }
+
+  private async publishEdit(fileRecord: FileRec, mayConvert: boolean): Promise<void> {
+    const target = mayConvert ? await this.conversion(fileRecord) : null;
+
+    if (target) return this.convertType(fileRecord, target);
+
     if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
   }
 
@@ -3315,7 +3510,7 @@ export class SyncEngine {
 
       await this.reconcileInner(fileRecord.file);
 
-      if (!stillValid()) return null;
+      if (!stillValid() || fileRecord.type !== FileType.Note) return null;
 
       const awareness = docState.awareness ?? new awarenessProtocol.Awareness(docState.ydoc);
 
@@ -3464,7 +3659,7 @@ export class SyncEngine {
   async listVersions(path: string): Promise<VersionInfo[]> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || fileRecord.deleted || !isDocType(fileRecord.type)) return [];
+    if (!fileRecord || fileRecord.deleted) return [];
 
     const versionsReply = expectReply(await this.transport.request({ "t": "versions", doc: fileRecord.file }), "versions", "versions failed");
 
@@ -3473,15 +3668,16 @@ export class SyncEngine {
 
   async versionText(path: string, upto: number): Promise<string> {
     const fileRecord = this.recByPath(path);
+    const format = fileRecord?.format ?? classify(path, this.o.settings())?.format;
 
-    if (!fileRecord || !fileRecord.format) throw new Error(UNKNOWN_FILE);
+    if (!fileRecord || !format) throw new Error(UNKNOWN_FILE);
 
     const snapshotReply = expectReply(await this.transport.request({ "t": "get_snapshot", doc: fileRecord.file, upto }), "snapshot_data", "snapshot fetch failed");
 
     const tmp = new YDoc.Doc();
 
     YDoc.applyUpdate(tmp, this.o.codec.open("snapshot", fileRecord.file, b64dec(snapshotReply.data)));
-    const renderedText = renderFile(tmp, fileRecord.format, null);
+    const renderedText = renderFile(tmp, format, null);
 
     tmp.destroy();
 
@@ -3491,15 +3687,20 @@ export class SyncEngine {
   async restoreVersion(path: string, upto: number): Promise<void> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || !fileRecord.format) throw new Error(UNKNOWN_FILE);
+    if (!fileRecord) throw new Error(UNKNOWN_FILE);
 
     const versionText = await this.versionText(path, upto);
 
-    await this.lock(fileRecord.file, async () => {
-      const docState = await this.load(fileRecord.file);
+    // A snapshot from before the file became a blob goes to disk as a local edit.
+    if (!isDocType(fileRecord.type)) await this.o.fs.writeBinary(path, enc.encode(versionText));
+    else {
+      await this.lock(fileRecord.file, async () => {
+        const docState = await this.load(fileRecord.file);
 
-      applyFile(docState.ydoc, fileRecord.format!, versionText, "restore");
-    });
+        applyFile(docState.ydoc, fileRecord.format!, versionText, "restore");
+      });
+    }
+
     this.emit("restore", { path: fileRecord.path, size: enc.encode(versionText).length, seq: upto });
     this.audit("restore", { path: fileRecord.path, doc: fileRecord.file, upto });
 
@@ -3535,7 +3736,7 @@ export class SyncEngine {
   async listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || fileRecord.deleted || isDocType(fileRecord.type)) return [];
+    if (!fileRecord || fileRecord.deleted) return [];
 
     return (await this.blobVersionList(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
   }
@@ -3604,7 +3805,7 @@ export class SyncEngine {
   async restoreBlobVersion(path: string, rev: number): Promise<void> {
     const fileRecord = this.recByPath(path);
 
-    if (!fileRecord || fileRecord.deleted || isDocType(fileRecord.type)) throw new Error(UNKNOWN_FILE);
+    if (!fileRecord || fileRecord.deleted) throw new Error(UNKNOWN_FILE);
 
     const blobVersion = (await this.blobVersionList(fileRecord.file)).find((elem) => elem.rev === rev);
 
@@ -3612,12 +3813,19 @@ export class SyncEngine {
 
     const blobBytes = await this.fetchBlobVersion(fileRecord.file, blobVersion.blob);
 
-    await this.lock(fileRecord.file, async () => {
-      fileRecord.blob = blobVersion.blob;
-      await this.writeBlobLocal(fileRecord, blobBytes);
+    // A blob from before the file became a doc goes to disk as a local edit.
+    if (isDocType(fileRecord.type)) {
+      await this.o.fs.writeBinary(path, blobBytes);
+      await this.reconcile(fileRecord.file);
+    } else {
+      await this.lock(fileRecord.file, async () => {
+        fileRecord.blob = blobVersion.blob;
+        await this.writeBlobLocal(fileRecord, blobBytes);
 
-      if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
-    });
+        if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
+      });
+    }
+
     this.emit("restore", { path: fileRecord.path, size: blobBytes.length });
     this.audit("restore", { path: fileRecord.path, doc: fileRecord.file, message: `restored version ${rev}` });
   }
