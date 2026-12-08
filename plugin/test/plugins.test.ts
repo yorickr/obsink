@@ -290,6 +290,21 @@ describe("shared plugin list", () => {
     await waitFor(() => ids(a) === "bar,foo" && ids(b) === "bar,foo", "both IDs on both devices");
   });
 
+  it("keeps an ID that arrives while a device adopts the shared list", async () => {
+    const [a, b] = await cl.pairOf();
+    const engine = b.engine as any;
+    const merge = engine.mergeIntoDisk.bind(engine);
+    engine.mergeIntoDisk = async (rec: unknown) => {
+      await merge(rec);
+      a.fs.userWrite(SHARED_PLUGINS, '["foo"]');
+      await settle(600);
+    };
+    await clashBetween(a, b, SHARED_PLUGINS, "[]", "[]");
+    await settle(1500);
+    expect(shared(a)).toEqual(["foo"]);
+    expect(shared(b)).toEqual(["foo"]);
+  });
+
   it("creates the shared list from community-plugins.json on the first start", async () => {
     const fs = new FakeFS();
     fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink", "foo", "bar"]));

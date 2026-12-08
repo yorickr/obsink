@@ -1560,7 +1560,8 @@ export class SyncEngine {
     await this.reconcile(otherId);
   }
 
-  /** Writes the keys of the shared document that the file on disk lacks into the file on disk. */
+  /** Puts the keys of the file on disk into the shared document. The next reconcile writes the result to disk,
+   *  also when a remote update arrives before it. */
   private async mergeIntoDisk(fileRecord: FileRec): Promise<void> {
     if (!fileRecord.format || !(await this.o.fs.stat(fileRecord.path))) return;
 
@@ -1569,11 +1570,11 @@ export class SyncEngine {
     const remote = renderFile(docState.ydoc, fileRecord.format, disk);
     const merged = fileRecord.path === SHARED_PLUGINS ? mergeIdLists(remote, disk) : mergeData(fileRecord.format, remote, disk);
 
-    if (merged === null || merged === disk || contentEqual(fileRecord.format, merged, disk)) return;
+    if (merged === null) return;
 
-    this.tag(fileRecord.path, merged);
+    if (!contentEqual(fileRecord.format, merged, remote) && !applyFileAt(docState.ydoc, fileRecord.path, fileRecord.format, merged, LOCAL)) return;
 
-    if (!(await this.o.fs.write(fileRecord.path, merged, disk)) && !(await this.writeMerged(fileRecord, docState, fileRecord.format, disk, merged))) this.scheduleReconcile(fileRecord.file);
+    this.setLastHash(fileRecord.file, fastHash(disk));
   }
 
   /** Called when a write was refused because the file changed since we read it. Adds the user's edit to the doc and writes the merge of both edits. */
