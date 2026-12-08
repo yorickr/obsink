@@ -2267,11 +2267,12 @@ export class SyncEngine {
 
     if (!held || !this.files.get(held) || this.files.get(held)!.deleted) this.byPathKey.set(fileRecord.pathKey, id);
 
-    await this.persistRec(fileRecord);
-    this.setCursor(id, 0);
     let ok = true;
 
+    // Take the lock before the first await: a reconcile of this file must find its content.
     await this.lock(id, async () => {
+      await this.persistRec(fileRecord);
+      this.setCursor(id, 0);
       ok = await this.loadNewContent(fileRecord, path, format);
     });
 
