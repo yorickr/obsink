@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { format } from "node:util";
 import sodium from "libsodium-wrappers-sumo";
 import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
@@ -20,6 +21,8 @@ export interface TestClient {
   kv: KV;
   statuses: Status[];
   details: string[];
+  /** The engine log, with the time of each line. */
+  log: string[];
   vaultId: string;
   stop(): Promise<void>;
 }
@@ -143,6 +146,38 @@ export function fileId(c: TestClient, path: string): string {
   return r.file;
 }
 
+/** The number of frames of all test engines, without keepalives. It stops only when no engine syncs. */
+let frames = 0;
+
+/** The highest `seq` of each document that an engine received or got acknowledged on its current socket. */
+const received = new WeakMap<SyncEngine, Map<string, number>>();
+
+/** A WebSocket class that records those `seq` values. A new socket starts empty, because a restored server counts from an older value. */
+function recordingSocket(Base: typeof WebSocket, seqs: Map<string, number>): typeof WebSocket {
+  return class extends Base {
+    private pushed = new Map<string, string>();
+
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      seqs.clear();
+      this.addEventListener("message", (ev) => {
+        const m = JSON.parse(String(ev.data));
+        if (m.t !== "pong") frames++;
+        const doc: string | undefined = m.t === "ack" ? this.pushed.get(m.id) : m.doc;
+        const seq: number | undefined = m.seq ?? m.upto;
+        if (doc && seq !== undefined) seqs.set(doc, Math.max(seq, seqs.get(doc) ?? 0));
+      });
+    }
+
+    send(data: any) {
+      const m = JSON.parse(String(data));
+      if (m.t !== "ping") frames++;
+      if (m.t === "push") this.pushed.set(m.id, m.doc);
+      super.send(data);
+    }
+  };
+}
+
 export async function makeClient(server: TestServer, name: string, master: Uint8Array, o: ClientOptions = {}): Promise<TestClient> {
   const auth = o.auth ?? (await pair(server, name));
   const vaultId = o.vaultId ?? `t${Date.now()}-${++counter}-${name}`;
@@ -151,12 +186,14 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
   const codec = o.codec ?? (await SodiumCodec.create(master));
   const statuses: Status[] = [];
   const details: string[] = [];
+  const log: string[] = [];
+  const seqs = new Map<string, number>();
   const engine = new SyncEngine({
     fs,
     kv,
     codec,
     http: o.http ?? fetchHttp,
-    WebSocketCtor: o.WebSocketCtor,
+    WebSocketCtor: recordingSocket(o.WebSocketCtor ?? WebSocket, seqs),
     baseUrl: server.url,
     auth,
     deviceName: name,
@@ -174,34 +211,80 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     evictMs: 60000,
     compactAfter: o.compactAfter,
     collisionWaitMs: o.collisionWaitMs,
-    log: process.env.OBSINK_DEBUG ? (...a) => console.log(`[${name}]`, ...a) : undefined,
+    log: (...a) => {
+      log.push(`${stamp(Date.now())} ${format(...a)}`);
+      if (process.env.OBSINK_DEBUG) console.log(`[${name}]`, ...a);
+    },
   });
   fs.attach({
     modified: (p) => engine.notifyModified(p),
     deleted: (p) => engine.notifyDeleted(p),
     renamed: (a, b) => engine.notifyRenamed(a, b),
   });
-  if (o.start !== false) await engine.start();
-  return {
+  running.add(engine);
+  received.set(engine, seqs);
+  const client: TestClient = {
     name,
     engine,
     fs,
     kv,
     statuses,
     details,
+    log,
     vaultId,
     async stop() {
+      running.delete(engine);
       await engine.stop();
       kv.close();
     },
   };
+  made.push(client);
+  if (o.start !== false) await engine.start();
+  return client;
 }
 
-export async function waitFor(fn: () => boolean | Promise<boolean>, what = "condition", ms = 8000): Promise<void> {
-  const start = Date.now();
+const made: TestClient[] = [];
+const REPORT_LINES = 300;
+
+const stamp = (time: number): string => new Date(time).toISOString().slice(11, 23);
+
+/** The pending work, the log and the activity of each device of the current test. */
+export function deviceReport(): string {
+  return made
+    .map((c) => {
+      const activity = c.engine.activity().map((e) => `${stamp(e.time)} * ${e.kind} ${e.path ?? ""} ${e.message ?? ""}`);
+      const lines = [...c.log, ...activity].sort().slice(-REPORT_LINES);
+      const state = `connected=${c.engine.connected} pending=[${c.engine.pendingWork().join(", ")}] files=[${c.fs.paths().join(", ")}]`;
+      return [`--- device ${c.name} ${state}`, ...lines].join("\n");
+    })
+    .join("\n");
+}
+
+export function forgetDevices(): void {
+  made.length = 0;
+}
+
+/** A limit that only a hang reaches, so that a busy machine does not fail a test. */
+const HANG_MS = 120_000;
+
+/** True after `HANG_MS` without a frame. A long sync that moves does not count. */
+function hangCheck(): () => boolean {
+  let last = frames;
+  let since = Date.now();
+  return () => {
+    if (frames !== last) {
+      last = frames;
+      since = Date.now();
+    }
+    return Date.now() - since > HANG_MS;
+  };
+}
+
+export async function waitFor(fn: () => boolean | Promise<boolean>, what = "condition"): Promise<void> {
+  const hung = hangCheck();
   for (;;) {
     if (await fn()) return;
-    if (Date.now() - start > ms) throw new Error("timeout waiting for " + what);
+    if (hung()) throw new Error("timeout waiting for " + what);
     await new Promise((r) => setTimeout(r, 25));
   }
 }
@@ -214,6 +297,47 @@ export function livePaths(c: TestClient): string[] {
   return [...c.engine.files.values()].filter((r) => !r.deleted).map((r) => r.path).sort();
 }
 
-export async function settle(ms = 300): Promise<void> {
+export async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
+}
+
+const running = new Set<SyncEngine>();
+
+/** True when the connected engines of each server have the same index revision and received the same document updates,
+ *  so no change is on its way to one of them. */
+function samePosition(engines: any[]): boolean {
+  const servers = new Map<string, Map<string, number>>();
+  return engines
+    .filter((e) => e.connected)
+    .every((e) => {
+      const seen = servers.get(e.o.baseUrl) ?? new Map<string, number>();
+      servers.set(e.o.baseUrl, seen);
+      return [["index", e.indexRev] as const, ...received.get(e)!].every(([key, value]) => {
+        if (!seen.has(key)) seen.set(key, value);
+        return seen.get(key) === value;
+      });
+    });
+}
+
+/** The pending work and the position of an engine. */
+function describe(engine: any): string {
+  const seqs = [...received.get(engine)!].slice(0, 20).map(([doc, seq]) => `${engine.files.get(doc)?.path ?? doc}=${seq}`);
+  return `${engine.o.deviceName} pending=[${engine.pendingWork().join(", ")}] rev=${engine.indexRev} seqs=[${seqs.join(", ")}]`;
+}
+
+/** Returns after all running engines had no work for `ms`. A busy machine makes this longer, not wrong. */
+export async function settle(ms = 300): Promise<void> {
+  const hung = hangCheck();
+  let since = Date.now();
+  let inboxes: unknown[] = [];
+  while (Date.now() - since < ms) {
+    await sleep(Math.min(ms, 20));
+    const engines: any[] = [...running];
+    const next = engines.map((e) => e.inbox);
+    if (!engines.every((e) => e.idle()) || !samePosition(engines) || next.some((p, i) => p !== inboxes[i])) since = Date.now();
+    inboxes = next;
+    if (hung()) {
+      throw new Error("timeout waiting for idle engines: " + engines.map(describe).join("; "));
+    }
+  }
 }

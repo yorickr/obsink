@@ -76,9 +76,8 @@ describe("activity log", () => {
     const seen: number[] = [];
     (a.engine as any).o.onActivity = () => seen.push(a.engine.activity().length);
     for (let i = 0; i < 300; i++) a.fs.userWrite(`bulk/${i}.md`, `note ${i}`);
-    await waitFor(() => b.fs.files.size >= 300, "all notes on B", 60000);
-    await settle(300);
-    expect(a.engine.activity().length).toBe(500);
+    await waitFor(() => b.fs.files.size >= 300, "all notes on B");
+    await waitFor(() => a.engine.activity().length === 500, "500 events on A");
     expect(Math.max(...seen)).toBe(500);
   });
 });

@@ -255,6 +255,8 @@ export class SyncEngine {
   private epoch = 0;
   private ready = false;
   private busy = 0;
+  /** The running background work, and what each one does. */
+  private tasks = new Map<Promise<unknown>, string>();
   private working = new Map<string, number>();
   private events: ActivityEvent[] = [];
   private auditQueue: { kind: AuditKind; payload: string }[] = [];
@@ -293,8 +295,8 @@ export class SyncEngine {
       },
       onOpen: () => {
         this.emit("connect");
-        void this.flushAudit();
-        void this.resync();
+        this.background("audit flush", this.flushAudit());
+        this.background("resync", this.resync());
       },
       onClose: (authFailed) => this.onClose(authFailed),
     });
@@ -343,6 +345,30 @@ export class SyncEngine {
     }
   }
 
+  private background(what: string, work: Promise<unknown>): void {
+    const done: Promise<unknown> = work.catch((error) => this.log(what + " failed", error)).finally(() => this.tasks.delete(done));
+
+    this.tasks.set(done, what);
+  }
+
+  private pendingPromises(): Promise<unknown>[] {
+    return [...this.tasks.keys(), ...this.locks.values(), ...this.cursorWrites.values()];
+  }
+
+  /** The work that is queued or running. The waits before a download retry ("d:") and a collision retry ("c:") are not work. */
+  pendingWork(): string[] {
+    const timers = [...this.timers.keys()].filter((key) => !key.startsWith("d:") && !key.startsWith("c:"));
+    const locks = [...this.locks.keys()].map((id) => "lock " + this.pathOf(id));
+    const cursors = [...this.cursorWrites.keys()].map((id) => "cursor " + this.pathOf(id));
+    const connecting = this.transport.connecting ? ["connecting"] : [];
+
+    return [...this.tasks.values(), ...timers.map((key) => "timer " + key), ...locks, ...cursors, ...connecting];
+  }
+
+  idle(): boolean {
+    return this.pendingWork().length === 0;
+  }
+
   private emit(activityKind: ActivityKind, obj: { path?: string; size?: number; seq?: number; message?: string; pending?: boolean; oldCopy?: boolean } = {}): void {
     const activityEvent: ActivityEvent = { time: Date.now(), kind: activityKind, ...obj };
 
@@ -361,7 +387,7 @@ export class SyncEngine {
 
     if (this.auditQueue.length > AUDIT_QUEUE_LIMIT) this.auditQueue.splice(0, this.auditQueue.length - AUDIT_QUEUE_LIMIT);
 
-    void this.flushAudit();
+    this.background("audit flush", this.flushAudit());
   }
 
   private async flushAudit(): Promise<void> {
@@ -523,10 +549,10 @@ export class SyncEngine {
 
     if (this.indexRev > 0) this.ready = true;
 
-    this.evictTimer = setInterval(() => void this.evictIdle(), 5000);
+    this.evictTimer = setInterval(() => this.background("evict", this.evictIdle()), 5000);
     this.transport.start();
 
-    if (this.ready) void this.scan().catch((error) => this.log("scan failed", error));
+    if (this.ready) this.background("scan", this.scan());
   }
 
   async stop(): Promise<void> {
@@ -536,18 +562,23 @@ export class SyncEngine {
 
     if (this.evictTimer) clearInterval(this.evictTimer);
 
-    for (const timeout of this.timers.values()) clearTimeout(timeout);
+    this.clearTimers();
 
-    this.timers.clear();
+    while (this.pendingPromises().length) await Promise.all(this.pendingPromises());
+
+    this.clearTimers();
     this.dlFails.clear();
-    await this.inbox.catch(() => {});
-
-    while (this.locks.size) await Promise.all(this.locks.values());
 
     for (const docState of [...this.docs.values()]) {
       docState.bound?.handle.destroy();
       await this.unload(docState);
     }
+  }
+
+  private clearTimers(): void {
+    for (const timeout of this.timers.values()) clearTimeout(timeout);
+
+    this.timers.clear();
   }
 
   reconnectNow(): void {
@@ -660,6 +691,8 @@ export class SyncEngine {
       this.lastHash.delete(id);
       void this.o.kv.del("lh:" + id);
     } else {
+      clearTimeout(this.timers.get("s:" + id));
+      this.timers.delete("s:" + id);
       this.lastHash.set(id, contentHash);
       void this.o.kv.set("lh:" + id, contentHash);
     }
@@ -773,7 +806,7 @@ export class SyncEngine {
     this.dirty.add(docState.id);
     void this.o.kv.set("dirty:" + docState.id, true);
 
-    if (this.canPush(docState.id)) void this.sendPush(docState, updateBytes);
+    if (this.canPush(docState.id)) this.background("push " + this.pathOf(docState.id), this.sendPush(docState, updateBytes));
   }
 
   private async sendPush(docState: DocState, updateBytes: Uint8Array): Promise<void> {
@@ -831,7 +864,12 @@ export class SyncEngine {
   // ---------- inbound messages ----------
 
   private enqueue(serverMessage: any): void {
-    this.inbox = this.inbox.then(() => this.handle(serverMessage)).catch((error) => this.log("handle error", error));
+    this.queueInbox("message " + serverMessage.t, () => this.handle(serverMessage));
+  }
+
+  private queueInbox(what: string, run: () => Promise<void>): void {
+    this.inbox = this.inbox.then(run).catch((error) => this.log("handle error", error));
+    this.background(what, this.inbox);
   }
 
   private async bumpIndexRev(rev: number): Promise<void> {
@@ -884,7 +922,7 @@ export class SyncEngine {
     } else if (match.seq === cur + 1) {
       this.setCursor(match.doc, match.seq!);
     } else if (match.seq! > cur + 1 && !this.pulling.has(match.doc)) {
-      void this.pull(match.doc).catch(() => {});
+      this.background("pull " + this.pathOf(match.doc), this.pull(match.doc));
     }
   }
 
@@ -943,12 +981,21 @@ export class SyncEngine {
     if (!fileRecord || fileRecord.deleted) return;
 
     if (seq === 0 && !this.lastHash.has(doc)) {
-      const timeout = setTimeout(() => void this.reconcile(doc).catch(() => {}), 1500);
-
-      (timeout as any).unref?.();
+      this.startTimer("s:" + doc, 1500, () => this.background("reconcile " + this.pathOf(doc), this.reconcile(doc)));
     } else if (was || !this.lastHash.has(doc)) {
       await this.reconcile(doc);
     }
+  }
+
+  private startTimer(key: string, delayMs: number, run: () => void): void {
+    clearTimeout(this.timers.get(key));
+    this.timers.set(
+      key,
+      setTimeout(() => {
+        this.timers.delete(key);
+        run();
+      }, delayMs),
+    );
   }
 
   private async onSynced(doc: string, seq: number): Promise<void> {
@@ -1155,7 +1202,7 @@ export class SyncEngine {
   private async putIndex(fileRecord: FileRec): Promise<void> {
     const ver = await this.markIndexPending(fileRecord);
 
-    if (this.transport.connected) void this.sendIndexPut(fileRecord, ver);
+    if (this.transport.connected) this.background("index put " + fileRecord.path, this.sendIndexPut(fileRecord, ver));
   }
 
   private async sendIndexPut(fileRecord: FileRec, ver: number): Promise<void> {
@@ -1212,7 +1259,7 @@ export class SyncEngine {
 
     this.deferredEntries.delete(file);
 
-    if (deferred && deferred.rev > ackRev) this.inbox = this.inbox.then(() => this.applyEntry(deferred)).catch((error) => this.log("handle error", error));
+    if (deferred && deferred.rev > ackRev) this.queueInbox("deferred entry", () => this.applyEntry(deferred));
   }
 
   private async sendPendingIndex(): Promise<void> {
@@ -1298,9 +1345,7 @@ export class SyncEngine {
     if (since === undefined) {
       since = Date.now();
       this.collisionSince.set(cur.file, since);
-      const timeout = setTimeout(() => this.retryCollision(otherId), wait + 50);
-
-      (timeout as any).unref?.();
+      this.startTimer("c:" + cur.file, wait + 50, () => this.retryCollision(otherId));
     }
 
     if (Date.now() - since >= wait) return "split";
@@ -1329,7 +1374,7 @@ export class SyncEngine {
 
     if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
 
-    void this.pull(otherId);
+    this.background("pull " + fileRecord.path, this.pull(otherId));
     this.scheduleReconcile(otherId);
   }
 
@@ -1348,7 +1393,7 @@ export class SyncEngine {
       return;
     }
 
-    void this.lock(mineId, () => this.loseCollision(mine, otherId)).catch((error) => this.log("collision failed", error));
+    this.background("collision " + mine.path, this.lock(mineId, () => this.loseCollision(mine, otherId)));
   }
 
   /** Moves a file on disk and in the index to `newPath`. */
@@ -1761,7 +1806,7 @@ export class SyncEngine {
 
     if (collided) this.collisionHold.add(fileRecord.file);
 
-    void this.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)).catch((error) => this.log("collision failed", error));
+    this.background("collision " + holder.path, this.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)));
 
     return collided;
   }
@@ -1828,7 +1873,7 @@ export class SyncEngine {
   private async afterApply(fileRecord: FileRec, old: FileRec | undefined): Promise<void> {
     if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
 
-    if ((!old || old.deleted) && this.transport.connected) void this.pull(fileRecord.file);
+    if ((!old || old.deleted) && this.transport.connected) this.background("pull " + fileRecord.path, this.pull(fileRecord.file));
   }
 
   private clearDirty(id: string): void {
@@ -1893,12 +1938,14 @@ export class SyncEngine {
     const tag = this.tags.get(path);
 
     if (tag && tag.until > Date.now()) {
-      void this.o.fs.read(path).then(
+      const compare = this.o.fs.read(path).then(
         (diskText) => {
           if (fastHash(diskText) !== tag.hash) this.debounceLocal(path);
         },
         () => this.debounceLocal(path),
       );
+
+      this.background("compare " + path, compare);
 
       return;
     }
@@ -1915,7 +1962,7 @@ export class SyncEngine {
 
     const fileRecord = this.recByPath(path);
 
-    if (fileRecord && !fileRecord.deleted) void this.lock(fileRecord.file, async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord))));
+    if (fileRecord && !fileRecord.deleted) this.background("delete " + path, this.lock(fileRecord.file, async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord)))));
   }
 
   /** For a bundle file of a plugin that does not sync on this device: forgets the local copy and returns true.
@@ -2069,7 +2116,7 @@ export class SyncEngine {
   notifyRenamed(from: string, to: string): void {
     if (this.consumeSelfOp(`mv:${from}>${to}`)) return;
 
-    void (async () => {
+    const renamed = (async () => {
       const fileRecord = this.recByPath(from);
 
       if (!fileRecord || fileRecord.deleted) return this.notifyModified(to);
@@ -2095,6 +2142,8 @@ export class SyncEngine {
         await this.putIndex(fileRecord);
       });
     })();
+
+    this.background("rename " + to, renamed);
   }
 
   private debounceLocal(path: string): void {
@@ -2107,7 +2156,7 @@ export class SyncEngine {
       pendingKey,
       setTimeout(() => {
         this.timers.delete(pendingKey);
-        void this.localChanged(path).catch((error) => this.log("local change failed", path, error));
+        this.background("local change " + path, this.localChanged(path));
       }, pluginFileOf(path) ? (this.o.pluginQuietMs ?? 3000) : (this.o.quietMs ?? 150)),
     );
   }
@@ -2510,7 +2559,7 @@ export class SyncEngine {
       reconcileKey,
       setTimeout(() => {
         this.timers.delete(reconcileKey);
-        void this.reconcile(id).catch((error) => this.log("reconcile failed", error));
+        this.background("reconcile " + this.pathOf(id), this.reconcile(id));
       }, 60),
     );
   }
@@ -2564,7 +2613,7 @@ export class SyncEngine {
 
     if (fileStat) this.setStat(id, fileStat);
 
-    if (fileRecord.path === SHARED_PLUGINS) void this.sharedWritten().catch((error) => this.log("shared plugin list failed", error));
+    if (fileRecord.path === SHARED_PLUGINS) this.background("shared plugin list", this.sharedWritten());
 
     await this.pushDiff(docState);
   }
@@ -2837,7 +2886,7 @@ export class SyncEngine {
           return;
         }
 
-        void this.onRemoteBlob(cur).catch((error) => this.log(DOWNLOAD_FAILED, cur.path, error));
+        this.background("blob download " + cur.path, this.onRemoteBlob(cur));
       }, delay),
     );
   }
@@ -2894,7 +2943,7 @@ export class SyncEngine {
       bundleKey,
       setTimeout(() => {
         this.timers.delete(bundleKey);
-        void this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log(BUNDLE_FAILED, id, error));
+        this.background("plugin bundle " + id, this.lock("bundle:" + id, () => this.applyBundle(id)));
       }, 300),
     );
   }
@@ -2909,7 +2958,7 @@ export class SyncEngine {
       uploadKey,
       setTimeout(() => {
         this.timers.delete(uploadKey);
-        void this.uploadBundle(id).catch((error) => this.log("plugin upload failed", id, error));
+        this.background("plugin upload " + id, this.uploadBundle(id));
       }, this.o.pluginQuietMs ?? 3000),
     );
   }
@@ -3229,7 +3278,7 @@ export class SyncEngine {
     if (cur === undefined || !this.compactDue(id, cur) || this.compactBlocked(id, cur)) return;
 
     this.compacting.add(id);
-    void this.sendSnapshot(docState, cur);
+    this.background("snapshot " + this.pathOf(id), this.sendSnapshot(docState, cur));
   }
 
   private async sendSnapshot(docState: DocState, cur: number): Promise<void> {

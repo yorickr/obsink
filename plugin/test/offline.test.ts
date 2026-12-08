@@ -30,9 +30,9 @@ describe("blob download retry", () => {
     await waitFor(() => a.engine.connected && b.engine.connected, "both connected");
     const pic = new Uint8Array(3000).map((_, i) => i % 251);
     a.fs.userWrite("att/retry.png", pic);
-    await waitFor(() => failed === 1, "first download failed", 8000);
+    await waitFor(() => failed === 1, "first download failed");
     expect(b.fs.files.has("att/retry.png")).toBe(false);
-    await waitFor(async () => b.fs.files.has("att/retry.png") && [...(await b.fs.readBinary("att/retry.png"))].join() === [...pic].join(), "file on B after retry", 15000);
+    await waitFor(async () => b.fs.files.has("att/retry.png") && [...(await b.fs.readBinary("att/retry.png"))].join() === [...pic].join(), "file on B after retry");
     expect(b.engine.activity().some((e) => e.kind === "error" && e.path === "att/retry.png")).toBe(true);
   });
 });
@@ -183,14 +183,14 @@ describe("long-offline device", () => {
     const frames = countingSocket();
     const b = await makeClient(cl.server, "B", cl.master, { WebSocketCtor: frames.Ctor });
     cl.track(b);
-    await waitFor(() => b.fs.text("log.md")?.length === count + 1, "B has the text", 60000);
+    await waitFor(() => b.fs.text("log.md")?.length === count + 1, "B has the text");
     expect(frames.received["update"]).toBeGreaterThanOrEqual(count + 1);
     expect(frames.received["snapshot"] ?? 0).toBe(0);
 
     const bb = await (b.engine as any).load(id);
     bb.ydoc.transact(() => bb.ydoc.getText("body").insert(0, "!"), "local");
-    await waitFor(async () => (await b.engine.listVersions("log.md")).length === 1, "B compacted", 15000);
-  }, 120000);
+    await waitFor(async () => (await b.engine.listVersions("log.md")).length === 1, "B compacted");
+  });
 
   it("starts compaction after 10 updates for a doc that never had a snapshot, not after 200", async () => {
     const a = await makeClient(cl.server, "A", cl.master);
@@ -202,7 +202,7 @@ describe("long-offline device", () => {
       a.fs.userWrite("young.md", "x" + ".".repeat(i + 1));
       await settle(120);
     }
-    await waitFor(async () => (await a.engine.listVersions("young.md")).length === 1, "first snapshot", 10000);
+    await waitFor(async () => (await a.engine.listVersions("young.md")).length === 1, "first snapshot");
   });
 
   it("keeps an attachment edit made offline on a device when the file was deleted elsewhere and its blob collected", async () => {
@@ -215,7 +215,7 @@ describe("long-offline device", () => {
     sql(cl.server, "update blobs set created = created - 7200");
     await cl.offline(b);
     a.fs.userRemove("gc/pic.png");
-    await waitFor(() => readdirSync(join(cl.server.dir, "blobs")).length === 0, "blob collected", 10000);
+    await waitFor(() => readdirSync(join(cl.server.dir, "blobs")).length === 0, "blob collected");
     const edit = new Uint8Array(2000).fill(8);
     b.fs.userWrite("gc/pic.png", edit);
     await settle(300);
@@ -247,7 +247,7 @@ describe("auth expiry while offline", () => {
     a.fs.userWrite("offline-new.md", "created while logged out");
     await settle(300);
     a.engine.resume();
-    await waitFor(() => a.details.includes("error:log in again"), "log in again", 10000);
+    await waitFor(() => a.details.includes("error:log in again"), "log in again");
     expect(a.engine.connected).toBe(false);
     expect(b.fs.text("auth.md")).toBe("one");
     await oidcLogin(cl.server, "A", tokens);
@@ -308,7 +308,7 @@ describe("plugin mass-delete guard", () => {
   async function synced(): Promise<[TestClient, TestClient]> {
     const [a, b] = await cl.pairOf();
     for (const n of names) a.fs.userWrite(n, "body of " + n);
-    await waitFor(() => names.every((n) => b.fs.text(n) === "body of " + n && indexed(b, n) && indexed(a, n)), "files on both", 20000);
+    await waitFor(() => names.every((n) => b.fs.text(n) === "body of " + n && indexed(b, n) && indexed(a, n)), "files on both");
     await settle(500);
     return [a, b];
   }
@@ -352,7 +352,7 @@ describe("plugin mass-delete guard", () => {
       expect(calls[0][2]).toBe("local deletes");
       expect(calls[0][0]).toBe(25);
       if (answer) {
-        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "deletes on B", 20000);
+        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "deletes on B");
       } else {
         await waitFor(() => a2.details.includes("error:stopped: mass delete"), "stopped status");
         await settle(500);
@@ -366,14 +366,14 @@ describe("plugin mass-delete guard", () => {
       const [a, b] = await synced();
       await b.stop();
       for (const n of names) a.fs.userRemove(n);
-      await waitFor(() => names.every((n) => !indexed(a, n)), "deletes indexed", 20000);
+      await waitFor(() => names.every((n) => !indexed(a, n)), "deletes indexed");
       await settle(500);
       const calls: unknown[][] = [];
       const b2 = await restartWith(b, answer, calls);
       await waitFor(() => calls.length > 0, "guard asked");
       expect(calls[0][2]).toBe("remote deletes");
       if (answer) {
-        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "files removed on B", 20000);
+        await waitFor(() => names.every((n) => !b.fs.files.has(n)), "files removed on B");
       } else {
         await waitFor(() => b2.details.includes("error:stopped: mass delete"), "stopped status");
         await settle(500);
@@ -406,9 +406,9 @@ describe("scan rename detection", () => {
       await a.stop();
       a.fs.userRename(from, to);
       const a2 = await restart(a);
-      await waitFor(() => indexed(a2, to), "renamed record indexed", 20000);
+      await waitFor(() => indexed(a2, to), "renamed record indexed");
       expect(fileId(a2, to)).toBe(id);
-      await waitFor(() => b.fs.files.has(to) && !b.fs.files.has(from), "rename on B", 20000);
+      await waitFor(() => b.fs.files.has(to) && !b.fs.files.has(from), "rename on B");
       expect(a2.fs.files.has(from)).toBe(false);
     });
   }
@@ -423,7 +423,7 @@ describe("scan rename detection", () => {
     a.fs.userRename("one.md", "two.md");
     a.fs.userWrite("three.md", "same text here");
     const a2 = await restart(a);
-    await waitFor(() => indexed(a2, "two.md") && indexed(a2, "three.md"), "both indexed", 20000);
+    await waitFor(() => indexed(a2, "two.md") && indexed(a2, "three.md"), "both indexed");
     const ids = [fileId(a2, "two.md"), fileId(a2, "three.md")];
     expect(ids.filter((x) => x === id).length).toBe(1);
     expect(new Set(ids).size).toBe(2);

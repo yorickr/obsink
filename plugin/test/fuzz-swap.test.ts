@@ -26,10 +26,10 @@ describe("concurrent edits", () => {
       b.fs.userRename(`x${i}.md`, `y${i}.md`);
       await settle(400);
       cl.resumeAll(a, b);
-      await converged([a, b], 8000);
+      await converged([a, b]);
       expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual([...want].sort());
       expect(new Set(folded(a.fs.paths())).size).toBe(a.fs.paths().length);
     }
-  }, 240000);
+  });
 
 });

@@ -26,7 +26,18 @@ function freePort(): Promise<number> {
   });
 }
 
+/** Another test file can take a free port before the server binds it, so a start with a new port is tried again. */
 export async function startServer(env: Record<string, string> = {}, at: { dir?: string; port?: number } = {}): Promise<TestServer> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await spawnServer(env, at);
+    } catch (e) {
+      if (at.port !== undefined || attempt === 5) throw e;
+    }
+  }
+}
+
+async function spawnServer(env: Record<string, string>, at: { dir?: string; port?: number }): Promise<TestServer> {
   const dir = at.dir ?? mkdtempSync(join(tmpdir(), "obsink-test-"));
   const port = at.port ?? (await freePort());
   const proc = spawn(serverBin, [], { env: { ...process.env, OBSINK_DATA: dir, OBSINK_BIND: `127.0.0.1:${port}`, ...env }, stdio: ["ignore", "pipe", "inherit"] });

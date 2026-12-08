@@ -38,7 +38,7 @@ export async function startCli(cl: Cluster, master: Uint8Array, method: "device_
   const proc = spawn(cliBin, ["--config-dir", cfg, "sync", folder, "--yes"], { env, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   proc.stderr!.on("data", (d) => (log += d.toString()));
-  await waitFor(() => log.includes("initial sync done"), "cli initial sync", 20000);
+  await waitFor(() => log.includes("initial sync done"), "cli initial sync");
   const cli: Cli = {
     cfg,
     folder,

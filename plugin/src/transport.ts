@@ -29,11 +29,17 @@ export class Transport {
   private reauthTimer: ReturnType<typeof setTimeout> | null = null;
   private needFresh = false;
   private gen = 0;
+  private authenticating = false;
 
   constructor(private o: TransportOptions) {}
 
   get connected(): boolean {
     return this.ready;
+  }
+
+  /** A connection attempt runs. The wait before the next attempt does not count. */
+  get connecting(): boolean {
+    return !this.stopped && !this.ready && (this.authenticating || this.ws !== null);
   }
 
   start(): void {
@@ -111,9 +117,15 @@ export class Transport {
     const gen = ++this.gen;
     let session: string;
 
+    this.authenticating = true;
+
     try {
       session = await this.o.auth.session(this.needFresh);
+
+      if (gen === this.gen) this.authenticating = false;
     } catch (error) {
+      if (gen === this.gen) this.authenticating = false;
+
       if (gen !== this.gen || this.stopped) return;
 
       if (!this.authFailed(error)) this.retryLater();
