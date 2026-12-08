@@ -18,12 +18,12 @@ use crate::codec::{
 };
 use crate::crypto::{Codec, Kind};
 use crate::keys;
-use crate::fs::{Root, Stat, sha256_file};
+use crate::fs::{SharedRules, Root, Stat, sha256_file};
 use crate::models::{
     Format, apply_file, content_equal, merge_data, merge_id_lists, render_file,
 };
 use crate::paths::{compile_allowlist, base_of, dir_of, ext_of, fold_path, normalize_path};
-use crate::settings::{SettingsState, settings_path};
+use crate::settings::{SettingsState, detect_config_dir, is_settings_path, settings_on_disk};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
 use obsink_protocol::frames::{AUDIT_QUEUE_LIMIT, AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
@@ -491,13 +491,51 @@ impl Engine {
         Ok(engine)
     }
 
+    /// The rules of this engine, for the watcher.
+    pub fn shared_rules(&self) -> SharedRules {
+        self.root.rules.clone()
+    }
+
     /// Reads the synced settings again. A changed value brings the next scan forward.
     fn reload_settings(&mut self) {
+        self.reload_settings_with(Vec::new());
+    }
+
+    /// Looks for the config folder in the entries before they are applied, so that their files classify right.
+    fn detect_config(&mut self, entries: &[Entry]) {
+        let incoming: Vec<String> = entries
+            .iter()
+            .filter(|entry| !entry.deleted && entry.kind == EntryType::Known(FileType::Config))
+            .filter_map(|entry| self.decode_meta(entry).ok())
+            .filter(|path| is_settings_path(path))
+            .collect();
+        if !incoming.is_empty() {
+            self.reload_settings_with(incoming);
+        }
+    }
+
+    /// `incoming` holds the settings files that the server has and that have no record yet. Only a settings file
+    /// of type config names the config folder. Files on disk have no type, so they count only when the records and
+    /// `incoming` hold none.
+    fn reload_settings_with(&mut self, incoming: Vec<String>) {
+        let mut found: Vec<String> = self
+            .files
+            .values()
+            .filter(|file_record| !file_record.deleted && file_record.ftype == FileType::Config)
+            .map(|file_record| file_record.path.clone())
+            .filter(|path| is_settings_path(path))
+            .chain(incoming)
+            .collect();
+        if found.is_empty() {
+            found = settings_on_disk(&self.root.path);
+        }
+        self.rules.config_dir = detect_config_dir(found);
         if self.settings.reload(&self.root.path, &self.rules.config_dir) {
             self.next_scan = Instant::now();
         }
         self.rules.large_file_bytes = u64::from(self.settings.current.large_file_limit_mib) * MIB;
         self.rules.allow = compile_allowlist(&self.settings.current.allowlist).expect("the settings were checked");
+        self.root.rules.write().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&self.rules);
     }
 
     /// False for a path that this device leaves alone, on disk and on the server.
@@ -689,6 +727,7 @@ impl Engine {
     }
 
     async fn on_index_entry(&mut self, entry: &Entry) -> Result<()> {
+        self.detect_config(std::slice::from_ref(entry));
         let new_doc = self.apply_entry(entry).await?;
         if let Some(rev) = entry.rev {
             self.set_index_rev(rev)?;
@@ -1174,6 +1213,7 @@ impl Engine {
         let connection = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
         self.check_epoch(server_rev, epoch)?;
         let (rev, entries) = connection.index_pull(self.index_rev).await?;
+        self.detect_config(&entries);
         self.guard_remote_deletes(&entries)?;
         if self.first_run {
             self.first_run_check(&entries).await?;
@@ -2106,7 +2146,7 @@ impl Engine {
     }
 
     async fn local_changed(&mut self, path: &str) -> Result<()> {
-        if path == settings_path(&self.rules.config_dir) {
+        if is_settings_path(path) {
             self.reload_settings();
         }
         let Some(file_stat) = self.root.stat(path) else {
@@ -2714,7 +2754,7 @@ impl Engine {
                 Pass::Done => break,
             }
         }
-        if file_record.path == settings_path(&self.rules.config_dir) {
+        if is_settings_path(&file_record.path) {
             self.reload_settings();
         }
         if edited && let Some(classified) = self.conversion(&file_record) {

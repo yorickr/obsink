@@ -1,4 +1,5 @@
 //! The synced settings file. The plugin writes it, the CLI only reads it.
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -9,6 +10,7 @@ use obsink_protocol::settings::{
 };
 use serde::Deserialize;
 
+use crate::classify::CONFIG_DIR;
 use crate::paths::compile_allowlist;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -48,6 +50,38 @@ pub fn parse(text: &str) -> Result<Settings> {
 
 pub fn settings_path(config_dir: &str) -> String {
     format!("{config_dir}/{SETTINGS_FILE}")
+}
+
+/// True for `<folder>/obsink-settings.json`, with a folder at the top level.
+pub fn is_settings_path(path: &str) -> bool {
+    path.split_once('/').is_some_and(|(_, name)| name == SETTINGS_FILE)
+}
+
+/// The config folder among these paths: the folder that holds the settings file. `.obsidian` wins, then the
+/// first name. Without a settings file it is `.obsidian`.
+pub fn detect_config_dir<P: AsRef<str>>(paths: impl IntoIterator<Item = P>) -> String {
+    let folders: BTreeSet<String> = paths
+        .into_iter()
+        .filter(|path| is_settings_path(path.as_ref()))
+        .filter_map(|path| path.as_ref().split_once('/').map(|(folder, _)| folder.to_string()))
+        .collect();
+    match folders.first() {
+        Some(first) if !folders.contains(CONFIG_DIR) => first.clone(),
+        _ => CONFIG_DIR.to_string(),
+    }
+}
+
+/// The settings files in the top-level folders on disk.
+pub fn settings_on_disk(root: &Path) -> Vec<String> {
+    let Ok(reader) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    reader
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| entry.path().join(SETTINGS_FILE).is_file())
+        .map(|entry| settings_path(&entry.file_name().to_string_lossy()))
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -122,6 +156,16 @@ mod tests {
         let parsed = parse("{}").unwrap();
         assert_eq!(parsed.allowlist, DEFAULT_ALLOWLIST);
         assert!(compile_allowlist(&parsed.allowlist).is_ok());
+    }
+
+    #[test]
+    fn the_folder_with_the_settings_file_is_the_config_folder() {
+        let file = |folder: &str| settings_path(folder);
+        assert_eq!(detect_config_dir([file("config"), "a.md".to_string()]), "config");
+        assert_eq!(detect_config_dir([file("b"), file("a")]), "a");
+        assert_eq!(detect_config_dir([file("a"), file(CONFIG_DIR)]), CONFIG_DIR);
+        assert_eq!(detect_config_dir(Vec::<String>::new()), CONFIG_DIR);
+        assert_eq!(detect_config_dir([file("a/b")]), CONFIG_DIR);
     }
 
     #[test]

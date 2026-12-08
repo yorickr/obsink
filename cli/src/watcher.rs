@@ -9,21 +9,23 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::engine::FsEvent;
 use crate::fs::{IGNORE_FILE, Root};
+use crate::paths::dir_of;
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 pub type Handle = Debouncer<RecommendedWatcher, RecommendedCache>;
 
-fn skip_dir(rel: &str) -> bool {
-    rel == ".git" || rel.starts_with(".git/") || rel == ".trash" || rel.starts_with(".trash/")
-}
-
 fn map_event(root: &Root, kind: EventKind, paths: &[std::path::PathBuf], out: &mut Vec<FsEvent>) {
-    let rel = |path: &std::path::Path| root.rel(path).filter(|found| !skip_dir(found));
     let is_dir = |path: &std::path::Path| {
         std::fs::symlink_metadata(path)
             .map(|meta| meta.is_dir())
             .unwrap_or(false)
+    };
+    let rel = |path: &std::path::Path| {
+        root.rel(path).filter(|found| {
+            let dir = if is_dir(path) { found } else { dir_of(found) };
+            dir.is_empty() || !root.skips_dir(dir)
+        })
     };
     match kind {
         EventKind::Access(_) => {}

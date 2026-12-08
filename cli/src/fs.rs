@@ -1,10 +1,12 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use sha2::{Digest, Sha256};
 
+use crate::classify::{Rules, hidden_skipped};
 use crate::paths::normalize_path;
 
 pub const IGNORE_FILE: &str = ".obsinkignore";
@@ -15,8 +17,12 @@ pub struct Stat {
     pub size: u64,
 }
 
+/// The rules that the engine and the watcher read.
+pub type SharedRules = Arc<RwLock<Rules>>;
+
 pub struct Root {
     pub path: PathBuf,
+    pub rules: SharedRules,
     ignore: Gitignore,
 }
 
@@ -70,7 +76,11 @@ impl Root {
             let _ = builder.add(&file);
         }
         let ignore = builder.build().unwrap_or_else(|_| Gitignore::empty());
-        Ok(Root { path, ignore })
+        Ok(Root {
+            path,
+            rules: SharedRules::default(),
+            ignore,
+        })
     }
 
     pub fn reload_ignore(&mut self) {
@@ -89,6 +99,11 @@ impl Root {
         self.ignore
             .matched_path_or_any_parents(rel, is_dir)
             .is_ignore()
+    }
+
+    /// True for a hidden folder that no walk or watch goes into.
+    pub fn skips_dir(&self, rel: &str) -> bool {
+        hidden_skipped(rel, &self.rules.read().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Resolves a relative path from the server or from a watch event. Rejects anything that leaves the root.
@@ -174,7 +189,7 @@ impl Root {
                 continue;
             }
             if entry_type.is_dir() {
-                if rel == ".git" || rel == ".trash" || self.is_ignored(&rel, true) {
+                if self.skips_dir(&rel) || self.is_ignored(&rel, true) {
                     continue;
                 }
                 self.walk(&path, out);

@@ -13,7 +13,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
 - A sync does not delete or overwrite a local edit that has not synced. A note with such an edit stays on disk when another device deletes it, and syncs again as a new file. An attachment with such an edit becomes `name (conflict <device>).ext` when another device changed it. You choose in the conflict dialog.
-- Every device downloads every file on the sync allowlist. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. With the toggle on, a device uploads the code of all installed plugins, but only when the server has no copy or an older `version`. `.obsidian/obsink-plugins.json` lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
+- Every device downloads every file on the sync allowlist. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. With the toggle on, a device uploads the code of all installed plugins, but only when the server has no copy or an older `version`. `obsink-plugins.json` in the config folder lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
 
 ## Quick start
 
@@ -94,7 +94,7 @@ Client settings, for each device. A value below 1, or one that is not a whole nu
 | `OBSINK_COMPACT_AFTER` | Compaction threshold | `200` | updates of a note before the device makes a snapshot |
 | `OBSINK_PULL_BATCH` | Pull batch | `24` | notes that the device pulls at the same time |
 
-Synced settings, for all devices, are in `.obsidian/obsink-settings.json`. Change them in the "Synced settings" section of the plugin settings. The CLI only reads the file.
+Synced settings, for all devices, are in `obsink-settings.json` in the config folder (`.obsidian`, or the folder that you set in Obsidian). Change them in the "Synced settings" section of the plugin settings. The CLI only reads the file.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -104,7 +104,7 @@ Synced settings, for all devices, are in `.obsidian/obsink-settings.json`. Chang
 | `massDelete.percentMinFiles` | `5` | the percent rule applies to a batch of more files than this |
 | `massDelete.percent` | `25` | a batch over this share of the live files is a mass delete, from 0 to 100 |
 
-The default `allowlist` is `.obsidian/**` and `**/*.<extension>` for `md`, `canvas`, `base`, `json`, `yaml`, `yml`, `css`, `txt`, `png`, `jpg`, `jpeg`, `gif`, `bmp`, `svg`, `webp`, `avif`, `mp3`, `wav`, `m4a`, `ogg`, `3gp`, `flac`, `mp4`, `webm`, `ogv`, `mov`, `mkv` and `pdf`. A file that is not on the list stays on the disk and on the server, and gets no changes. `obsink-settings.json` always syncs. `.obsinkignore` of the CLI applies on top of the list.
+The default `allowlist` is `.obsidian/**` (which means the config folder) and `**/*.<extension>` for `md`, `canvas`, `base`, `json`, `yaml`, `yml`, `css`, `txt`, `png`, `jpg`, `jpeg`, `gif`, `bmp`, `svg`, `webp`, `avif`, `mp3`, `wav`, `m4a`, `ogg`, `3gp`, `flac`, `mp4`, `webm`, `ogv`, `mov`, `mkv` and `pdf`. A file that is not on the list stays on the disk and on the server, and gets no changes. `obsink-settings.json` always syncs. `.obsinkignore` of the CLI applies on top of the list.
 
 One invalid key makes the whole file invalid. The device then keeps the last valid values, or the defaults when it read no valid file since start. Without a file, the defaults apply.
 

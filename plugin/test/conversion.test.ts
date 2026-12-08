@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { useCluster, type Cluster } from "./support/cluster";
-import { settle, waitFor, type TestClient } from "./support/client";
+import { indexed, settle, waitFor, type TestClient } from "./support/client";
 
 const LIMIT_1_MIB = '{"largeFileLimitMiB": 1}';
 const BIG = "a line of text\n".repeat(150_000);
@@ -80,5 +80,20 @@ describe("type conversion", () => {
     expect(versions.length).toBe(1);
     await a.engine.restoreBlobVersion("n.md", versions[0].rev);
     await waitFor(() => has(a, "n.md", BIG) && typeOf(a, "n.md") === "blob", "the restored blob");
+  });
+
+  it("converts a data file in a renamed config folder on its next edit", async () => {
+    const a = await cluster.client("A");
+    a.fs.userWrite("config/app.json", '{"a": 1}');
+    await waitFor(() => indexed(a, "config/app.json"), "app.json on the server");
+    await settle();
+    const id = idOf(a, "config/app.json");
+    expect(typeOf(a, "config/app.json")).toBe("data");
+    await a.stop();
+    const auth = (a.engine as any).o.auth;
+    const next = await cluster.client("A", { fs: a.fs, vaultId: a.vaultId, auth, configDir: "config" });
+    next.fs.userWrite("config/app.json", '{"a": 2}');
+    await waitFor(() => typeOf(next, "config/app.json") === "config", "a config file");
+    expect(idOf(next, "config/app.json")).toBe(id);
   });
 });

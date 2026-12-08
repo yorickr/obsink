@@ -365,6 +365,10 @@ export class SyncEngine {
   }
 
   /** Classifies a file on disk by its path and size. */
+  private manifestPath(id: string): string {
+    return `${this.o.settings().configDir}/plugins/${id}/manifest.json`;
+  }
+
   private async classifyPath(path: string): Promise<Classified | null> {
     return classify(path, this.o.settings(), (await this.o.fs.stat(path))?.size);
   }
@@ -2141,7 +2145,7 @@ export class SyncEngine {
     if (this.shared.has(id)) await this.setSharedPlugins([...this.shared].filter((item) => item !== id));
   }
 
-  /** The plugin IDs in the local `.obsidian/obsink-plugins.json`. */
+  /** The plugin IDs in the local shared list. */
   sharedPlugins(): ReadonlySet<string> {
     return this.shared;
   }
@@ -3044,7 +3048,7 @@ export class SyncEngine {
 
   private async localManifestVersion(id: string): Promise<string | null> {
     try {
-      return JSON.parse(await this.o.fs.read(`.obsidian/plugins/${id}/manifest.json`)).version ?? null;
+      return JSON.parse(await this.o.fs.read(this.manifestPath(id))).version ?? null;
     } catch {
       return null;
     }
@@ -3353,7 +3357,7 @@ export class SyncEngine {
       if (!(await this.uploadAllowed(id))) return;
 
       const version = (await this.localManifestVersion(id))!;
-      const man = `.obsidian/plugins/${id}/manifest.json`;
+      const man = this.manifestPath(id);
       const paths = (await this.o.fs.list()).filter((path) => this.pluginFile(path)?.id === id && classify(path, this.o.settings()));
 
       await this.uploadBundleFiles(id, paths, man);
