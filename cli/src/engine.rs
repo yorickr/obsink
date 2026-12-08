@@ -15,6 +15,7 @@ use crate::codec::{
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
 };
 use crate::crypto::{Codec, Kind};
+use crate::keys;
 use crate::fs::{Root, Stat, sha256_file};
 use crate::models::{
     Format, apply_file, content_equal, merge_data, render_file,
@@ -276,13 +277,13 @@ pub struct Engine {
 
 fn load_client_id(store: &Store) -> Result<u64> {
     if let Some(client) = store
-        .meta_get("client_id")?
+        .meta_get(keys::CLIENT_ID)?
         .and_then(|value| value.parse::<u64>().ok())
     {
         return Ok(client);
     }
     let client = (rand::random::<u32>() as u64).max(1);
-    store.meta_set("client_id", &client.to_string())?;
+    store.meta_set(keys::CLIENT_ID, &client.to_string())?;
     Ok(client)
 }
 
@@ -419,16 +420,16 @@ impl Engine {
             .with_context(|| format!("cannot open folder {}", config.root.display()))?;
         let store = Store::open(&config.state_db)?;
         let client_id = load_client_id(&store)?;
-        let first_run = store.meta_get("initialized")?.is_none();
-        if first_run && store.meta_get("enrolled_ms")?.is_none() {
-            store.meta_set("enrolled_ms", &now_ms().to_string())?;
+        let first_run = store.meta_get(keys::INITIALIZED)?.is_none();
+        if first_run && store.meta_get(keys::ENROLLED_AT)?.is_none() {
+            store.meta_set(keys::ENROLLED_AT, &now_ms().to_string())?;
         }
         let enrolled_ms = store
-            .meta_get("enrolled_ms")?
+            .meta_get(keys::ENROLLED_AT)?
             .and_then(|value| value.parse::<i64>().ok());
         let (files, by_key) = load_files(&store)?;
-        let pending_idx: HashSet<String> = store.pending("index_put")?.into_iter().collect();
-        let index_rev = store.meta_int("index_rev")?;
+        let pending_idx: HashSet<String> = store.pending(keys::PENDING_INDEX_PUT)?.into_iter().collect();
+        let index_rev = store.meta_int(keys::INDEX_REV)?;
         let (blob_tx, blob_rx) = mpsc::unbounded_channel();
         let slots = config.max_parallel.max(1);
         let unknown_rows = store.unknown_files()?;
@@ -559,7 +560,7 @@ impl Engine {
     }
 
     fn set_state(&self, state_text: &str) {
-        let _ = self.store.meta_set("conn_state", state_text);
+        let _ = self.store.meta_set(keys::CONN_STATE, state_text);
     }
 
     fn is_idle(&self) -> bool {
@@ -571,7 +572,7 @@ impl Engine {
             && self.pending_idx.is_empty()
             && self
                 .store
-                .pending("blob_up")
+                .pending(keys::PENDING_BLOB_UP)
                 .map(|path| path.is_empty())
                 .unwrap_or(false)
             && self.store.dirty_docs().is_ok_and(|ids| {
@@ -595,7 +596,7 @@ impl Engine {
         match outcome {
             Ok(()) => {
                 self.synced_once = true;
-                let _ = self.store.meta_set("last_sync_ms", &now_ms().to_string());
+                let _ = self.store.meta_set(keys::LAST_SYNC_MS, &now_ms().to_string());
                 tracing::info!("initial sync done");
                 Ok(())
             }
@@ -681,7 +682,7 @@ impl Engine {
 
     fn reset_index_rev(&mut self) -> Result<()> {
         self.index_rev = 0;
-        self.store.meta_set("index_rev", "0")?;
+        self.store.meta_set(keys::INDEX_REV, "0")?;
         self.store.reset_file_revs()?;
         let tombstones: Vec<String> = self
             .files
@@ -735,7 +736,7 @@ impl Engine {
     fn set_index_rev(&mut self, rev: i64) -> Result<()> {
         if rev > self.index_rev {
             self.index_rev = rev;
-            self.store.meta_set("index_rev", &rev.to_string())?;
+            self.store.meta_set(keys::INDEX_REV, &rev.to_string())?;
         }
         Ok(())
     }
@@ -1093,7 +1094,7 @@ impl Engine {
     // ---------- resync ----------
 
     fn check_epoch(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
-        let stored_epoch = self.store.meta_get("epoch")?;
+        let stored_epoch = self.store.meta_get(keys::EPOCH)?;
         let epoch_changed = stored_epoch.as_deref().is_some_and(|entry| entry != epoch);
         if epoch_changed || server_rev < self.index_rev {
             tracing::warn!(
@@ -1105,7 +1106,7 @@ impl Engine {
             self.reset_index_rev()?;
         }
         if stored_epoch.as_deref() != Some(epoch) {
-            self.store.meta_set("epoch", epoch)?;
+            self.store.meta_set(keys::EPOCH, epoch)?;
         }
         Ok(())
     }
@@ -1145,7 +1146,7 @@ impl Engine {
         self.set_index_rev(rev)?;
         self.ready = true;
         if self.first_run {
-            self.store.meta_set("initialized", "1")?;
+            self.store.meta_set(keys::INITIALIZED, "1")?;
             self.first_run = false;
         }
         self.root_guard()?;
@@ -1592,7 +1593,7 @@ impl Engine {
 
     fn mark_index_pending(&mut self, id: &str) -> Result<()> {
         self.persist_rec(id)?;
-        self.store.add_pending("index_put", id)?;
+        self.store.add_pending(keys::PENDING_INDEX_PUT, id)?;
         self.pending_idx.insert(id.to_string());
         Ok(())
     }
@@ -1611,7 +1612,7 @@ impl Engine {
         };
         let Some(file_record) = self.files.get(id).cloned() else {
             self.pending_idx.remove(id);
-            self.store.del_pending("index_put", id)?;
+            self.store.del_pending(keys::PENDING_INDEX_PUT, id)?;
             return Ok(());
         };
         let entry = self.metadata_entry(&file_record);
@@ -1629,7 +1630,7 @@ impl Engine {
                 self.persist_rec(id)?;
                 self.set_index_rev(rev)?;
                 self.pending_idx.remove(id);
-                self.store.del_pending("index_put", id)?;
+                self.store.del_pending(keys::PENDING_INDEX_PUT, id)?;
                 if self
                     .files
                     .get(id)
@@ -1645,7 +1646,7 @@ impl Engine {
     }
 
     async fn send_pending_index(&mut self) -> Result<()> {
-        for id in self.store.pending("index_put")? {
+        for id in self.store.pending(keys::PENDING_INDEX_PUT)? {
             if let Err(error) = self.send_index_put(&id).await {
                 if error.downcast_ref::<Fatal>().is_some() {
                     return Err(error);
@@ -2654,7 +2655,7 @@ impl Engine {
 
     async fn upload_blob_now(&mut self, id: &str) -> Result<()> {
         if self.conn.is_none() {
-            self.store.add_pending("blob_up", id)?;
+            self.store.add_pending(keys::PENDING_BLOB_UP, id)?;
             if let Some(file_record) = self.files.get_mut(id) {
                 file_record.blob_pending = true;
             }
@@ -2723,12 +2724,12 @@ impl Engine {
     }
 
     async fn flush_blob_uploads(&mut self) -> Result<()> {
-        for id in self.store.pending("blob_up")? {
+        for id in self.store.pending(keys::PENDING_BLOB_UP)? {
             match self.files.get(&id) {
                 Some(file_record) if !file_record.deleted && self.root.stat(&file_record.path).is_some() => {
                     self.spawn_upload(&id)
                 }
-                _ => self.store.del_pending("blob_up", &id)?,
+                _ => self.store.del_pending(keys::PENDING_BLOB_UP, &id)?,
             }
         }
         Ok(())
@@ -2762,7 +2763,7 @@ impl Engine {
                 self.blob_inflight.remove(&format!("up:{file}"));
                 self.blob_inflight.remove(&file);
                 tracing::warn!("blob upload deferred: {error}");
-                self.store.add_pending("blob_up", &file)?;
+                self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
                 self.retry_at = Instant::now() + Duration::from_secs(5);
                 Ok(())
             }
@@ -2789,7 +2790,7 @@ impl Engine {
     ) -> Result<()> {
         self.blob_inflight.remove(&format!("up:{file}"));
         self.blob_inflight.remove(&file);
-        self.store.del_pending("blob_up", &file)?;
+        self.store.del_pending(keys::PENDING_BLOB_UP, &file)?;
         let Some(file_record) = self.files.get_mut(&file) else {
             return Ok(());
         };

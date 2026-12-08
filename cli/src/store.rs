@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::keys;
 use anyhow::{Context, Result, bail};
 use obsink_protocol::ids::FileType;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -63,7 +64,7 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
         let store = Store { db };
-        match store.meta_get("schema_version")? {
+        match store.meta_get(keys::SCHEMA_VERSION)? {
             Some(value) => {
                 let value: i64 = value.parse().unwrap_or(0);
                 if value > SCHEMA_VERSION {
@@ -72,7 +73,7 @@ impl Store {
                     );
                 }
             }
-            None => store.meta_set("schema_version", &SCHEMA_VERSION.to_string())?,
+            None => store.meta_set(keys::SCHEMA_VERSION, &SCHEMA_VERSION.to_string())?,
         }
         store.db.execute_batch(
             "CREATE TABLE IF NOT EXISTS files (
@@ -413,8 +414,8 @@ mod tests {
         .unwrap();
         let dr = s.doc("f1").unwrap().unwrap();
         assert!(dr.dirty && dr.has_cursor && dr.seq == 4);
-        s.add_pending("index_put", "f1").unwrap();
-        assert_eq!(s.pending("index_put").unwrap(), ["f1"]);
+        s.add_pending(keys::PENDING_INDEX_PUT, "f1").unwrap();
+        assert_eq!(s.pending(keys::PENDING_INDEX_PUT).unwrap(), ["f1"]);
     }
 
     #[test]
@@ -439,7 +440,7 @@ mod tests {
         let p = d.path().join("s.db");
         Store::open(&p)
             .unwrap()
-            .meta_set("schema_version", "99")
+            .meta_set(keys::SCHEMA_VERSION, "99")
             .unwrap();
         let e = Store::open(&p).err().unwrap().to_string();
         assert!(e.contains("schema version 99"), "{e}");

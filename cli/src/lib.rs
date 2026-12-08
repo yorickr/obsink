@@ -7,6 +7,7 @@ pub mod config;
 pub mod crypto;
 pub mod engine;
 pub mod fs;
+pub mod keys;
 pub mod models;
 pub mod paths;
 pub mod store;

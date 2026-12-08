@@ -224,7 +224,7 @@ fn interrupted_reannounce_is_finished_on_next_sync() {
     let db = rusqlite::Connection::open(find_state_db(a.cfg.path()).expect("state.db")).unwrap();
     db.execute("UPDATE files SET rev = 0", []).unwrap();
     db.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES('index_rev', '0')",
+        &format!("INSERT OR REPLACE INTO meta(key, value) VALUES('{}', '0')", obsink::keys::INDEX_REV),
         [],
     )
     .unwrap();

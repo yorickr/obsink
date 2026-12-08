@@ -13,6 +13,7 @@ use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
 use crate::engine::{Action, Engine, EngineCfg, Fatal, FsEvent, Resolve, blob_versions, fatal, list_versions};
+use crate::keys;
 use crate::fs::Root;
 use crate::store::Store;
 use crate::unknown::UnknownSeen;
@@ -446,7 +447,7 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
     let running = try_lock(dir)?.is_none();
     let store = Store::open(&db)?;
     let connection_state = store
-        .meta_get("conn_state")?
+        .meta_get(keys::CONN_STATE)?
         .unwrap_or_else(|| "unknown".into());
     println!(
         "  connection:  {}",
@@ -456,7 +457,7 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
             "not running".to_string()
         }
     );
-    let last = store.meta_int("last_sync_ms")?;
+    let last = store.meta_int(keys::LAST_SYNC_MS)?;
     println!(
         "  last sync:   {}",
         if last > 0 {

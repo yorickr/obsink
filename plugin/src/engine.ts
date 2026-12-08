@@ -8,6 +8,7 @@ import { classify, formatFor, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, P
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
+import { META, PREFIX, unprefix } from "./keys";
 import { expectReply, type ServerMessage, type ServerMsgOf, type WireBlobVersion } from "./messages";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
@@ -19,7 +20,6 @@ import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 
 const UNKNOWN_FILE = "unknown file";
-const INDEX_REV_KEY = "meta:indexRev";
 const AUTH_FAILED = "authentication failed";
 const MANIFEST_FILE = "manifest.json";
 const CONFLICT_GONE = "conflict is gone";
@@ -528,7 +528,7 @@ export class SyncEngine {
   private async loadRecords(kvStore: KV): Promise<string[]> {
     const reformatted: string[] = [];
 
-    for (const [, storedRecord] of await kvStore.entries<FileRec>("index:")) {
+    for (const [, storedRecord] of await kvStore.entries<FileRec>(PREFIX.INDEX)) {
       if (this.skipUnknownType(storedRecord.file, storedRecord.type)) continue;
 
       const format = formatFor(storedRecord.path, storedRecord.type);
@@ -548,20 +548,20 @@ export class SyncEngine {
   private async loadState(kvStore: KV): Promise<void> {
     const reformatted = await this.loadRecords(kvStore);
 
-    for (const [storeKey, cursor] of await kvStore.entries<number>("cur:")) this.cursors.set(storeKey.slice(4), cursor);
+    for (const [storeKey, cursor] of await kvStore.entries<number>(PREFIX.CURSOR)) this.cursors.set(unprefix(storeKey, PREFIX.CURSOR), cursor);
 
-    for (const [storeKey, storedHash] of await kvStore.entries<string>("lh:")) this.lastHash.set(storeKey.slice(3), storedHash);
+    for (const [storeKey, storedHash] of await kvStore.entries<string>(PREFIX.LAST_HASH)) this.lastHash.set(unprefix(storeKey, PREFIX.LAST_HASH), storedHash);
 
-    for (const [storeKey, storedStat] of await kvStore.entries<{ mtime: number; size: number }>("st:")) this.stats.set(storeKey.slice(3), storedStat);
+    for (const [storeKey, storedStat] of await kvStore.entries<{ mtime: number; size: number }>(PREFIX.STAT)) this.stats.set(unprefix(storeKey, PREFIX.STAT), storedStat);
 
     // Without a cached stat, the scan reconciles these files with their new format.
     for (const id of reformatted) this.stats.delete(id);
 
-    for (const [storeKey, seenAt] of await kvStore.entries<number>("sn:")) this.seen.set(storeKey.slice(3), seenAt);
+    for (const [storeKey, seenAt] of await kvStore.entries<number>(PREFIX.SEEN)) this.seen.set(unprefix(storeKey, PREFIX.SEEN), seenAt);
 
-    for (const [storeKey, version] of await kvStore.entries<number>("pidx:")) {
-      this.pendingIdx.add(storeKey.slice(5));
-      this.pendingIdxVer.set(storeKey.slice(5), version);
+    for (const [storeKey, version] of await kvStore.entries<number>(PREFIX.PENDING_INDEX)) {
+      this.pendingIdx.add(unprefix(storeKey, PREFIX.PENDING_INDEX));
+      this.pendingIdxVer.set(unprefix(storeKey, PREFIX.PENDING_INDEX), version);
     }
 
     await this.loadPending(kvStore);
@@ -569,24 +569,24 @@ export class SyncEngine {
   }
 
   private async loadPending(kvStore: KV): Promise<void> {
-    for (const [storeKey] of await kvStore.entries("dirty:")) this.dirty.add(storeKey.slice(6));
+    for (const [storeKey] of await kvStore.entries(PREFIX.DIRTY)) this.dirty.add(unprefix(storeKey, PREFIX.DIRTY));
 
-    for (const [, conflict] of await kvStore.entries<PendingConflict>("conflict:")) this.conflicts.set(conflict.file, conflict);
+    for (const [, conflict] of await kvStore.entries<PendingConflict>(PREFIX.CONFLICT)) this.conflicts.set(conflict.file, conflict);
 
-    for (const [storeKey, storedBlobState] of await kvStore.entries<{ blob: string; plain: string }>("bs:")) this.blobState.set(storeKey.slice(3), storedBlobState);
+    for (const [storeKey, storedBlobState] of await kvStore.entries<{ blob: string; plain: string }>(PREFIX.BLOB_STATE)) this.blobState.set(unprefix(storeKey, PREFIX.BLOB_STATE), storedBlobState);
 
-    for (const [storeKey] of await kvStore.entries("bup:")) this.blobPending.add(storeKey.slice(4));
+    for (const [storeKey] of await kvStore.entries(PREFIX.BLOB_PENDING)) this.blobPending.add(unprefix(storeKey, PREFIX.BLOB_PENDING));
 
-    for (const [storeKey, upto] of await kvStore.entries<number>("snap:")) this.snapUpto.set(storeKey.slice(5), upto);
+    for (const [storeKey, upto] of await kvStore.entries<number>(PREFIX.SNAPSHOT)) this.snapUpto.set(unprefix(storeKey, PREFIX.SNAPSHOT), upto);
   }
 
   private async loadMeta(kvStore: KV): Promise<void> {
-    this.indexRev = (await kvStore.get<number>(INDEX_REV_KEY)) ?? 0;
-    this.enrolledAt = await kvStore.get<number>("meta:enrolledAt");
+    this.indexRev = (await kvStore.get<number>(META.INDEX_REV)) ?? 0;
+    this.enrolledAt = await kvStore.get<number>(META.ENROLLED_AT);
 
     if (this.enrolledAt === undefined && this.indexRev === 0) {
       this.enrolledAt = Date.now();
-      await kvStore.set("meta:enrolledAt", this.enrolledAt);
+      await kvStore.set(META.ENROLLED_AT, this.enrolledAt);
     }
   }
 
@@ -697,7 +697,7 @@ export class SyncEngine {
   }
 
   private async persistRec(fileRecord: FileRec): Promise<void> {
-    await this.o.kv.set("index:" + fileRecord.file, fileRecord);
+    await this.o.kv.set(PREFIX.INDEX + fileRecord.file, fileRecord);
   }
 
   private cursorWrites = new Map<string, Promise<void>>();
@@ -711,7 +711,7 @@ export class SyncEngine {
 
       if (this.cursors.get(id) !== num) return;
 
-      await this.o.kv.set("cur:" + id, num);
+      await this.o.kv.set(PREFIX.CURSOR + id, num);
     });
     const tail = next.catch(() => {});
 
@@ -739,12 +739,12 @@ export class SyncEngine {
   private setLastHash(id: string, contentHash: string | undefined): void {
     if (contentHash === undefined) {
       this.lastHash.delete(id);
-      void this.o.kv.del("lh:" + id);
+      void this.o.kv.del(PREFIX.LAST_HASH + id);
     } else {
       clearTimeout(this.timers.get("s:" + id));
       this.timers.delete("s:" + id);
       this.lastHash.set(id, contentHash);
-      void this.o.kv.set("lh:" + id, contentHash);
+      void this.o.kv.set(PREFIX.LAST_HASH + id, contentHash);
     }
   }
 
@@ -752,11 +752,11 @@ export class SyncEngine {
     if (str) {
       this.stats.set(id, str);
       this.seen.set(id, str.mtime);
-      void this.o.kv.set("st:" + id, str);
-      void this.o.kv.set("sn:" + id, str.mtime);
+      void this.o.kv.set(PREFIX.STAT + id, str);
+      void this.o.kv.set(PREFIX.SEEN + id, str.mtime);
     } else {
       this.stats.delete(id);
-      void this.o.kv.del("st:" + id);
+      void this.o.kv.del(PREFIX.STAT + id);
     }
   }
 
@@ -798,7 +798,7 @@ export class SyncEngine {
 
       await persistence.whenSynced;
       docState.persistence = persistence;
-      docState.acked = (await this.o.kv.get<Uint8Array>("sv:" + id)) ?? EMPTY_SV;
+      docState.acked = (await this.o.kv.get<Uint8Array>(PREFIX.STATE_VECTOR + id)) ?? EMPTY_SV;
 
       if (ydoc.store.clients.size === 0 && (this.cursors.get(id) ?? 0) > 0) {
         this.setCursor(id, 0);
@@ -845,7 +845,7 @@ export class SyncEngine {
   private onDocUpdate(docState: DocState, updateBytes: Uint8Array, origin: unknown): void {
     if (origin === REMOTE) {
       docState.acked = svMerge(docState.acked, YDoc.encodeStateVectorFromUpdate(updateBytes));
-      void this.o.kv.set("sv:" + docState.id, docState.acked);
+      void this.o.kv.set(PREFIX.STATE_VECTOR + docState.id, docState.acked);
 
       return;
     }
@@ -854,7 +854,7 @@ export class SyncEngine {
 
     docState.ver++;
     this.dirty.add(docState.id);
-    void this.o.kv.set("dirty:" + docState.id, true);
+    void this.o.kv.set(PREFIX.DIRTY + docState.id, true);
 
     if (this.canPush(docState.id)) this.background("push " + this.pathOf(docState.id), this.sendPush(docState, updateBytes));
   }
@@ -872,11 +872,11 @@ export class SyncEngine {
       const pushReply = expectReply(await this.transport.request({ "t": "push", doc: docState.id, data }), "ack", "push failed");
 
       docState.acked = svMerge(docState.acked, covered);
-      void this.o.kv.set("sv:" + docState.id, docState.acked);
+      void this.o.kv.set(PREFIX.STATE_VECTOR + docState.id, docState.acked);
 
       if (docState.ver === ver) {
         this.dirty.delete(docState.id);
-        void this.o.kv.del("dirty:" + docState.id);
+        void this.o.kv.del(PREFIX.DIRTY + docState.id);
       }
 
       this.emit("push", { path: this.pathOf(docState.id), size: updateBytes.length, seq: pushReply.seq });
@@ -922,7 +922,7 @@ export class SyncEngine {
 
   private async bumpIndexRev(rev: number): Promise<void> {
     this.indexRev = Math.max(this.indexRev, rev);
-    await this.o.kv.set(INDEX_REV_KEY, this.indexRev);
+    await this.o.kv.set(META.INDEX_REV, this.indexRev);
   }
 
   private async onIndex(indexMessage: ServerMsgOf<"index">): Promise<void> {
@@ -1110,7 +1110,7 @@ export class SyncEngine {
   private async resetIndexRev(): Promise<void> {
     this.log("server index is older than this device or has a new epoch, pulling the whole index again", this.readyRev, this.indexRev);
     this.indexRev = 0;
-    await this.o.kv.set(INDEX_REV_KEY, 0);
+    await this.o.kv.set(META.INDEX_REV, 0);
 
     for (const fileRecord of this.files.values()) {
       fileRecord.rev = 0;
@@ -1138,9 +1138,9 @@ export class SyncEngine {
         const docState = await this.load(fileRecord.file);
 
         docState.acked = EMPTY_SV;
-        await this.o.kv.set("sv:" + fileRecord.file, EMPTY_SV);
+        await this.o.kv.set(PREFIX.STATE_VECTOR + fileRecord.file, EMPTY_SV);
         this.dirty.add(fileRecord.file);
-        await this.o.kv.set("dirty:" + fileRecord.file, true);
+        await this.o.kv.set(PREFIX.DIRTY + fileRecord.file, true);
       }
 
       await this.markIndexPending(fileRecord);
@@ -1152,14 +1152,14 @@ export class SyncEngine {
     let epochChanged = false;
 
     if (this.readyEpoch !== null) {
-      const stored = await this.o.kv.get<string>("meta:epoch");
+      const stored = await this.o.kv.get<string>(META.EPOCH);
 
       epochChanged = stored !== undefined && stored !== this.readyEpoch;
     }
 
     if (epochChanged || (this.readyRev !== null && this.readyRev < this.indexRev)) await this.resetIndexRev();
 
-    if (this.readyEpoch !== null) await this.o.kv.set("meta:epoch", this.readyEpoch);
+    if (this.readyEpoch !== null) await this.o.kv.set(META.EPOCH, this.readyEpoch);
 
     return this.requestIndex(this.indexRev);
   }
@@ -1256,7 +1256,7 @@ export class SyncEngine {
 
     this.pendingIdxVer.set(fileRecord.file, ver);
     this.pendingIdx.add(fileRecord.file);
-    await this.o.kv.set("pidx:" + fileRecord.file, ver);
+    await this.o.kv.set(PREFIX.PENDING_INDEX + fileRecord.file, ver);
 
     return ver;
   }
@@ -1301,10 +1301,10 @@ export class SyncEngine {
     }
 
     this.indexRev = Math.max(this.indexRev, ackRev);
-    await this.o.kv.set(INDEX_REV_KEY, this.indexRev);
+    await this.o.kv.set(META.INDEX_REV, this.indexRev);
     const prefix = pluginFileOf(fileRecord.path);
 
-    if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set("prev:" + prefix.id, ackRev);
+    if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set(PREFIX.PREV_REV + prefix.id, ackRev);
 
     if (this.pendingIdxVer.get(fileRecord.file) === ver) await this.clearPendingIndex(fileRecord.file, ackRev);
 
@@ -1314,7 +1314,7 @@ export class SyncEngine {
   private async clearPendingIndex(file: string, ackRev: number): Promise<void> {
     this.pendingIdx.delete(file);
     this.pendingIdxVer.delete(file);
-    await this.o.kv.del("pidx:" + file);
+    await this.o.kv.del(PREFIX.PENDING_INDEX + file);
     const deferred = this.deferredEntries.get(file);
 
     this.deferredEntries.delete(file);
@@ -1504,7 +1504,7 @@ export class SyncEngine {
 
   private async addConflict(conflict: PendingConflict): Promise<void> {
     this.conflicts.set(conflict.file, conflict);
-    await this.o.kv.set("conflict:" + conflict.file, conflict);
+    await this.o.kv.set(PREFIX.CONFLICT + conflict.file, conflict);
   }
 
   private async clearConflictsOf(id: string): Promise<void> {
@@ -1512,7 +1512,7 @@ export class SyncEngine {
       if (conflict.file !== id && conflict.other !== id) continue;
 
       this.conflicts.delete(conflict.file);
-      await this.o.kv.del("conflict:" + conflict.file);
+      await this.o.kv.del(PREFIX.CONFLICT + conflict.file);
     }
   }
 
@@ -1605,7 +1605,7 @@ export class SyncEngine {
     else if (choice === "mine") await this.keepMineText(mine, theirs, conflict.origPath);
 
     this.conflicts.delete(file);
-    await this.o.kv.del("conflict:" + file);
+    await this.o.kv.del(PREFIX.CONFLICT + file);
   }
 
   private uniquePath(path: string): string {
@@ -1625,17 +1625,17 @@ export class SyncEngine {
   private async forgetUnsynced(mine: FileRec): Promise<void> {
     this.pendingIdx.delete(mine.file);
     this.pendingIdxVer.delete(mine.file);
-    await this.o.kv.del("pidx:" + mine.file);
+    await this.o.kv.del(PREFIX.PENDING_INDEX + mine.file);
     this.files.delete(mine.file);
 
     if (this.byPathKey.get(mine.pathKey) === mine.file) this.byPathKey.delete(mine.pathKey);
 
-    await this.o.kv.del("index:" + mine.file);
+    await this.o.kv.del(PREFIX.INDEX + mine.file);
     this.cursors.delete(mine.file);
-    await this.o.kv.del("cur:" + mine.file);
+    await this.o.kv.del(PREFIX.CURSOR + mine.file);
     this.dirty.delete(mine.file);
-    await this.o.kv.del("dirty:" + mine.file);
-    await this.o.kv.del("sv:" + mine.file);
+    await this.o.kv.del(PREFIX.DIRTY + mine.file);
+    await this.o.kv.del(PREFIX.STATE_VECTOR + mine.file);
     this.setLastHash(mine.file, undefined);
     this.setBlobState(mine.file, null);
     this.markBlobPending(mine.file, false);
@@ -1935,7 +1935,7 @@ export class SyncEngine {
 
   private clearDirty(id: string): void {
     this.dirty.delete(id);
-    void this.o.kv.del("dirty:" + id);
+    void this.o.kv.del(PREFIX.DIRTY + id);
   }
 
   private async docEditedLocally(fileRecord: FileRec): Promise<boolean> {
@@ -2797,20 +2797,20 @@ export class SyncEngine {
   private setBlobState(id: string, blobState: { blob: string; plain: string } | null): void {
     if (blobState) {
       this.blobState.set(id, blobState);
-      void this.o.kv.set("bs:" + id, blobState);
+      void this.o.kv.set(PREFIX.BLOB_STATE + id, blobState);
     } else {
       this.blobState.delete(id);
-      void this.o.kv.del("bs:" + id);
+      void this.o.kv.del(PREFIX.BLOB_STATE + id);
     }
   }
 
   private markBlobPending(id: string, on: boolean): void {
     if (on) {
       this.blobPending.add(id);
-      void this.o.kv.set("bup:" + id, true);
+      void this.o.kv.set(PREFIX.BLOB_PENDING + id, true);
     } else {
       this.blobPending.delete(id);
-      void this.o.kv.del("bup:" + id);
+      void this.o.kv.del(PREFIX.BLOB_PENDING + id);
     }
   }
 
@@ -3043,7 +3043,7 @@ export class SyncEngine {
 
     if (!man) return null;
 
-    const cached = await this.o.kv.get<string>("mv:" + man.blob);
+    const cached = await this.o.kv.get<string>(PREFIX.MANIFEST_VERSION + man.blob);
 
     if (cached != null) return cached;
 
@@ -3057,7 +3057,7 @@ export class SyncEngine {
       version = String(JSON.parse(dec.decode(blobBytes)).version ?? "");
     } catch {}
 
-    await this.o.kv.set("mv:" + man.blob, version);
+    await this.o.kv.set(PREFIX.MANIFEST_VERSION + man.blob, version);
 
     return version;
   }
@@ -3103,7 +3103,7 @@ export class SyncEngine {
 
       const fileRecord = this.recByPath(man);
 
-      if (fileRecord?.blob) await this.o.kv.set("mv:" + fileRecord.blob, version);
+      if (fileRecord?.blob) await this.o.kv.set(PREFIX.MANIFEST_VERSION + fileRecord.blob, version);
     });
   }
 
@@ -3151,7 +3151,7 @@ export class SyncEngine {
     if (version === null) return;
 
     const installed = await this.localManifestVersion(id);
-    const lastRev = (await this.o.kv.get<number>("prev:" + id)) ?? 0;
+    const lastRev = (await this.o.kv.get<number>(PREFIX.PREV_REV + id)) ?? 0;
 
     if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev) return this.refuseOlder(man, id, version, installed);
 
@@ -3159,7 +3159,7 @@ export class SyncEngine {
       await this.lock(fileRecord.file, () => this.writeBlobLocal(fileRecord, got.get(fileRecord)!));
     }
 
-    await this.o.kv.set("prev:" + id, Math.max(lastRev, man.rev));
+    await this.o.kv.set(PREFIX.PREV_REV + id, Math.max(lastRev, man.rev));
     this.announceBundle(man, id, version, installed);
   }
 
@@ -3328,7 +3328,7 @@ export class SyncEngine {
   private setSnap(id: string, upto: number): void {
     this.snapUpto.set(id, upto);
     this.snapAt.set(id, Date.now());
-    void this.o.kv.set("snap:" + id, upto);
+    void this.o.kv.set(PREFIX.SNAPSHOT + id, upto);
   }
 
   private compactBlocked(id: string, cur: number | undefined): boolean {

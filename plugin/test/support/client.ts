@@ -1,3 +1,4 @@
+import { dbName } from "../../src/keys";
 import { execFileSync } from "node:child_process";
 import { format } from "node:util";
 import sodium from "libsodium-wrappers-sumo";
@@ -183,7 +184,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
   const auth = o.auth ?? (await pair(server, name));
   const vaultId = o.vaultId ?? `t${Date.now()}-${++counter}-${name}`;
   const fs = o.fs ?? new FakeFS();
-  const kv = await KV.open(`kv-${vaultId}`);
+  const kv = await KV.open(dbName(vaultId));
   const codec = o.codec ?? (await SodiumCodec.create(master));
   const statuses: Status[] = [];
   const details: string[] = [];

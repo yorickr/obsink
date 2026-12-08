@@ -1,3 +1,4 @@
+import { META, PREFIX, dbName } from "../src/keys";
 import { describe, expect, it } from "vitest";
 import { backupData, restoreCommand, restoreData, sql } from "./support/server";
 import { readdirSync, rmSync } from "node:fs";
@@ -41,7 +42,7 @@ describe("server restored from an old backup", () => {
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
     const revBefore = (a2.engine as any).indexRev;
     expect(revBefore).toBe(1);
-    expect(await (a2.engine as any).o.kv.get("meta:indexRev")).toBe(1);
+    expect(await (a2.engine as any).o.kv.get(META.INDEX_REV)).toBe(1);
 
     await a2.stop();
     await b2.stop();
@@ -298,7 +299,7 @@ describe("index revision", () => {
     await settle(300);
     const rev = (a.engine as any).indexRev;
     expect(rev).toBeGreaterThan(0);
-    expect(await (a.engine as any).o.kv.get("meta:indexRev")).toBe(rev);
+    expect(await (a.engine as any).o.kv.get(META.INDEX_REV)).toBe(rev);
   });
 });
 
@@ -330,7 +331,7 @@ describe("cursor persistence", () => {
     const seen: boolean[] = [];
     const orig = b.kv.set.bind(b.kv);
     b.kv.set = async (key: string, value: unknown) => {
-      if (key === "cur:" + id) seen.push((await readStored()) === "first second");
+      if (key === PREFIX.CURSOR + id) seen.push((await readStored()) === "first second");
       return orig(key, value);
     };
     a.fs.userWrite("order.md", "first second");
@@ -400,8 +401,8 @@ describe("local client state", () => {
     await b.stop();
     b.fs.write = realWrite;
     expect(b.fs.text("before.md")).toBe("one");
-    const kv = await KV.open(`kv-${b.vaultId}`);
-    expect(await kv.get<string>("lh:" + id)).toBe(fastHash("one"));
+    const kv = await KV.open(dbName(b.vaultId));
+    expect(await kv.get<string>(PREFIX.LAST_HASH + id)).toBe(fastHash("one"));
     kv.close();
     const b2 = await cl.restartAs(b, b.fs);
     await waitFor(() => b2.engine.connected, "B2 connected");

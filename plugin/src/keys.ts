@@ -1,0 +1,33 @@
+/** The key prefixes of the per-file entries in the local store. */
+export const PREFIX = {
+  INDEX: "index:",
+  CURSOR: "cur:",
+  LAST_HASH: "lh:",
+  STAT: "st:",
+  SEEN: "sn:",
+  PENDING_INDEX: "pidx:",
+  STATE_VECTOR: "sv:",
+  DIRTY: "dirty:",
+  CONFLICT: "conflict:",
+  BLOB_STATE: "bs:",
+  BLOB_PENDING: "bup:",
+  SNAPSHOT: "snap:",
+  MANIFEST_VERSION: "mv:",
+  PREV_REV: "prev:",
+} as const;
+
+export const META = {
+  ENROLLED_AT: "meta:enrolledAt",
+  INDEX_REV: "meta:indexRev",
+  EPOCH: "meta:epoch",
+} as const;
+
+export const AUTH_KEY = "auth:key";
+
+export function dbName(vaultId: string): string {
+  return `obsink:${vaultId}`;
+}
+
+export function unprefix(storeKey: string, prefix: string): string {
+  return storeKey.slice(prefix.length);
+}
