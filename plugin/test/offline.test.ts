@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { SodiumCodec } from "../src/crypto";
 import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
-import { type TestClient, oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket } from "./support/client";
+import { type TestClient, oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket, sleep } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
 import { fetchHttp, type Http } from "../src/http";
@@ -392,6 +392,29 @@ describe("scan rename detection", () => {
     cl.track(next);
     return next;
   }
+
+  it("makes no second file when a file event arrives while a scan matches a rename", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("img/a.png", new Uint8Array([1, 2, 3, 4]));
+    await waitFor(() => b.fs.files.has("img/a.png") && indexed(a, "img/a.png"), "synced");
+    const id = fileId(a, "img/a.png");
+    await settle();
+    a.fs.files.set("img/b.png", a.fs.files.get("img/a.png")!);
+    a.fs.files.delete("img/a.png");
+    const engine = a.engine as any;
+    const match = engine.matchRenames.bind(engine);
+    engine.matchRenames = async (...args: unknown[]) => {
+      engine.matchRenames = match;
+      engine.notifyModified("img/b.png");
+      await sleep(500);
+      return match(...args);
+    };
+    await a.engine.scan();
+    await settle();
+    expect(a.fs.paths()).toEqual(["img/b.png"]);
+    expect(b.fs.paths()).toEqual(["img/b.png"]);
+    expect(fileId(a, "img/b.png")).toBe(id);
+  });
 
   for (const [label, from, to, body] of [
     ["note", "old/n.md", "new/n2.md", "note body to rename"],
