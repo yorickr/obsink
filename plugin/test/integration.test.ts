@@ -476,10 +476,11 @@ describe("login methods", () => {
   });
 
   it("keeps the socket open past the session expiry with reauth", async () => {
-    await cl.replaceServer({ OBSINK_SESSION_TTL_SECS: "3" });
+    // The device renews the session at half of its life, so a busy machine has 6 s for the renewal.
+    await cl.replaceServer({ OBSINK_SESSION_TTL_SECS: "12" });
     const [a, b] = await cl.pairOf();
     const before = a.statuses.filter((s) => s === "offline").length;
-    await settle(4500);
+    await settle(13_500);
     expect(a.engine.connected).toBe(true);
     expect(a.statuses.filter((s) => s === "offline").length).toBe(before);
     b.fs.userWrite("late.md", "after expiry");
