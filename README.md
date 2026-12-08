@@ -94,6 +94,14 @@ Client settings, for each device. A value below 1, or one that is not a whole nu
 | `OBSINK_COMPACT_AFTER` | Compaction threshold | `200` | updates of a note before the device makes a snapshot |
 | `OBSINK_PULL_BATCH` | Pull batch | `24` | notes that the device pulls at the same time |
 
+Synced settings, for all devices, are in `.obsidian/obsink-settings.json`. Change them in the "Synced settings" section of the plugin settings. The CLI only reads the file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `largeFileLimitMiB` | `10` | large file limit in MiB, from 1 to 255 |
+
+One invalid key makes the whole file invalid. The device then keeps the last valid values, or the defaults when it read no valid file since start. Without a file, the defaults apply.
+
 ## Backup and recovery
 
 - Delete cost: a note keeps its newest `OBSINK_SNAPSHOT_RETENTION` snapshots on the server, also after the file is deleted. A blob keeps its old versions for `OBSINK_BLOB_RETENTION_DAYS` days.

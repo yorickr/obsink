@@ -10,6 +10,7 @@ import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
+import { VaultSettingsStore, parseVaultSettings, type VaultSettings } from "./settings";
 import { ObsidianInternals } from "./obsidian-internals";
 import { AUTH_KEY, dbName } from "./keys";
 import { fromHex, toHex } from "./util";
@@ -57,6 +58,7 @@ export default class LiveVaultSync extends Plugin {
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
   reloader: PluginReloader | null = null;
+  readonly vaultSettings = new VaultSettingsStore();
   internals = new ObsidianInternals(this.app);
   authConfig: AuthConfig | null = null;
   loginNeeded = false;
@@ -331,6 +333,24 @@ export default class LiveVaultSync extends Plugin {
     return runsHere(id, shared, this.settings.pluginOverrides, blocked);
   }
 
+  /** Writes a synced setting. Throws when the value is not valid. */
+  async saveVaultSettings(patch: Partial<VaultSettings>): Promise<void> {
+    parseVaultSettings(JSON.stringify(patch));
+    const vaultFs = new ObsidianFS(this.app, this.internals);
+
+    await this.vaultSettings.save(vaultFs, patch);
+
+    if (this.engine) this.engine.notifyModified(this.vaultSettings.path);
+    else await this.vaultSettings.reload(vaultFs);
+  }
+
+  /** The synced settings. Without a running engine, reads the file first. */
+  async readVaultSettings(): Promise<VaultSettings> {
+    if (!this.engine) await this.vaultSettings.reload(new ObsidianFS(this.app, this.internals));
+
+    return this.vaultSettings.current;
+  }
+
   classifyOptions(): ClassifyOptions {
     return { pluginSync: () => this.settings.syncPluginCode, pluginRuns: (id) => this.settings.syncPluginCode && this.runsHere(id) };
   }
@@ -376,6 +396,7 @@ export default class LiveVaultSync extends Plugin {
       appVersion: this.manifest.version,
       vaultId: this.settings.vaultId,
       settings: () => this.classifyOptions(),
+      vaultSettings: this.vaultSettings,
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
       ...engineLimits(this.settings),
@@ -635,6 +656,7 @@ class SyncSettingTab extends PluginSettingTab {
     if (!plugin.deviceId || plugin.loginNeeded || !plugin.masterKey) return;
 
     this.renderSync(element);
+    this.renderSynced();
     this.renderPlugins(element);
     this.renderDanger(element);
   }
@@ -779,6 +801,22 @@ class SyncSettingTab extends PluginSettingTab {
         await plugin.saveSettings();
       }),
     );
+  }
+
+  private renderSynced(): void {
+    new Setting(this.containerEl).setName("Synced settings").setDesc("These settings apply to all devices.").setHeading();
+    this.addSyncedSetting("Large file limit (MiB)", "largeFileLimitMiB", String, (text) => (text.trim() ? Number(text) : NaN));
+  }
+
+  private addSyncedSetting<K extends keyof VaultSettings>(name: string, key: K, toText: (value: VaultSettings[K]) => string, fromText: (text: string) => VaultSettings[K]): void {
+    new Setting(this.containerEl).setName(name).addText((input) => {
+      void this.plugin.readVaultSettings().then((values) => input.setValue(toText(values[key])));
+      input.inputEl.addEventListener("change", () => {
+        const patch: Partial<VaultSettings> = { [key]: fromText(input.getValue()) };
+
+        void this.plugin.saveVaultSettings(patch).catch((error) => new Notice(`Obsink: ${error instanceof Error ? error.message : String(error)}`));
+      });
+    });
   }
 
   private renderDanger(element: HTMLElement): void {

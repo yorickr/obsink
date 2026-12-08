@@ -1,7 +1,7 @@
 use obsink_protocol::envelope;
 use obsink_protocol::frames::{AUDIT_FIELD_MAX, AUDIT_QUEUE_LIMIT};
 use obsink_protocol::http::{KdfParams, MAX_BLOB_BYTES};
-use obsink_protocol::{limits, routes, timers};
+use obsink_protocol::{limits, routes, settings, timers};
 
 use std::time::Duration;
 
@@ -69,6 +69,9 @@ fn render() -> String {
         constant("DEFAULT_COMPACT_AFTER", limits::DEFAULT_COMPACT_AFTER),
         constant("COMPACT_AGED_MIN_CHANGES", limits::COMPACT_AGED_MIN_CHANGES),
         constant("COMPACT_AGED_MS", millis(limits::COMPACT_AGED_AGE)),
+        constant("SETTINGS_FILE", format!("\"{}\"", settings::SETTINGS_FILE)),
+        constant("LARGE_FILE_LIMIT_MIB_DEFAULT", settings::LARGE_FILE_LIMIT_MIB_DEFAULT),
+        constant("LARGE_FILE_LIMIT_MIB_MAX", settings::LARGE_FILE_LIMIT_MIB_MAX),
         route_table(),
     ]
     .concat()

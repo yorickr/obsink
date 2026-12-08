@@ -9,7 +9,7 @@ use yrs::Doc;
 
 use crate::audit::{self, Fields, Origin};
 use crate::unknown::UnknownSeen;
-use crate::classify::{Classified, classify, classify_sized, format_for};
+use crate::classify::{CONFIG_DIR, Classified, classify, classify_sized, format_for};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
@@ -21,6 +21,7 @@ use crate::models::{
     Format, apply_file, content_equal, merge_data, render_file,
 };
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
+use crate::settings::{SettingsState, settings_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
 use obsink_protocol::frames::{AUDIT_QUEUE_LIMIT, AuditKind, ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
@@ -283,6 +284,7 @@ pub struct Engine {
     dl_fails: HashMap<String, DlFail>,
     last_scan_ver: u64,
     next_scan: Instant,
+    settings: SettingsState,
 }
 
 fn load_client_id(store: &Store) -> Result<u64> {
@@ -477,12 +479,21 @@ impl Engine {
             dl_fails: HashMap::new(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
+            settings: SettingsState::default(),
             cfg: config,
         };
+        engine.reload_settings();
         for (file, value) in unknown_rows {
             engine.report_unknown("file type", &file, &value);
         }
         Ok(engine)
+    }
+
+    /// Reads the synced settings again. A changed value brings the next scan forward.
+    fn reload_settings(&mut self) {
+        if self.settings.reload(&self.root.path, CONFIG_DIR) {
+            self.next_scan = Instant::now();
+        }
     }
 
     // ---------- main loop ----------
@@ -2057,6 +2068,9 @@ impl Engine {
     }
 
     async fn local_changed(&mut self, path: &str) -> Result<()> {
+        if path == settings_path(CONFIG_DIR) {
+            self.reload_settings();
+        }
         let Some(file_stat) = self.root.stat(path) else {
             return Ok(());
         };
@@ -2495,6 +2509,7 @@ impl Engine {
             return fatal(1, "folder is missing. Is the drive mounted?");
         }
         self.root.reload_ignore();
+        self.reload_settings();
         let paths = self.root.list();
         if startup {
             self.startup_empty_guard(&paths)?;
@@ -2657,6 +2672,9 @@ impl Engine {
                 Pass::Skip => return Ok(()),
                 Pass::Done => break,
             }
+        }
+        if file_record.path == settings_path(CONFIG_DIR) {
+            self.reload_settings();
         }
         self.push_diff(id).await
     }

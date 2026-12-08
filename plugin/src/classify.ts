@@ -2,6 +2,7 @@ import { Ext, extOf, normalizePath } from "./paths";
 import { FileType, Format } from "./models";
 
 export const PLUGIN_ID = "obsink";
+export const CONFIG_DIR = ".obsidian";
 
 /** The plugin IDs that run on all devices. Syncs as a config file. */
 export const SHARED_PLUGINS = ".obsidian/obsink-plugins.json";

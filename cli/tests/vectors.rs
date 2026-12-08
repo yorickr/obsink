@@ -194,3 +194,19 @@ fn write_rust_vectors() {
     )
     .unwrap();
 }
+
+#[test]
+fn settings_files_parse_like_the_plugin() {
+    for case in load_vector("settings.json")["cases"].as_array().unwrap() {
+        let name = s(case, "name");
+        let parsed = obsink::settings::parse(s(case, "input"));
+        assert_eq!(parsed.is_ok(), case["valid"].as_bool().unwrap(), "{name}");
+        if let Ok(settings) = parsed {
+            assert_eq!(
+                u64::from(settings.large_file_limit_mib),
+                case["values"]["largeFileLimitMiB"].as_u64().unwrap(),
+                "{name}"
+            );
+        }
+    }
+}

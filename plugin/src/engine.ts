@@ -19,6 +19,7 @@ import { isKnownKind, openAudit, sealAudit, type AuditEntry, type AuditFields, t
 import { AUDIT_QUEUE_LIMIT, BLOB_RETRY_MS, COLLISION_WAIT_MS, COMPACT_AGED_MIN_CHANGES, COMPACT_AGED_MS, DEFAULT_COMPACT_AFTER, ROUTE, SELF_WRITE_TTL_MS } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
+import type { VaultSettingsStore } from "./settings";
 
 const UNKNOWN_FILE = "unknown file";
 const AUTH_FAILED = "authentication failed";
@@ -152,6 +153,7 @@ export interface EngineOptions {
   appVersion?: string;
   vaultId: string;
   settings: () => ClassifyOptions;
+  vaultSettings: VaultSettingsStore;
   /** The per-device plugin overrides. Null when plugin code sync is off. */
   pluginOverrides?: () => Record<string, PluginOverride> | null;
   plugins?: PluginHooks;
@@ -616,6 +618,7 @@ export class SyncEngine {
 
     this.shared = (await this.readIds(SHARED_PLUGINS)) ?? new Set();
     this.enabled = (await this.readIds(ENABLED_PLUGINS)) ?? new Set();
+    await this.reloadSettings();
 
     if (this.indexRev > 0) this.ready = true;
 
@@ -2011,7 +2014,29 @@ export class SyncEngine {
 
   // ---------- local file events ----------
 
+  /** Reads the synced settings again. Returns true when a value changed. */
+  private async reloadSettings(): Promise<boolean> {
+    const store = this.o.vaultSettings;
+    const changed = await store.reload(this.o.fs);
+
+    if (store.problem) this.emit("error", { path: store.path, message: store.problem });
+
+    return changed;
+  }
+
+  /** After a write or a delete of a file: a change of the synced settings starts a scan. */
+  private settingsTouched(path: string): void {
+    if (path !== this.o.vaultSettings.path) return;
+
+    const reloaded = this.reloadSettings().then(async (changed) => {
+      if (changed && this.active()) await this.scan();
+    });
+
+    this.background("synced settings", reloaded);
+  }
+
   notifyModified(path: string): void {
+    this.settingsTouched(path);
     const tag = this.tags.get(path);
 
     if (tag && tag.until > Date.now()) {
@@ -2035,6 +2060,8 @@ export class SyncEngine {
   }
 
   notifyDeleted(path: string): void {
+    this.settingsTouched(path);
+
     if (this.consumeSelfOp("del:" + path)) return;
 
     const fileRecord = this.recByPath(path);
@@ -2800,6 +2827,8 @@ export class SyncEngine {
     this.setLastHash(fileRecord.file, fastHash(rendered));
 
     if (fileRecord.type === FileType.Config) this.o.plugins?.configWritten(fileRecord.path);
+
+    this.settingsTouched(fileRecord.path);
 
     return true;
   }

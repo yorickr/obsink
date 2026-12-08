@@ -129,6 +129,18 @@ A client writes a key of a JSON, YAML or config Y.Map only when the new value di
 
 A client that has applied all updates up to `seq = N` encodes the full doc state and sends `snapshot {upto: N}`. The server stores it, deletes updates with `seq <= N`, and keeps the newest `snapshot_retention` snapshots (default 20) for version history. A snapshot with `upto` lower than or equal to the current latest is ignored. An `upto` below 1 or above the doc `seq` gets `error`.
 
+## Settings file (`vectors/settings.json`)
+
+`<config folder>/obsink-settings.json` is a synced `config` file. It holds one JSON object.
+
+| Key | Type | Default |
+|---|---|---|
+| `largeFileLimitMiB` | integer, 1 to 255 | 10 |
+
+- A missing key has its default. A missing file means all defaults. No client creates the file; the plugin writes it when the user changes a synced setting.
+- One invalid key makes the whole file invalid. A client then keeps the last valid values, or the defaults when it read no valid file since start.
+- Unknown keys stay in the file on save.
+
 ## Encryption envelope (`vectors/crypto.json`)
 
 `envelope = 0x01 || nonce(24) || XChaCha20-Poly1305-IETF(key, nonce, plaintext, aad)`. The AAD is the ASCII string `kind:id` where kind is `update`, `snapshot`, `blob`, `meta`, `awareness` or `audit`, and id is the doc ID, file ID, or empty.
