@@ -65,6 +65,7 @@ Regenerate the cross-implementation vectors:
 cd plugin && node scripts/gen-model-vectors.mjs
 cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
 cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
+cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test ts_constants write_ts_constants
 ```
 
 The plugin integration test needs the server binary. It runs `cargo build` in the repo root if `target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary (default `target/debug/obsink-server`). The CLI interop test needs the CLI binary. It runs `cargo build -p obsink` in the repo root if `target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary (default `target/debug/obsink`).

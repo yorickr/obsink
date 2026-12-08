@@ -6,7 +6,7 @@ const blockLike = ["if", "for", "while", "do", "switch", "try", "block-like"];
 const declaration = ["const", "let", "var"];
 
 export default tseslint.config(
-  { ignores: ["main.js", "node_modules/**", "scripts/**"] },
+  { ignores: ["main.js", "node_modules/**", "scripts/**", "src/protocol-constants.ts"] },
   {
     files: ["src/**/*.ts", "test/**/*.ts"],
     languageOptions: { parser: tseslint.parser },

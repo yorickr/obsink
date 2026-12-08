@@ -606,7 +606,7 @@ impl Api {
 }
 
 /// Largest sealed blob a client accepts: the server limit plus the seal overhead.
-pub const MAX_BLOB_BYTES: usize = obsink_protocol::http::MAX_BLOB_BYTES + crate::crypto::OVERHEAD;
+pub const MAX_BLOB_BYTES: usize = obsink_protocol::http::MAX_BLOB_BYTES + obsink_protocol::envelope::OVERHEAD;
 
 /// The size of the body from `content-length`. A response without it is refused, so the memory budget uses the real size.
 fn blob_len(response: &reqwest::Response) -> Result<usize> {

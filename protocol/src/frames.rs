@@ -202,6 +202,10 @@ impl fmt::Display for RowKind {
 
 /// Largest `audit_put` payload, in bytes after base64 decoding.
 pub const AUDIT_PAYLOAD_MAX: usize = 4096;
+/// Most audit events that a device holds before it sends them.
+pub const AUDIT_QUEUE_LIMIT: usize = 200;
+/// Most characters of one text field of an audit event.
+pub const AUDIT_FIELD_MAX: usize = 400;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuditRow {

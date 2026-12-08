@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import sodium from "libsodium-wrappers-sumo";
-import { SodiumCodec, deriveMasterKey } from "../src/crypto";
+import { SodiumCodec, defaultKdf, deriveMasterKey, validateKdf } from "../src/crypto";
+import { ENVELOPE_OVERHEAD, ENVELOPE_VERSION, KDF_MAX_MEMLIMIT, KDF_MAX_OPSLIMIT, KDF_MIN_MEMLIMIT, KDF_MIN_OPSLIMIT, SALT_LEN } from "../src/protocol-constants";
 import { b64enc, fromHex, toHex } from "../src/util";
 
 const v = JSON.parse(readFileSync(new URL("../../protocol/vectors/crypto.json", import.meta.url), "utf8"));
@@ -77,5 +78,32 @@ describe("crypto", () => {
     const codec = await SodiumCodec.create(fromHex(v.master_key_hex));
     const env = codec.seal("blob", "f", new TextEncoder().encode("needle-needle-needle"));
     expect(Buffer.from(env).toString("latin1")).not.toContain("needle");
+  });
+});
+
+describe("protocol limits", () => {
+  const withKdf = (change: object) => async () => validateKdf({ ...(await defaultKdf()), ...change }, SALT_LEN);
+
+  it("accepts the default kdf", async () => {
+    await expect(withKdf({})()).resolves.toBeUndefined();
+  });
+
+  it("rejects kdf values and salts out of range", async () => {
+    for (const change of [{ opslimit: KDF_MAX_OPSLIMIT + 1 }, { opslimit: KDF_MIN_OPSLIMIT - 1 }]) await expect(withKdf(change)()).rejects.toThrow("opslimit");
+    for (const change of [{ memlimit: KDF_MAX_MEMLIMIT + 1 }, { memlimit: KDF_MIN_MEMLIMIT - 1 }]) await expect(withKdf(change)()).rejects.toThrow("memlimit");
+
+    const kdf = await defaultKdf();
+
+    expect(() => validateKdf(kdf, SALT_LEN - 1)).toThrow("salt");
+  });
+
+  it("builds envelopes of the protocol layout", async () => {
+    const codec = await SodiumCodec.create(fromHex(v.master_key_hex));
+    const plain = new Uint8Array([1, 2, 3]);
+    const env = codec.seal("update", "x", plain);
+
+    expect(env.length).toBe(plain.length + ENVELOPE_OVERHEAD);
+    expect(env[0]).toBe(ENVELOPE_VERSION);
+    expect(() => codec.open("update", "x", env.subarray(0, ENVELOPE_OVERHEAD - 1))).toThrow("bad envelope");
   });
 });
