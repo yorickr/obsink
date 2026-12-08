@@ -1,3 +1,4 @@
+import type { MassDeleteRule } from "../src/settings";
 import { describe, expect, it } from "vitest";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -313,13 +314,14 @@ describe("plugin mass-delete guard", () => {
     return [a, b];
   }
 
-  async function restartWith(c: TestClient, answer: boolean, calls: unknown[][]): Promise<TestClient> {
+  async function restartWith(c: TestClient, answer: boolean, calls: unknown[][], massDelete?: MassDeleteRule): Promise<TestClient> {
     await c.stop();
     const auth = (c.engine as any).o.auth;
     const next = await makeClient(cl.server, c.name, cl.master, {
       fs: c.fs,
       vaultId: c.vaultId,
       auth,
+      massDelete,
       confirmMassDelete: async (...args) => {
         calls.push(args);
         return answer;
@@ -340,6 +342,19 @@ describe("plugin mass-delete guard", () => {
     await settle(500);
     expect(calls.length).toBe(1);
   });
+
+  for (const [fileCount, asked] of [[30, 0], [10, 1]]) {
+    it(`takes fileCount ${fileCount} from the rule`, async () => {
+      const [a, b] = await synced();
+      await a.stop();
+      for (const n of names) a.fs.files.delete(n);
+      const calls: unknown[][] = [];
+      const a2 = await restartWith(a, false, calls, { fileCount, percentMinFiles: 30, percent: 25 });
+      if (asked) await waitFor(() => a2.details.includes("error:stopped: mass delete"), "stopped status");
+      else await waitFor(() => names.every((n) => !b.fs.files.has(n)), "deletes on B");
+      expect(calls.length).toBe(asked);
+    });
+  }
 
   for (const answer of [false, true]) {
     it(`local_mass_delete_asks: answer ${answer}`, async () => {

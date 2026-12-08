@@ -56,6 +56,9 @@ export const DEFAULT_ALLOWLIST = [
   "**/*.mkv",
   "**/*.pdf",
 ] as const;
+export const MASS_DELETE_FILE_COUNT = 20;
+export const MASS_DELETE_PERCENT_MIN_FILES = 5;
+export const MASS_DELETE_PERCENT = 25;
 export const ROUTE = {
   HEALTH: "/health",
   PAIR: "/pair",

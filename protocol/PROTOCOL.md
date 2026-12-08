@@ -153,6 +153,7 @@ A client that has applied all updates up to `seq = N` encodes the full doc state
 |---|---|---|
 | `largeFileLimitMiB` | integer, 1 to 255 | 10 |
 | `allowlist` | array of allowlist patterns | `DEFAULT_ALLOWLIST` in `src/settings.rs` |
+| `massDelete` | object with `fileCount`, `percentMinFiles` (integers from 0) and `percent` (integer, 0 to 100) | 20, 5, 25. Vectors: `vectors/mass_delete.json` |
 
 - A missing key has its default. A missing file means all defaults. No client creates the file; the plugin writes it when the user changes a synced setting.
 - One invalid key makes the whole file invalid. A client then keeps the last valid values, or the defaults when it read no valid file since start.

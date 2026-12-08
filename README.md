@@ -37,7 +37,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 
 The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
-The plugin asks before it deletes many files in one step: more than 20 files, or more than 5 files and more than a quarter of the vault. This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. Restart Obsidian or unlock again to continue.
+The plugin asks before it deletes many files in one step. The thresholds are the `massDelete` keys in `obsink-settings.json` (defaults: more than 20 files, or more than 5 files and more than 25%). This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. Restart Obsidian or unlock again to continue.
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 
@@ -100,6 +100,9 @@ Synced settings, for all devices, are in `.obsidian/obsink-settings.json`. Chang
 |---|---|---|
 | `largeFileLimitMiB` | `10` | large file limit in MiB, from 1 to 255 |
 | `allowlist` | see below | path patterns of the files that sync. The syntax is in `protocol/PROTOCOL.md` |
+| `massDelete.fileCount` | `20` | a batch of more deletes than this is a mass delete |
+| `massDelete.percentMinFiles` | `5` | the percent rule applies to a batch of more files than this |
+| `massDelete.percent` | `25` | a batch over this share of the live files is a mass delete, from 0 to 100 |
 
 The default `allowlist` is `.obsidian/**` and `**/*.<extension>` for `md`, `canvas`, `base`, `json`, `yaml`, `yml`, `css`, `txt`, `png`, `jpg`, `jpeg`, `gif`, `bmp`, `svg`, `webp`, `avif`, `mp3`, `wav`, `m4a`, `ogg`, `3gp`, `flac`, `mp4`, `webm`, `ogv`, `mov`, `mkv` and `pdf`. A file that is not on the list stays on the disk and on the server, and gets no changes. `obsink-settings.json` always syncs. `.obsinkignore` of the CLI applies on top of the list.
 

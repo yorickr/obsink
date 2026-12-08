@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { readFileSync } from "node:fs";
 import { applyFile, renderFile, contentEqual, Format } from "../src/models";
 import { b64dec } from "../src/util";
+import { isMassDelete, validateMassDelete } from "../src/settings";
 
 const dir = new URL("../../protocol/vectors/", import.meta.url);
 const ts = JSON.parse(readFileSync(new URL("models.json", dir), "utf8")).cases;
@@ -27,4 +28,16 @@ describe("updates written by the Rust CLI", () => {
       if (c.format === Format.Text) expect(renderFile(doc, c.format, null)).toBe(c.edited);
     });
   }
+});
+
+describe("mass delete rule", () => {
+  const vectors = JSON.parse(readFileSync(new URL("../../protocol/vectors/mass_delete.json", import.meta.url), "utf8"));
+
+  it("counts like the Rust rule", () => {
+    for (const c of vectors.cases) expect(isMassDelete(validateMassDelete(c.rule), c.count, c.total), JSON.stringify(c)).toBe(c.mass);
+  });
+
+  it("rejects the invalid rules", () => {
+    for (const rule of vectors.invalidRules) expect(() => validateMassDelete(rule), JSON.stringify(rule)).toThrow();
+  });
 });

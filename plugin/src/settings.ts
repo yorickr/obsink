@@ -1,15 +1,48 @@
 import { CONFIG_DIR } from "./classify";
 import type { VaultFS } from "./fs";
 import { compileAllowlist, type Allowlist } from "./paths";
-import { DEFAULT_ALLOWLIST, LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, SETTINGS_FILE } from "./protocol-constants";
+import { DEFAULT_ALLOWLIST, LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, MASS_DELETE_FILE_COUNT, MASS_DELETE_PERCENT, MASS_DELETE_PERCENT_MIN_FILES, SETTINGS_FILE } from "./protocol-constants";
+
+/** When a batch of deletes is a mass delete. */
+export interface MassDeleteRule {
+  fileCount: number;
+  percentMinFiles: number;
+  percent: number;
+}
+
+export const DEFAULT_MASS_DELETE: MassDeleteRule = { fileCount: MASS_DELETE_FILE_COUNT, percentMinFiles: MASS_DELETE_PERCENT_MIN_FILES, percent: MASS_DELETE_PERCENT };
+
+/** `total` is the number of live files, at least 1. */
+export function isMassDelete(rule: MassDeleteRule, count: number, total: number): boolean {
+  return count > rule.fileCount || (count > rule.percentMinFiles && count * 100 > total * rule.percent);
+}
+
+const U32_MAX = 0xffffffff;
+
+/** The rule from a settings value. A missing field has its default. Throws when the value is not valid. */
+export function validateMassDelete(value: unknown): MassDeleteRule {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("massDelete is not an object");
+
+  const given = value as Partial<Record<keyof MassDeleteRule, unknown>>;
+  const read = (key: keyof MassDeleteRule, max: number): number => {
+    const found = given[key] === undefined ? DEFAULT_MASS_DELETE[key] : given[key];
+
+    if (typeof found !== "number" || !Number.isInteger(found) || found < 0 || found > max) throw new Error(`massDelete.${key} is not from 0 to ${max}`);
+
+    return found;
+  };
+
+  return { fileCount: read("fileCount", U32_MAX), percentMinFiles: read("percentMinFiles", U32_MAX), percent: read("percent", 100) };
+}
 
 /** The settings that sync between the devices. */
 export interface VaultSettings {
   largeFileLimitMiB: number;
   allowlist: readonly string[];
+  massDelete: MassDeleteRule;
 }
 
-const DEFAULTS: VaultSettings = { largeFileLimitMiB: LARGE_FILE_LIMIT_MIB_DEFAULT, allowlist: DEFAULT_ALLOWLIST };
+const DEFAULTS: VaultSettings = { largeFileLimitMiB: LARGE_FILE_LIMIT_MIB_DEFAULT, allowlist: DEFAULT_ALLOWLIST, massDelete: DEFAULT_MASS_DELETE };
 
 function parseObject(text: string): Record<string, unknown> {
   const raw: unknown = JSON.parse(text);
@@ -35,9 +68,9 @@ function patternList(value: unknown): readonly string[] {
 
 /** One invalid key makes the whole file invalid. */
 export function parseVaultSettings(text: string): VaultSettings {
-  const { largeFileLimitMiB = DEFAULTS.largeFileLimitMiB, allowlist = DEFAULTS.allowlist } = parseObject(text);
+  const { largeFileLimitMiB = DEFAULTS.largeFileLimitMiB, allowlist = DEFAULTS.allowlist, massDelete = DEFAULTS.massDelete } = parseObject(text);
 
-  return { largeFileLimitMiB: wholeNumber(largeFileLimitMiB, "largeFileLimitMiB", LARGE_FILE_LIMIT_MIB_MAX), allowlist: patternList(allowlist) };
+  return { largeFileLimitMiB: wholeNumber(largeFileLimitMiB, "largeFileLimitMiB", LARGE_FILE_LIMIT_MIB_MAX), allowlist: patternList(allowlist), massDelete: validateMassDelete(massDelete) };
 }
 
 export class VaultSettingsStore {

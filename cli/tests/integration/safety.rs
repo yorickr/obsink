@@ -595,3 +595,21 @@ fn remote_delete_keeps_edited_blob() {
 fn remote_delete_removes_unedited_file() {
     remote_delete_after_local_edit("n.md", b"old text\n", b"", false);
 }
+
+#[test]
+fn mass_delete_thresholds_come_from_settings_file() {
+    const SETTINGS: &str = ".obsidian/obsink-settings.json";
+    let (_s, a, b) = pair();
+    a.write(SETTINGS, r#"{"massDelete":{"fileCount":3}}"#);
+    for i in 0..30 {
+        a.write(&format!("n/{i:02}.md"), format!("note {i}\n"));
+    }
+    a.once();
+    b.once();
+    for i in 0..4 {
+        std::fs::remove_file(a.path(&format!("n/{i:02}.md"))).unwrap();
+    }
+    assert_eq!(a.once_status(&[]).code(), Some(1), "4 deletes are more than fileCount 3");
+    a.write(SETTINGS, r#"{"massDelete":{"fileCount":4}}"#);
+    assert!(a.once_status(&[]).success());
+}
