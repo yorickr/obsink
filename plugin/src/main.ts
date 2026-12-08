@@ -10,6 +10,7 @@ import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
+import { ObsidianInternals } from "./obsidian-internals";
 import { fromHex, toHex } from "./util";
 
 const NOT_RUNNING = "Sync is not running";
@@ -51,6 +52,7 @@ export default class LiveVaultSync extends Plugin {
   private pkce: PkceRequest | null = null;
   private tab: SyncSettingTab | null = null;
   reloader: PluginReloader | null = null;
+  internals = new ObsidianInternals(this.app);
   authConfig: AuthConfig | null = null;
   loginNeeded = false;
 
@@ -86,7 +88,7 @@ export default class LiveVaultSync extends Plugin {
     this.registerEvent(vault.on("delete", (file) => this.engine?.notifyDeleted(file.path)));
     this.registerEvent(vault.on("rename", (file, old) => this.engine?.notifyRenamed(old, file.path)));
     this.registerEvent(
-      (vault as any).on("raw", (path: string) => {
+      this.internals.onRawChange((path) => {
         if (path.startsWith(".obsidian/")) this.engine?.notifyModified(path);
       }),
     );
@@ -105,7 +107,7 @@ export default class LiveVaultSync extends Plugin {
     await this.ensureDefaults();
 
     this.reloader = new PluginReloader(
-      this.app,
+      this.internals,
       this.manifest.id,
       () => ({ syncPluginCode: this.settings.syncPluginCode, runs: (id) => this.runsHere(id) }),
       () => this.engine,
@@ -319,7 +321,7 @@ export default class LiveVaultSync extends Plugin {
 
   /** True when the plugin runs on this device. */
   runsHere(id: string, shared: ReadonlySet<string> = this.engine?.sharedPlugins() ?? new Set()): boolean {
-    const blocked = Platform.isMobile && !!(this.app as any).plugins?.manifests?.[id]?.isDesktopOnly;
+    const blocked = Platform.isMobile && !!this.internals.manifests()[id]?.isDesktopOnly;
 
     return runsHere(id, shared, this.settings.pluginOverrides, blocked);
   }
@@ -359,7 +361,7 @@ export default class LiveVaultSync extends Plugin {
 
     this.store = await KV.open(`obsink:${this.settings.vaultId}`);
     this.engine = new SyncEngine({
-      "fs": new ObsidianFS(this.app),
+      "fs": new ObsidianFS(this.app, this.internals),
       "kv": this.store,
       codec,
       http: obsidianHttp,
@@ -851,7 +853,7 @@ class SyncSettingTab extends PluginSettingTab {
             if (!plugin.engine || !(await ask(this.app, `Delete ${manifest?.name ?? id} from all devices?`, "Delete"))) return;
 
             await plugin.engine.deletePlugin(id);
-            await (this.app as any).plugins?.uninstallPlugin?.(id);
+            await plugin.internals.uninstall(id);
             delete plugin.settings.pluginOverrides[id];
             await plugin.saveSettings();
             await changed([]);
@@ -878,7 +880,7 @@ class SyncSettingTab extends PluginSettingTab {
     const list = element.createDiv();
     const changed = async (ids: string[]) => {
       await plugin.engine?.pluginToggled(ids);
-      await (this.app as any).plugins?.loadManifests?.();
+      await plugin.internals.loadManifests();
       plugin.reloader?.refresh();
       drawPlugins();
     };
@@ -887,7 +889,7 @@ class SyncSettingTab extends PluginSettingTab {
 
       if (!plugin.settings.syncPluginCode) return;
 
-      const manifests: Record<string, { name: string; version: string }> = (this.app as any).plugins?.manifests ?? {};
+      const manifests = plugin.internals.manifests();
       const shared = plugin.engine?.sharedPlugins() ?? new Set<string>();
       const ids = new Set([...Object.keys(manifests), ...(plugin.engine?.remotePlugins() ?? []), ...shared]);
 
@@ -898,12 +900,8 @@ class SyncSettingTab extends PluginSettingTab {
     };
 
     drawPlugins();
-    const plugins = (this.app as any).plugins;
+    const off = plugin.internals.onPluginsChanged(drawPlugins);
 
-    if (typeof plugins?.on === "function" && typeof plugins.offref === "function") {
-      const ref = plugins.on("changed", drawPlugins);
-
-      this.offPlugins = () => plugins.offref(ref);
-    }
+    if (off) this.offPlugins = off;
   }
 }

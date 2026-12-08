@@ -202,8 +202,8 @@ One log for all devices, kept on the server. It shows what happened and which de
 
 ### Settings tab
 
-- With the toggle on, the tab shows one row for each plugin that is installed on the device, has a `manifest.json` on the server, or is in the shared list. Each row has a toggle "Enabled on all devices" (the shared list), a dropdown "On this device" (the override), and the "Delete" button. The list redraws on the `changed` event of `app.plugins`.
-- Delete a plugin: the "Delete" button calls `deletePlugin` (`plugin/src/engine.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `app.plugins.uninstallPlugin` to remove the folder.
+- With the toggle on, the tab shows one row for each plugin that is installed on the device, has a `manifest.json` on the server, or is in the shared list. Each row has a toggle "Enabled on all devices" (the shared list), a dropdown "On this device" (the override), and the "Delete" button. The list redraws through `ObsidianInternals.onPluginsChanged`.
+- Delete a plugin: the "Delete" button calls `deletePlugin` (`plugin/src/engine.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `ObsidianInternals.uninstall` to remove the folder.
 
 ### Send and receive
 
@@ -232,7 +232,7 @@ flowchart TD
 
 ### Applying changes to the running Obsidian
 
-`PluginReloader` (`plugin/src/plugins.ts`) applies the changes with the internal `app.plugins` calls:
+`PluginReloader` (`plugin/src/plugins.ts`) applies the changes through `ObsidianInternals` (`plugin/src/obsidian-internals.ts`):
 
 - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or `syncEnabled`.
 - Enabled set (`syncEnabled`): with plugin code sync on, each installed plugin that runs here is enabled and each other plugin is disabled. Then it writes `community-plugins.json` with the running set and obsink through `writeEnabled` (`plugin/src/engine.ts`), which tags the write so that it does not change the shared list, and sets `app.plugins.enabledPlugins` to the same set. With plugin code sync off, it does nothing. It runs after catch-up, after a change in the settings tab, after a new bundle, and after a write of the shared list.
