@@ -23,6 +23,7 @@ export interface TestClient {
   details: string[];
   /** The engine log, with the time of each line. */
   log: string[];
+  notices: string[];
   vaultId: string;
   stop(): Promise<void>;
 }
@@ -188,6 +189,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
   const details: string[] = [];
   const log: string[] = [];
   const seqs = new Map<string, number>();
+  const notices: string[] = [];
   const engine = new SyncEngine({
     fs,
     kv,
@@ -207,6 +209,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
       statuses.push(s);
       details.push(`${s}:${d ?? ""}`);
     },
+    notice: (message) => notices.push(message),
     quietMs: 20,
     evictMs: 60000,
     compactAfter: o.compactAfter,
@@ -231,6 +234,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     statuses,
     details,
     log,
+    notices,
     vaultId,
     async stop() {
       running.delete(engine);

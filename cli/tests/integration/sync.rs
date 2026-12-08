@@ -799,3 +799,20 @@ fn invalid_json_warns_once_and_clears_when_valid() {
     assert_eq!(a.count_log(warn), 2);
     a.stop();
 }
+
+#[test]
+fn entry_with_an_unknown_type_is_skipped_and_reported_once() {
+    let (server, a, b) = pair();
+    a.write("good.md", "good");
+    a.write("odd.canvas", "{}");
+    a.once();
+    let db = rusqlite::Connection::open(server.db_path()).unwrap();
+    db.execute("UPDATE files SET type = 'folder' WHERE type = 'canvas'", [])
+        .unwrap();
+    b.once();
+    b.expect_file("good.md", "good");
+    assert!(!b.exists("odd.canvas"));
+    let out = b.cmd().args(["log", "--kind", "error"]).output().unwrap();
+    let log = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(log.matches("unknown file type \"folder\"").count(), 1, "{log}");
+}

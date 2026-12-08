@@ -9,7 +9,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use crate::auth::Session;
 use obsink_protocol::frames::{
-    AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, BlobVersionInfo, ClientMsg, Entry, ServerMsg,
+    AUDIT_CLIENT_KINDS, AUDIT_PAYLOAD_MAX, BlobVersionInfo, ClientMsg, Entry, RejectReason, ServerMsg,
 };
 use obsink_protocol::ids::{FILE_ID_HEX, is_hex, valid_entry};
 use obsink_protocol::time::now_secs;
@@ -470,7 +470,7 @@ fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
                 context.sender,
                 &ServerMsg::Reject {
                     id,
-                    reason: "path_conflict".into(),
+                    reason: RejectReason::PathConflict,
                     file,
                 },
             )

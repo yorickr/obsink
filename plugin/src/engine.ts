@@ -7,6 +7,7 @@ import { dirOf, baseOf, extOf } from "./paths";
 import { classify, formatFor, pluginFileOf, pluginSettingsOf, ENABLED_PLUGINS, PLUGIN_FILE_MAX, PLUGIN_ID, SHARED_PLUGINS, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
+import { UnknownSeen } from "./unknown";
 import type { Codec } from "./codec";
 import type { VaultFS } from "./fs";
 import { Api, type Http } from "./http";
@@ -266,6 +267,7 @@ export class SyncEngine {
   private events: ActivityEvent[] = [];
   private auditQueue: { kind: AuditKind; payload: string }[] = [];
   private auditFlushing = false;
+  private unknown = new UnknownSeen();
   private lastSync: number | null = null;
   private lastError: { time: number; message: string } | null = null;
   private status: Status = "offline";
@@ -388,6 +390,21 @@ export class SyncEngine {
     this.o.onActivity?.(activityEvent);
   }
 
+  /** True for a file type that this version does not know. Reports each one once. */
+  private skipUnknownType(file: string, type: string): boolean {
+    if ((Object.values(FileType) as string[]).includes(type)) return false;
+
+    const message = this.unknown.note("file type", file, type);
+
+    if (message) {
+      this.log(message);
+      this.audit("error", { doc: file, message });
+      this.o.notice?.(message);
+    }
+
+    return true;
+  }
+
   /** Queues an encrypted event for the shared audit log. A failure never blocks sync. */
   private audit(auditKind: AuditKind, auditFields: AuditFields): void {
     this.auditQueue.push({ kind: auditKind, payload: sealAudit(this.o.codec, auditFields, this.o.appVersion) });
@@ -490,11 +507,13 @@ export class SyncEngine {
     return renderFile(docState.ydoc, fileRecord.format, null);
   }
 
-  /** Reads the saved state of the engine from the local store. */
-  private async loadState(kvStore: KV): Promise<void> {
+  /** Reads the saved index records. Returns the files whose format changed. */
+  private async loadRecords(kvStore: KV): Promise<string[]> {
     const reformatted: string[] = [];
 
     for (const [, storedRecord] of await kvStore.entries<FileRec>("index:")) {
+      if (this.skipUnknownType(storedRecord.file, storedRecord.type)) continue;
+
       const format = formatFor(storedRecord.path, storedRecord.type);
 
       if (storedRecord.format !== format) reformatted.push(storedRecord.file);
@@ -504,6 +523,13 @@ export class SyncEngine {
 
       if (!storedRecord.deleted) this.byPathKey.set(storedRecord.pathKey, storedRecord.file);
     }
+
+    return reformatted;
+  }
+
+  /** Reads the saved state of the engine from the local store. */
+  private async loadState(kvStore: KV): Promise<void> {
+    const reformatted = await this.loadRecords(kvStore);
 
     for (const [storeKey, cursor] of await kvStore.entries<number>("cur:")) this.cursors.set(storeKey.slice(4), cursor);
 
@@ -1729,6 +1755,8 @@ export class SyncEngine {
 
   /** Decrypts an index entry into a record. Returns null when the entry cannot be read. */
   private parseEntry(entry: any): FileRec | null {
+    if (this.skipUnknownType(entry.file, entry.type)) return null;
+
     let path: string;
 
     try {

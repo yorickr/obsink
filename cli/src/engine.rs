@@ -8,6 +8,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use yrs::Doc;
 
 use crate::audit::{self, Fields};
+use crate::unknown::UnknownSeen;
 use crate::classify::{Classified, classify, classify_sized, format_for};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
@@ -21,7 +22,7 @@ use crate::models::{
 use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
-use obsink_protocol::frames::{ClientMsg, Entry, ServerMsg, VersionInfo};
+use obsink_protocol::frames::{ClientMsg, Entry, EntryType, ServerMsg, VersionInfo};
 use obsink_protocol::ids::{FileType, new_file_id, sha256_hex};
 use obsink_protocol::time::now_ms;
 
@@ -108,7 +109,7 @@ impl Rec {
             file: self.file.clone(),
             path: self.path.clone(),
             path_key: self.path_key.clone(),
-            ftype: self.ftype.as_str().to_string(),
+            ftype: self.ftype,
             blob: self.blob.clone(),
             deleted: self.deleted,
             rev: self.rev,
@@ -120,9 +121,9 @@ impl Rec {
         }
     }
 
-    fn from_row(file_record: FileRow) -> Option<Rec> {
-        let ftype = FileType::parse(&file_record.ftype)?;
-        Some(Rec {
+    fn from_row(file_record: FileRow) -> Rec {
+        let ftype = file_record.ftype;
+        Rec {
             format: format_for(&file_record.path, ftype),
             file: file_record.file,
             ftype,
@@ -136,7 +137,7 @@ impl Rec {
             size: file_record.size as u64,
             synced_blob: file_record.synced_blob,
             blob_pending: file_record.blob_pending,
-        })
+        }
     }
 }
 
@@ -266,6 +267,7 @@ pub struct Engine {
     blob_slots: Arc<Semaphore>,
     action_done: bool,
     audit_q: Vec<(String, String)>,
+    unknown: UnknownSeen,
     retry_at: Instant,
     dl_fails: HashMap<String, DlFail>,
     last_scan_ver: u64,
@@ -402,12 +404,11 @@ fn load_files(store: &Store) -> Result<FileMaps> {
     let mut files = HashMap::new();
     let mut by_key = HashMap::new();
     for row in store.files()? {
-        if let Some(file_record) = Rec::from_row(row) {
-            if !file_record.deleted {
-                by_key.insert(file_record.path_key.clone(), file_record.file.clone());
-            }
-            files.insert(file_record.file.clone(), file_record);
+        let file_record = Rec::from_row(row);
+        if !file_record.deleted {
+            by_key.insert(file_record.path_key.clone(), file_record.file.clone());
         }
+        files.insert(file_record.file.clone(), file_record);
     }
     Ok((files, by_key))
 }
@@ -430,7 +431,8 @@ impl Engine {
         let index_rev = store.meta_int("index_rev")?;
         let (blob_tx, blob_rx) = mpsc::unbounded_channel();
         let slots = config.max_parallel.max(1);
-        Ok(Engine {
+        let unknown_rows = store.unknown_files()?;
+        let mut engine = Engine {
             root,
             store,
             client_id,
@@ -459,12 +461,17 @@ impl Engine {
             blob_slots: Arc::new(Semaphore::new(slots)),
             action_done: false,
             audit_q: Vec::new(),
+            unknown: UnknownSeen::default(),
             retry_at: Instant::now(),
             dl_fails: HashMap::new(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
             cfg: config,
-        })
+        };
+        for (file, value) in unknown_rows {
+            engine.report_unknown("file type", &file, &value);
+        }
+        Ok(engine)
     }
 
     // ---------- main loop ----------
@@ -1257,7 +1264,7 @@ impl Engine {
     fn insert_temp_records(&mut self, entries: &[Entry]) -> Vec<String> {
         let mut temp = Vec::new();
         for entry in entries {
-            let (Ok(path), Some(ftype)) = (self.decode_meta(entry), FileType::parse(&entry.kind)) else {
+            let (Ok(path), &EntryType::Known(ftype)) = (self.decode_meta(entry), &entry.kind) else {
                 continue;
             };
             if self.files.contains_key(&entry.file)
@@ -1322,7 +1329,10 @@ impl Engine {
             return Ok(());
         }
         let mut remote: HashMap<String, String> = HashMap::new();
-        for entry in entries.iter().filter(|entry| !entry.deleted) {
+        for entry in entries
+            .iter()
+            .filter(|entry| !entry.deleted && matches!(entry.kind, EntryType::Known(_)))
+        {
             if let Ok(remote_path) = self.decode_meta(entry) {
                 remote.insert(fold_path(&remote_path), remote_path);
             }
@@ -1405,7 +1415,9 @@ impl Engine {
     fn parse_remote(&self, entry: &Entry, old: Option<&Rec>) -> Option<Rec> {
         let rev = entry.rev.unwrap_or(0);
         let path = self.remote_path(entry)?;
-        let ftype = FileType::parse(&entry.kind)?;
+        let &EntryType::Known(ftype) = &entry.kind else {
+            return None;
+        };
         let file_record = Rec {
             file: entry.file.clone(),
             ftype,
@@ -1455,6 +1467,10 @@ impl Engine {
 
     /// Returns the id of a doc that is new on this device and needs a pull.
     async fn apply_entry(&mut self, entry: &Entry) -> Result<Option<String>> {
+        if let EntryType::Unknown(value) = &entry.kind {
+            self.report_unknown("file type", &entry.file, value);
+            return Ok(None);
+        }
         if self.pending_idx.contains(&entry.file) {
             return Ok(None);
         }
@@ -1565,7 +1581,7 @@ impl Engine {
     fn metadata_entry(&self, file_record: &Rec) -> Entry {
         Entry {
             file: file_record.file.clone(),
-            kind: file_record.ftype.as_str().to_string(),
+            kind: file_record.ftype.into(),
             path_key: file_record.path_key.clone(),
             meta: self.meta_for(file_record),
             blob: file_record.blob.clone(),
@@ -1656,6 +1672,12 @@ impl Engine {
     fn warn_and_audit(&mut self, what: &str, error: &anyhow::Error) {
         tracing::warn!("{what}: {error:#}");
         self.audit_error(format!("{what}: {error:#}"));
+    }
+
+    fn report_unknown(&mut self, what: &str, id: &str, value: &str) {
+        if let Some(message) = self.unknown.note(what, id, value) {
+            self.audit_error(message);
+        }
     }
 
     fn audit_error(&mut self, message: String) {

@@ -1,4 +1,5 @@
-use crate::frames::Entry;
+use crate::frames::{Entry, EntryType};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 /// Hex length of a file ID (16 bytes).
@@ -42,6 +43,20 @@ impl FileType {
     }
 }
 
+impl Serialize for FileType {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for FileType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<FileType, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        FileType::parse(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown file type {name}")))
+    }
+}
+
 pub fn is_hex(hex_text: &str, len: usize) -> bool {
     hex_text.len() == len
         && hex_text.bytes()
@@ -52,7 +67,7 @@ pub fn valid_entry(entry: &Entry) -> Result<(), &'static str> {
     if !is_hex(&entry.file, FILE_ID_HEX) {
         return Err("bad file id");
     }
-    if FileType::parse(&entry.kind).is_none() {
+    if matches!(entry.kind, EntryType::Unknown(_)) {
         return Err("bad type");
     }
     if !is_hex(&entry.path_key, HASH_HEX) {
@@ -76,6 +91,12 @@ pub fn new_file_id() -> String {
 mod tests {
     use super::*;
     use crate::frames::tests::vectors;
+
+    #[test]
+    fn file_type_serde() {
+        assert_eq!(serde_json::to_string(&FileType::Blob).unwrap(), "\"blob\"");
+        assert!(serde_json::from_str::<FileType>("\"folder\"").is_err());
+    }
 
     #[test]
     fn entry_validation() {
