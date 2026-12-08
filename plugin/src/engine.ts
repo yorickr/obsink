@@ -2197,6 +2197,17 @@ export class SyncEngine {
 
     if (prefix) return this.scheduleUpload(prefix.id);
 
+    const known = this.recByPath(path);
+
+    if (known && !known.deleted && known.path === path) return this.reconcile(known.file);
+
+    await this.betweenScans(() => this.localFound(path, classified));
+  }
+
+  /** A change at a path that no live record names. */
+  private async localFound(path: string, classified: { type: FileType; format: Format | null }): Promise<void> {
+    if (!this.active()) return;
+
     const fileRecord = this.recByPath(path);
 
     if (await this.isFoldedClash(fileRecord, path)) return this.createFoldedName(path, classified.type, classified.format);
@@ -2525,13 +2536,18 @@ export class SyncEngine {
 
   private scanChain: Promise<void> = Promise.resolve();
 
-  /** Runs one scan at a time, so two scans never both ask about the same deletes. */
-  scan(): Promise<void> {
-    const run = this.scanChain.then(() => this.scanOnce());
+  /** Runs one scan or one new file at a time, so two scans never both ask about the same deletes,
+   *  and a file event never registers a file that a scan registers or matches as a rename. */
+  private betweenScans(work: () => Promise<void>): Promise<void> {
+    const run = this.scanChain.then(work);
 
     this.scanChain = run.catch(() => {});
 
     return run;
+  }
+
+  scan(): Promise<void> {
+    return this.betweenScans(() => this.scanOnce());
   }
 
   private async scanOnce(): Promise<void> {
