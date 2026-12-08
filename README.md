@@ -69,6 +69,13 @@ Server settings, all environment variables:
 | `OBSINK_AUDIT_RETENTION_DAYS` | `7` | age at which an audit log row is deleted |
 | `OBSINK_AUDIT_MAX_ROWS` | `100000` | audit log rows kept. The oldest go first |
 | `OBSINK_SESSION_TTL_SECS` | `3600` | session lifetime |
+| `OBSINK_PAIRING_TTL_SECS` | `900` | lifetime of a pairing code |
+| `OBSINK_PAIR_MAX_FAILS` | `10` | wrong pairing codes after which the server deletes all open codes |
+| `OBSINK_MAX_FRAME_MIB` | `64` | largest WebSocket frame and message |
+| `OBSINK_AUDIT_MAX_PAGE` | `5000` | most audit log rows in one answer |
+| `OBSINK_MAX_QUEUED_EVENTS` | `1000` | events queued for one connection before the server closes it |
+| `OBSINK_MAX_CHALLENGES` | `10000` | open login challenges. The oldest goes first |
+| `OBSINK_CHALLENGE_TTL_SECS` | `30` | lifetime of a login challenge |
 | `OBSINK_AUTH_DEVICE_KEY` | `true` | `false` turns off pairing and device-key login |
 | `OBSINK_OIDC_ISSUER` | none | IdP issuer URL. OIDC login is on when this is set |
 | `OBSINK_OIDC_CLIENT_ID` | none | OAuth client ID of the plugin and the CLI. Needed for OIDC |
@@ -79,6 +86,13 @@ Server settings, all environment variables:
 To restore a backup, stop the server and run `obsink-server restore <backup-dir>`. The directory holds `sync.db` and `blobs/`. Clients then pull the whole index again and send the local files that the restored index lacks.
 
 The server refuses to start when OIDC is on and `OBSINK_OIDC_ALLOWED_SUBS` is empty, or when both login methods are off.
+
+Client settings, for each device. A value below 1, or one that is not a whole number, gives the default.
+
+| CLI variable | Plugin setting | Default | Meaning |
+|---|---|---|---|
+| `OBSINK_COMPACT_AFTER` | Compaction threshold | `200` | updates of a note before the device makes a snapshot |
+| `OBSINK_PULL_BATCH` | Pull batch | `24` | notes that the device pulls at the same time |
 
 ## Backup and recovery
 

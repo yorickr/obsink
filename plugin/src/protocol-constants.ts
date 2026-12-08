@@ -19,6 +19,9 @@ export const RETRY_CAP_MS = 30000;
 export const SELF_WRITE_TTL_MS = 3000;
 export const COLLISION_WAIT_MS = 30000;
 export const BLOB_RETRY_MS = [5000, 30000, 120000, 300000] as const;
+export const DEFAULT_COMPACT_AFTER = 200;
+export const COMPACT_AGED_MIN_CHANGES = 10;
+export const COMPACT_AGED_MS = 600000;
 export const ROUTE = {
   HEALTH: "/health",
   PAIR: "/pair",

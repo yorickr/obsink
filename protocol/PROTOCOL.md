@@ -32,7 +32,7 @@ Each device has its own P-256 key. The private key never leaves the device.
 - Public key: uncompressed SEC1 point (65 bytes, first byte `0x04`), base64.
 - Signature: raw `r || s` (64 bytes, IEEE P1363), base64. This is the WebCrypto format.
 - Signed message: `"obsink-auth-v1" || 0x00 || device_id || 0x00 || nonce`. `device_id` is ASCII. `nonce` is the decoded 32 bytes. Vectors: `vectors/auth.json`.
-- A nonce is one-time and valid for 30 s. The server removes it before it checks it. The server keeps at most 10 000 open nonces and drops the oldest when full.
+- A nonce is one-time and valid for `OBSINK_CHALLENGE_TTL_SECS` (default 30 s). The server removes it before it checks it. The server keeps at most `OBSINK_MAX_CHALLENGES` (default 10 000) open nonces and drops the oldest when full.
 - The server returns a nonce for an unknown `device_id` too. A caller cannot learn which device IDs exist.
 - Every failed login gives `401` with the same empty body.
 
@@ -52,7 +52,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 
 - `GET /health` -> `200 ok`.
 - `GET /auth/config` -> `{"methods": ["device_key", "oidc"], "oidc": {"issuer", "client_id", "scopes"} | null}`. Only enabled methods are listed.
-- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `403` for a wrong or expired code. `404` when `device_key` is off. The code is one-time and valid for 15 minutes. After 10 wrong codes the server clears all codes (`429`). The server prints a fresh code at start and via `obsink-server pairing-code`.
+- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `403` for a wrong or expired code. `404` when `device_key` is off. The code is one-time and valid for `OBSINK_PAIRING_TTL_SECS` (default 900 s). After `OBSINK_PAIR_MAX_FAILS` wrong codes (default 10) the server clears all codes (`429`). The server prints a fresh code at start and via `obsink-server pairing-code`.
 - `POST /auth/challenge` body `{"device_id"}` -> `{"nonce": b64}`. `404` when `device_key` is off.
 - `POST /auth/login` body `{"method": "device_key", "device_id", "nonce", "sig"}` or `{"method": "oidc", "access_token", "device_id", "name"}` -> `{"session", "expires"}`, or `401`.
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
@@ -116,7 +116,7 @@ The server keeps one append-only `audit` table. Each row has `id`, `time` (Unix 
 
 - Server rows have no `payload`: `push`, `snapshot`, `index_put`, `path_conflict`, `blob_put`, `pair`, `connect`, `disconnect`, `auth_ok`, `auth_fail`, `nonce_reuse`, `reauth_fail`, `oversize`, `revoke`. `doc` is a doc ID, file ID or blob hash. `seq` and `size` are set where they apply.
 - Client rows come from `audit_put {id, kind, payload}`. `kind` is one of `conflict`, `rename`, `delete`, `restore`, `compact`, `error`, `resync`. Any other kind gets `error`. `payload` is base64 of an envelope with kind `audit` and ID `audit`. It is at most 4096 bytes after decoding. The sealed plaintext is a JSON object with the optional keys `path`, `doc`, `seq`, `upto`, `other`, `message` and `app`. `other` is the file ID of the other file in a conflict. A reader finds the other device from the latest `index_put` row of that file.
-- `audit_pull` returns the newest `limit` rows (at most 5000) with `id > after`, oldest first, and `devices: [{id, name}]`.
+- `audit_pull` returns the newest `limit` rows (at most `OBSINK_AUDIT_MAX_PAGE`, default 5000) with `id > after`, oldest first, and `devices: [{id, name}]`.
 - The server deletes rows older than `OBSINK_AUDIT_RETENTION_DAYS` and all but the newest `OBSINK_AUDIT_MAX_ROWS`.
 
 ## State vectors with encrypted updates

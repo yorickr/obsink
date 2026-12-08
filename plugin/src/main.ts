@@ -1,5 +1,5 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
-import { SyncEngine, type Status, STATUS_TEXT, type StatusReason } from "./engine";
+import { DEFAULT_LIMITS, SyncEngine, engineLimits, type Status, STATUS_TEXT, type StatusReason } from "./engine";
 import { ActivityModal, BlobVersionsModal, ConflictModal, DeletedModal, FileInfoModal, OldCopyModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
 import { unlockVault } from "./vault";
@@ -27,9 +27,11 @@ interface Settings {
   syncPluginCode: boolean;
   pluginOverrides: Record<string, PluginOverride>;
   paused: boolean;
+  compactAfter: number;
+  pullBatch: number;
 }
 
-const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pluginOverrides: {}, paused: false };
+const DEFAULTS: Settings = { serverUrl: "", deviceName: "", vaultId: "", syncPluginCode: false, pluginOverrides: {}, paused: false, ...DEFAULT_LIMITS };
 const REDIRECT_URI = "obsidian://obsink/oauth";
 const LocalStore = { deviceId: "obsink:device-id", method: "obsink:method", oidc: "obsink:oidc", refresh: "obsink:refresh", key: "obsink:key", vaultPin: "obsink:vault-pin" };
 const LABELS: Record<Status, string> = { connected: "Sync: connected", syncing: "Sync: syncing", offline: "Sync: offline", error: "Sync: error", paused: "Sync: paused" };
@@ -376,6 +378,7 @@ export default class LiveVaultSync extends Plugin {
       settings: () => this.classifyOptions(),
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
+      ...engineLimits(this.settings),
       confirmMassDelete: (count, total, what) => ask(this.app, `${count} of ${total} files would be deleted (${what}). Continue?`, "Delete"),
       onStatus: (status, reason) => this.setStatus(status, reason),
       notice: (message) => {
@@ -761,6 +764,19 @@ class SyncSettingTab extends PluginSettingTab {
 
         if (plugin.engine) plugin.engine.reconnectNow();
         else void plugin.startEngine();
+      }),
+    );
+    this.renderLimit(element, "compactAfter", "Compaction threshold", "Updates of a note before this device makes a snapshot");
+    this.renderLimit(element, "pullBatch", "Pull batch", "Notes that this device pulls at the same time");
+  }
+
+  private renderLimit(element: HTMLElement, limit: keyof typeof DEFAULT_LIMITS, name: string, description: string): void {
+    const plugin = this.plugin;
+
+    new Setting(element).setName(name).setDesc(`${description}. Default ${DEFAULT_LIMITS[limit]}. Applies when sync starts again.`).addText((input) =>
+      input.setValue(String(plugin.settings[limit])).onChange(async (text) => {
+        plugin.settings[limit] = engineLimits({ [limit]: Number(text) })[limit];
+        await plugin.saveSettings();
       }),
     );
   }

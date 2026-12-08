@@ -63,6 +63,7 @@ export interface ClientOptions {
   pluginOverrides?: Record<string, PluginOverride>;
   plugins?: PluginHooks;
   compactAfter?: number;
+  pullBatch?: number;
   collisionWaitMs?: number;
   codec?: Codec;
   start?: boolean;
@@ -214,6 +215,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     quietMs: 20,
     evictMs: 60000,
     compactAfter: o.compactAfter,
+    pullBatch: o.pullBatch,
     collisionWaitMs: o.collisionWaitMs,
     log: (...a) => {
       log.push(`${stamp(Date.now())} ${format(...a)}`);

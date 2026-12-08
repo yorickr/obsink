@@ -251,6 +251,18 @@ impl Ws {
         }
     }
 
+    /// Returns the audit rows and the devices.
+    pub async fn audit_pull(&mut self) -> (Vec<Value>, Vec<Value>) {
+        let m = self
+            .request(json!({"t": "audit_pull", "id": "ap", "after": 0, "limit": 1000}))
+            .await;
+        assert_eq!(m["t"], "audit");
+        (
+            m["rows"].as_array().unwrap().clone(),
+            m["devices"].as_array().unwrap().clone(),
+        )
+    }
+
     pub async fn index_pull(&mut self) -> Value {
         self.request(json!({"t": "index_pull", "after": 0})).await
     }

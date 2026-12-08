@@ -24,8 +24,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-pub const MAX_CHALLENGES: usize = 10_000;
-const CHALLENGE_TTL: Duration = Duration::from_secs(30);
 const JWKS_REFETCH: Duration = Duration::from_secs(60);
 const ISSUER_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SESSION_TTL_SECS: u64 = 3600;
@@ -245,13 +243,13 @@ impl Auth {
         Some(stored)
     }
 
-    pub fn new_challenge(&self, device_id: String) -> String {
+    pub fn new_challenge(&self, device_id: String, max: usize, ttl: Duration) -> String {
         let nonce = B64.encode(random::<[u8; 32]>());
         let now = Instant::now();
         let mut guard = self.challenges.lock().unwrap();
-        // ponytail: O(n) scan per challenge, n <= 10 000. Use an ordered queue if this shows up in profiles.
+        // ponytail: O(n) scan per challenge, n <= max_challenges. Use an ordered queue if this shows up in profiles.
         guard.retain(|_, (_, exp)| *exp > now);
-        if guard.len() >= MAX_CHALLENGES
+        if guard.len() >= max
             && let Some(oldest) = guard
                 .iter()
                 .min_by_key(|(_, (_, exp))| *exp)
@@ -259,7 +257,7 @@ impl Auth {
         {
             guard.remove(&oldest);
         }
-        guard.insert(nonce.clone(), (device_id, now + CHALLENGE_TTL));
+        guard.insert(nonce.clone(), (device_id, now + ttl));
         nonce
     }
 
@@ -326,8 +324,9 @@ pub async fn challenge(State(app_state): Shared, Json(req): Json<ChallengeReq>) 
     if !app_state.auth.device_key {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let ttl = Duration::from_secs(app_state.cfg.challenge_ttl_secs);
     Json(ChallengeResp {
-        nonce: app_state.auth.new_challenge(req.device_id),
+        nonce: app_state.auth.new_challenge(req.device_id, app_state.cfg.max_challenges, ttl),
     })
     .into_response()
 }
