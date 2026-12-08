@@ -102,6 +102,24 @@ describe("path conflicts", () => {
     expect(JSON.parse(b.fs.text("data.json")!)).toEqual({ a: 1, b: 2 });
   });
 
+  it("does not move a new file aside when a second change arrives before its content is loaded", async () => {
+    const a = await cl.client("A");
+    const engine = a.engine as any;
+    const persist = engine.persistRec.bind(engine);
+    let second: Promise<void> | undefined;
+    engine.persistRec = async (rec: { file: string }) => {
+      engine.persistRec = persist;
+      await persist(rec);
+      second = engine.reconcile(rec.file);
+    };
+    a.fs.userWrite("list.json", '["foo"]\n');
+    await waitFor(() => indexed(a, "list.json"), "file indexed");
+    await second;
+    await settle();
+    expect(names(a, "list")).toEqual(["list.json"]);
+    expect(JSON.parse(a.fs.text("list.json")!)).toEqual(["foo"]);
+  });
+
   async function renameThenClash(path: string, to: string, textB: string, text = '{"a": 1}\n') {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite(path, text);
