@@ -12,6 +12,13 @@ pub const QUEUE_LIMIT: usize = 200;
 const FIELD_MAX: usize = 400;
 const AUDIT_ID: &str = "audit";
 
+/// Where a delete came from.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    Local,
+}
+
 /// The sealed part of a client audit event.
 #[derive(Default, Serialize)]
 pub struct Fields {
@@ -29,6 +36,8 @@ pub struct Fields {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 fn clip(field_text: Option<String>) -> Option<String> {

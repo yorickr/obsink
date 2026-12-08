@@ -3,7 +3,7 @@ import { format } from "node:util";
 import sodium from "libsodium-wrappers-sumo";
 import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
-import { SyncEngine, type EngineOptions, type PluginHooks, type Status } from "../../src/engine";
+import { SyncEngine, type EngineOptions, type PluginHooks, type Status, STATUS_TEXT } from "../../src/engine";
 import { SodiumCodec } from "../../src/crypto";
 import { fetchHttp, type Http } from "../../src/http";
 import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../../src/auth";
@@ -207,7 +207,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     pluginQuietMs: 100,
     onStatus: (s, d) => {
       statuses.push(s);
-      details.push(`${s}:${d ?? ""}`);
+      details.push(`${s}:${d ? STATUS_TEXT[d] : ""}`);
     },
     notice: (message) => notices.push(message),
     quietMs: 20,

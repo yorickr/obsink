@@ -1,3 +1,4 @@
+import { STATUS_TEXT, type StatusReason } from "../src/engine";
 import { describe, expect, it } from "vitest";
 import { withOidc } from "./support/issuer";
 import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed, fileId, countingSocket } from "./support/client";
@@ -498,7 +499,7 @@ describe("login methods", () => {
     await fetch(`${issuer.url}/revoke-refresh`, { method: "POST" });
     await expect(auth.session(true)).rejects.toBeInstanceOf(LoginRequired);
     const details: string[] = [];
-    (b.engine as any).o.onStatus = (s: string, d?: string) => details.push(`${s}:${d ?? ""}`);
+    (b.engine as any).o.onStatus = (s: string, d?: StatusReason) => details.push(`${s}:${d ? STATUS_TEXT[d] : ""}`);
     await waitFor(() => details.includes("error:log in again"), "log in again");
   });
 });

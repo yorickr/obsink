@@ -1,5 +1,5 @@
 import { MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, editorInfoField, type App } from "obsidian";
-import { SyncEngine, type Status } from "./engine";
+import { SyncEngine, type Status, STATUS_TEXT, type StatusReason } from "./engine";
 import { ActivityModal, BlobVersionsModal, ConflictModal, DeletedModal, FileInfoModal, OldCopyModal, RestoreModal, ask } from "./modals";
 import { SodiumCodec } from "./crypto";
 import { unlockVault } from "./vault";
@@ -45,7 +45,7 @@ export default class LiveVaultSync extends Plugin {
   private store: KV | null = null;
   private statusEl: HTMLElement | null = null;
   private status: Status = "offline";
-  private statusDetail: string | undefined;
+  private statusReason: StatusReason | undefined;
   private lastRender = 0;
   private renderTimer: ReturnType<typeof setTimeout> | null = null;
   private activityListeners = new Set<() => void>();
@@ -374,7 +374,7 @@ export default class LiveVaultSync extends Plugin {
       pluginOverrides: () => (this.settings.syncPluginCode ? this.settings.pluginOverrides : null),
       plugins: this.reloader ?? undefined,
       confirmMassDelete: (count, total, what) => ask(this.app, `${count} of ${total} files would be deleted (${what}). Continue?`, "Delete"),
-      onStatus: (status, detail) => this.setStatus(status, detail),
+      onStatus: (status, reason) => this.setStatus(status, reason),
       notice: (message) => {
         new Notice(`Obsink: ${message}`);
       },
@@ -399,15 +399,15 @@ export default class LiveVaultSync extends Plugin {
     this.store = null;
   }
 
-  private setStatus(status: Status, detail?: string): void {
+  private setStatus(status: Status, reason?: StatusReason): void {
     this.status = status;
 
-    if (status === "error" && detail === "log in again" && !this.loginNeeded) {
+    if (status === "error" && reason === "login-required" && !this.loginNeeded) {
       this.loginNeeded = true;
       this.tab?.display();
     }
 
-    this.statusDetail = detail;
+    this.statusReason = reason;
     this.scheduleRender();
   }
 
@@ -423,9 +423,9 @@ export default class LiveVaultSync extends Plugin {
   }
 
   private statusLabel(sum: ReturnType<SyncEngine["summary"]> | undefined): string {
-    const detail = this.statusDetail;
+    const reason = this.statusReason;
 
-    if (this.status === "error" && detail) return `${LABELS.error}: ${detail}`;
+    if (this.status === "error" && reason) return `${LABELS.error}: ${STATUS_TEXT[reason]}`;
 
     if (!sum) return LABELS[this.status];
 
@@ -443,7 +443,7 @@ export default class LiveVaultSync extends Plugin {
   private statusTip(sum: ReturnType<SyncEngine["summary"]> | undefined): string {
     const tip: string[] = [];
 
-    if (this.statusDetail) tip.push(this.statusDetail);
+    if (this.statusReason) tip.push(STATUS_TEXT[this.statusReason]);
 
     try {
       tip.push(`Server: ${new URL(this.settings.serverUrl).host}`);

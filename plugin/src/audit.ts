@@ -11,7 +11,10 @@ export function isKnownKind(kind: string): boolean {
   return KNOWN_KINDS.has(kind);
 }
 
+export type AuditOrigin = "local";
+
 export interface AuditFields {
+  origin?: AuditOrigin;
   path?: string;
   doc?: string;
   seq?: number;
@@ -46,6 +49,7 @@ export interface AuditEntry {
   size?: number;
   other?: string;
   otherDevice?: string;
+  origin?: AuditOrigin;
   app?: string;
   /** The row is sealed and this device could not open it. */
   unreadable?: boolean;
@@ -64,7 +68,7 @@ export function sealAudit(codec: Codec, auditFields: AuditFields, app: string | 
 }
 
 /** Decrypts audit rows. A conflict names the device that last wrote the file it lost to. */
-const PAYLOAD_KEYS = ["path", "message", "doc", "seq", "upto", "other", "app"] as const;
+const PAYLOAD_KEYS = ["path", "message", "doc", "seq", "upto", "other", "app", "origin"] as const;
 
 function applyPayload(entry: AuditEntry, payload: string, codec: Codec, writer: Map<string, string>, nameOf: (id: string) => string): void {
   try {
@@ -100,6 +104,17 @@ export function openAudit(codec: Codec, rows: AuditRow[], devices: { id: string;
 
     return entry;
   });
+}
+
+/** The newest local delete of each file, from entries that are newest first. */
+export function localDeletions(entries: AuditEntry[]): Map<string, AuditEntry> {
+  const deletions = new Map<string, AuditEntry>();
+
+  for (const entry of entries) {
+    if (entry.kind === "delete" && entry.origin === "local" && entry.doc && !deletions.has(entry.doc)) deletions.set(entry.doc, entry);
+  }
+
+  return deletions;
 }
 
 export function auditText(entry: AuditEntry): string {

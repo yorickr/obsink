@@ -1,7 +1,7 @@
 import { Modal, Notice, type App } from "obsidian";
 import type { ActivityEvent, ConflictChoice, FileInfo, PendingConflict, SyncEngine, VersionInfo } from "./engine";
 import { diffLines } from "./linediff";
-import { auditText, type AuditEntry } from "./audit";
+import { localDeletions, auditText, type AuditEntry } from "./audit";
 
 const MONOSPACE_FONT = "var(--font-monospace)";
 const SMALLEST_FONT = "var(--font-smallest)";
@@ -381,9 +381,7 @@ export class DeletedModal extends Modal {
     search.focus();
     void this.engine.auditLog().then(
       (entries) => {
-        for (const entry of entries) {
-          if (entry.kind === "delete" && entry.message === "local" && entry.doc && !this.deletions.has(entry.doc)) this.deletions.set(entry.doc, entry);
-        }
+        this.deletions = localDeletions(entries);
 
         this.render();
       },
