@@ -6,6 +6,7 @@ import { join } from "node:path";
 vi.mock("obsidian", () => ({ TFile: class {}, TFolder: class {}, requestUrl: vi.fn() }));
 
 import { ObsidianFS } from "../src/obsidian-fs";
+import { ObsidianInternals } from "../src/obsidian-internals";
 import { rmSync } from "node:fs";
 
 function setup() {
@@ -15,7 +16,7 @@ function setup() {
     list: async () => ({ files: [], folders: [] }),
     rmdir: async (p: string) => rmSync(join(root, p), { recursive: true }),
   };
-  const fs = new ObsidianFS({ vault: { adapter } } as never);
+  const fs = new ObsidianFS({ vault: { adapter } } as never, new ObsidianInternals({ vault: { adapter } } as never));
   return { root, fs };
 }
 

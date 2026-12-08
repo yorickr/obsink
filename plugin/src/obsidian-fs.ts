@@ -2,11 +2,15 @@ import { TFile, TFolder, requestUrl, type App } from "obsidian";
 import type { VaultFS } from "./fs";
 import type { Http } from "./http";
 import { dirOf } from "./paths";
+import type { ObsidianInternals } from "./obsidian-internals";
 
 const fold = (path: string) => path.toLowerCase().normalize("NFC");
 
 export class ObsidianFS implements VaultFS {
-  constructor(private app: App) {}
+  constructor(
+    private app: App,
+    private internals: ObsidianInternals,
+  ) {}
 
   private get vault() {
     return this.app.vault;
@@ -190,11 +194,11 @@ export class ObsidianFS implements VaultFS {
     try {
       const req = typeof require === "function" ? require : undefined;
       const nodeFs = req?.("fs");
-      const adapter = this.vault.adapter as unknown as { getFullPath?: (p: string) => string };
+      const fullPath = this.internals.fullPath(dir);
 
-      if (!nodeFs?.promises || !adapter.getFullPath) return false;
+      if (!nodeFs?.promises || fullPath === null) return false;
 
-      const names: string[] = await nodeFs.promises.readdir(adapter.getFullPath(dir));
+      const names: string[] = await nodeFs.promises.readdir(fullPath);
 
       return names.some((name) => name.startsWith("."));
     } catch {

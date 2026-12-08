@@ -1,4 +1,5 @@
-import { Notice, type App } from "obsidian";
+import { Notice } from "obsidian";
+import type { ObsidianInternals } from "./obsidian-internals";
 import type { PluginHooks, SyncEngine } from "./engine";
 import { pluginSettingsOf } from "./classify";
 
@@ -9,7 +10,7 @@ const IDLE_MS = 60_000;
 const LOOP_MAX = 3;
 const LOOP_WINDOW_MS = 5 * 60_000;
 
-/** Applies synced plugin and config changes to the running Obsidian. Uses internal `app.plugins` and `app.commands` calls.
+/** Applies synced plugin and config changes to the running Obsidian. Uses {@link ObsidianInternals}.
  *  Each call has a feature check; without the call the user gets a "restart needed" notice. */
 export class PluginReloader implements PluginHooks {
   private caught = false;
@@ -21,7 +22,7 @@ export class PluginReloader implements PluginHooks {
   private lastInput = Date.now();
 
   constructor(
-    private app: App,
+    private internals: ObsidianInternals,
     private selfId: string,
     private settings: () => { syncPluginCode: boolean; runs(id: string): boolean },
     private engine: () => SyncEngine | null,
@@ -36,20 +37,6 @@ export class PluginReloader implements PluginHooks {
     for (const timeout of this.timers.values()) clearTimeout(timeout);
 
     this.timers.clear();
-  }
-
-  private get pluginManager(): any {
-    return (this.app as any).plugins;
-  }
-
-  private has(...names: string[]): boolean {
-    const pluginManager = this.pluginManager;
-
-    return !!pluginManager && names.every((name) => typeof pluginManager[name] === "function");
-  }
-
-  private running(id: string): boolean {
-    return !!this.pluginManager?.plugins?.[id];
   }
 
   private schedule(taskKey: string, func: () => Promise<void>, millis = SETTLE_MS): void {
@@ -81,9 +68,9 @@ export class PluginReloader implements PluginHooks {
   }
 
   async removing(id: string): Promise<void> {
-    if (id === this.selfId || !this.running(id) || !this.has("disablePlugin")) return;
+    if (id === this.selfId || !this.internals.isRunning(id) || !this.internals.supports("disablePlugin")) return;
 
-    await this.pluginManager.disablePlugin(id);
+    await this.internals.disable(id);
   }
 
   bundleWritten(id: string, info: { version: string; from: string | null; update: boolean } | null): void {
@@ -118,11 +105,11 @@ export class PluginReloader implements PluginHooks {
   }
 
   private async applyBundle(id: string): Promise<void> {
-    if (!this.has("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded(id);
+    if (!this.internals.supports("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded(id);
 
-    await this.pluginManager.loadManifests();
+    await this.internals.loadManifests();
 
-    if (this.running(id)) await this.reload(id);
+    if (this.internals.isRunning(id)) await this.reload(id);
     else await this.syncEnabled();
   }
 
@@ -138,48 +125,27 @@ export class PluginReloader implements PluginHooks {
 
     if (!settings.syncPluginCode) return;
 
-    if (!this.has("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded("community plugins");
+    if (!this.internals.supports("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded("community plugins");
 
-    await this.pluginManager.loadManifests();
-    const want = new Set(Object.keys(this.pluginManager.manifests ?? {}).filter((id) => id !== this.selfId && settings.runs(id)));
+    await this.internals.loadManifests();
+    const want = new Set(Object.keys(this.internals.manifests()).filter((id) => id !== this.selfId && settings.runs(id)));
 
     await this.applyRunning(want);
     want.add(this.selfId);
     await this.engine()?.writeEnabled(want);
-    this.resetEnabledSet(want);
+    this.internals.setEnabledPlugins(want);
   }
 
   private async applyRunning(want: Set<string>): Promise<void> {
-    for (const id of want) if (!this.running(id)) await this.pluginManager.enablePlugin(id);
+    for (const id of want) if (!this.internals.isRunning(id)) await this.internals.enable(id);
 
-    for (const id of Object.keys(this.pluginManager.plugins ?? {})) if (id !== this.selfId && !want.has(id)) await this.pluginManager.disablePlugin(id);
-  }
-
-  /** Obsidian saves this in-memory set on each toggle; a stale set writes plugins that do not run here. */
-  private resetEnabledSet(want: Set<string>): void {
-    const enabled: Set<string> | undefined = this.pluginManager.enabledPlugins;
-
-    if (!(enabled instanceof Set)) return;
-
-    enabled.clear();
-
-    for (const id of want) enabled.add(id);
-  }
-
-  private settingsTabOpen(id: string): boolean {
-    try {
-      const setting = (this.app as any).setting;
-
-      return setting?.activeTab?.id === id && !!setting.containerEl?.isConnected;
-    } catch {
-      return false;
-    }
+    for (const id of this.internals.runningIds()) if (id !== this.selfId && !want.has(id)) await this.internals.disable(id);
   }
 
   private async reloadSettings(id: string): Promise<void> {
-    if (id === this.selfId || !this.running(id)) return;
+    if (id === this.selfId || !this.internals.isRunning(id)) return;
 
-    if (this.settingsTabOpen(id)) return this.schedule("settings:" + id, () => this.reloadSettings(id), TAB_RETRY_MS);
+    if (this.internals.settingsTabOpen(id)) return this.schedule("settings:" + id, () => this.reloadSettings(id), TAB_RETRY_MS);
 
     await this.reload(id);
   }
@@ -188,7 +154,7 @@ export class PluginReloader implements PluginHooks {
   private async reload(id: string): Promise<void> {
     if (this.stuck.has(id)) return;
 
-    if (!this.has("enablePlugin", "disablePlugin")) return this.restartNeeded(id);
+    if (!this.internals.supports("enablePlugin", "disablePlugin")) return this.restartNeeded(id);
 
     const now = Date.now();
     const times = (this.reloads.get(id) ?? []).filter((time) => now - time < LOOP_WINDOW_MS);
@@ -201,8 +167,8 @@ export class PluginReloader implements PluginHooks {
 
     times.push(now);
     this.reloads.set(id, times);
-    await this.pluginManager.disablePlugin(id);
-    await this.pluginManager.enablePlugin(id);
+    await this.internals.disable(id);
+    await this.internals.enable(id);
   }
 
   private appReload(): void {
@@ -220,10 +186,6 @@ export class PluginReloader implements PluginHooks {
   }
 
   private runAppReload(): void {
-    const commands = (this.app as any).commands;
-
-    if (typeof commands?.executeCommandById === "function" && commands.executeCommandById("app:reload")) return;
-
-    this.restartNeeded("app settings");
+    if (!this.internals.reloadApp()) this.restartNeeded("app settings");
   }
 }
