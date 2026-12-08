@@ -991,3 +991,15 @@ fn history_keeps_the_versions_from_before_a_conversion() {
     assert!(text.contains("rev"), "{text}");
     assert!(text.lines().count() >= 3, "{text}");
 }
+
+#[test]
+fn shared_plugin_list_collision_keeps_both_lists() {
+    const LIST: &str = ".obsidian/obsink-plugins.json";
+    let (_s, a, b) = rename_then_clash(".obsidian/old.json", LIST, "[\"foo\"]\n", "[\"bar\"]\n");
+    a.once();
+    b.once();
+    for device in [&a, &b] {
+        assert_eq!(device.files(), [LIST], "{}", device.name);
+        device.expect_json(LIST, r#"["bar", "foo"]"#);
+    }
+}
