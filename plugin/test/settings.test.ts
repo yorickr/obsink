@@ -17,7 +17,7 @@ const limit = (value: number) => JSON.stringify({ largeFileLimitMiB: value });
 
 describe("settings file", () => {
   it.each(cases)("parses $name like the CLI", ({ input, valid, values }) => {
-    if (valid) expect(parseVaultSettings(input)).toEqual(values);
+    if (valid) expect(parseVaultSettings(input)).toMatchObject(values!);
     else expect(() => parseVaultSettings(input)).toThrow();
   });
 

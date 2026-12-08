@@ -98,6 +98,15 @@ sequenceDiagram
 
 ## File types and merge rules
 
+Classification (`classify` in `cli/src/classify.rs` and `plugin/src/classify.ts`):
+
+1. An invalid path does not sync.
+2. `obsink-settings.json` in the config folder is a config file. It always syncs.
+3. A path that the `allowlist` of the settings does not match does not sync. A wildcard does not match a name that starts with `.`, so hidden files and folders sync only when a pattern names them. There are no other rules for hidden or temporary files.
+4. The config folder rules, the plugin rules, then the extension.
+
+For a path that does not sync, a device changes nothing on the disk for a remote change or delete, and sends nothing for a local change or delete.
+
 | File | Data model | Merge rule |
 |---|---|---|
 | `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |

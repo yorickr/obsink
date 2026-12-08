@@ -1,13 +1,15 @@
 import { CONFIG_DIR } from "./classify";
 import type { VaultFS } from "./fs";
-import { LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, SETTINGS_FILE } from "./protocol-constants";
+import { compileAllowlist, type Allowlist } from "./paths";
+import { DEFAULT_ALLOWLIST, LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, SETTINGS_FILE } from "./protocol-constants";
 
 /** The settings that sync between the devices. */
 export interface VaultSettings {
   largeFileLimitMiB: number;
+  allowlist: readonly string[];
 }
 
-const DEFAULTS: VaultSettings = { largeFileLimitMiB: LARGE_FILE_LIMIT_MIB_DEFAULT };
+const DEFAULTS: VaultSettings = { largeFileLimitMiB: LARGE_FILE_LIMIT_MIB_DEFAULT, allowlist: DEFAULT_ALLOWLIST };
 
 function parseObject(text: string): Record<string, unknown> {
   const raw: unknown = JSON.parse(text);
@@ -23,16 +25,26 @@ function wholeNumber(value: unknown, name: string, max: number): number {
   return value;
 }
 
+function patternList(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.some((pattern) => typeof pattern !== "string")) throw new Error("allowlist is not a list of patterns");
+
+  compileAllowlist(value);
+
+  return value;
+}
+
 /** One invalid key makes the whole file invalid. */
 export function parseVaultSettings(text: string): VaultSettings {
-  const { largeFileLimitMiB = DEFAULTS.largeFileLimitMiB } = parseObject(text);
+  const { largeFileLimitMiB = DEFAULTS.largeFileLimitMiB, allowlist = DEFAULTS.allowlist } = parseObject(text);
 
-  return { largeFileLimitMiB: wholeNumber(largeFileLimitMiB, "largeFileLimitMiB", LARGE_FILE_LIMIT_MIB_MAX) };
+  return { largeFileLimitMiB: wholeNumber(largeFileLimitMiB, "largeFileLimitMiB", LARGE_FILE_LIMIT_MIB_MAX), allowlist: patternList(allowlist) };
 }
 
 export class VaultSettingsStore {
   readonly path: string;
   current: VaultSettings = DEFAULTS;
+  /** The compiled `current.allowlist`. */
+  allowlist: Allowlist = compileAllowlist(DEFAULTS.allowlist);
   /** Why the file is not valid. Set only by the reload that found it so. */
   problem: string | null = null;
   private invalid = false;
@@ -62,9 +74,10 @@ export class VaultSettingsStore {
     }
 
     this.invalid = false;
-    const changed = (Object.keys(next) as (keyof VaultSettings)[]).some((key) => next[key] !== this.current[key]);
+    const changed = (Object.keys(next) as (keyof VaultSettings)[]).some((key) => JSON.stringify(next[key]) !== JSON.stringify(this.current[key]));
 
     this.current = next;
+    this.allowlist = compileAllowlist(next.allowlist);
 
     return changed;
   }

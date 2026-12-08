@@ -10,7 +10,7 @@ flowchart TD
     B -- yes --> Z[ignore]
     B -- no --> C[debounceLocal 150 ms]
     C --> D[localChanged]
-    D --> E{classify path}
+    D --> E{classify path: on the allowlist?}
     E -- not synced --> Z
     E -- synced --> F{FileRec exists?}
     F -- no --> G[createLocal]

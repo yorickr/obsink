@@ -13,7 +13,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 - Every file has a file ID. A rename changes the path on that ID. A rename and a concurrent edit merge.
 - Link rewrites that Obsidian makes after a rename are normal edits to other notes. A remote rename uses `vault.rename`, not the link-updating rename, so the rewrite is not done twice.
 - A sync does not delete or overwrite a local edit that has not synced. A note with such an edit stays on disk when another device deletes it, and syncs again as a new file. An attachment with such an edit becomes `name (conflict <device>).ext` when another device changed it. You choose in the conflict dialog.
-- Every device downloads every file. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. With the toggle on, a device uploads the code of all installed plugins, but only when the server has no copy or an older `version`. `.obsidian/obsink-plugins.json` lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
+- Every device downloads every file on the sync allowlist. A new or changed file downloads at once. Exception: a device downloads the code of a community plugin only when "Install and update plugins from other devices" is on and the plugin runs on that device. With the toggle on, a device uploads the code of all installed plugins, but only when the server has no copy or an older `version`. `.obsidian/obsink-plugins.json` lists the plugins that run on all devices. Each device can override a plugin with "Always on here" or "Always off here".
 
 ## Quick start
 
@@ -99,6 +99,9 @@ Synced settings, for all devices, are in `.obsidian/obsink-settings.json`. Chang
 | Key | Default | Meaning |
 |---|---|---|
 | `largeFileLimitMiB` | `10` | large file limit in MiB, from 1 to 255 |
+| `allowlist` | see below | path patterns of the files that sync. The syntax is in `protocol/PROTOCOL.md` |
+
+The default `allowlist` is `.obsidian/**` and `**/*.<extension>` for `md`, `canvas`, `base`, `json`, `yaml`, `yml`, `css`, `txt`, `png`, `jpg`, `jpeg`, `gif`, `bmp`, `svg`, `webp`, `avif`, `mp3`, `wav`, `m4a`, `ogg`, `3gp`, `flac`, `mp4`, `webm`, `ogv`, `mov`, `mkv` and `pdf`. A file that is not on the list stays on the disk and on the server, and gets no changes. `obsink-settings.json` always syncs. `.obsinkignore` of the CLI applies on top of the list.
 
 One invalid key makes the whole file invalid. The device then keeps the last valid values, or the defaults when it read no valid file since start. Without a file, the defaults apply.
 

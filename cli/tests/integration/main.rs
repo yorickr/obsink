@@ -1,3 +1,4 @@
+mod allowlist;
 mod auth;
 mod common;
 mod privacy;

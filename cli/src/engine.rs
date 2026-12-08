@@ -20,7 +20,7 @@ use crate::fs::{Root, Stat, sha256_file};
 use crate::models::{
     Format, apply_file, content_equal, merge_data, render_file,
 };
-use crate::paths::{base_of, dir_of, ext_of, fold_path, normalize_path};
+use crate::paths::{compile_allowlist, base_of, dir_of, ext_of, fold_path, normalize_path};
 use crate::settings::{SettingsState, settings_path};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
@@ -497,6 +497,12 @@ impl Engine {
             self.next_scan = Instant::now();
         }
         self.rules.large_file_bytes = u64::from(self.settings.current.large_file_limit_mib) * MIB;
+        self.rules.allow = compile_allowlist(&self.settings.current.allowlist).expect("the settings were checked");
+    }
+
+    /// False for a path that this device leaves alone, on disk and on the server.
+    fn synced(&self, path: &str) -> bool {
+        classify(path, &self.rules).is_some()
     }
 
     /// Classifies a file on disk by its path and size.
@@ -1282,7 +1288,9 @@ impl Engine {
                     && self
                         .files
                         .get(&error.file)
-                        .is_some_and(|file_record| !file_record.deleted && file_record.last_hash.is_some())
+                        .is_some_and(|file_record| {
+                            !file_record.deleted && file_record.last_hash.is_some() && self.synced(&file_record.path)
+                        })
             })
             .count();
         if n > 0 {
@@ -1590,6 +1598,9 @@ impl Engine {
     }
 
     fn remove_local(&mut self, file_record: &Rec) -> Result<()> {
+        if !self.synced(&file_record.path) {
+            return Ok(());
+        }
         if let Err(error) = self.root.remove_file(&file_record.path) {
             warn_msg(format_args!("cannot remove file: {error}"));
             debug_msg(format_args!("remove failed for {}", file_record.path));
@@ -2045,8 +2056,10 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        if classify(to, &self.rules).is_none() {
-            self.local_deleted(id).await?;
+        if !self.synced(to) {
+            if self.synced(&file_record.path) {
+                self.local_deleted(id).await?;
+            }
             return Ok(());
         }
         if !self.keeps_type(&file_record, to) {
@@ -2543,6 +2556,7 @@ impl Engine {
                     && file_record.last_hash.is_some()
                     && !seen.contains(&file_record.path)
                     && self.root.stat(&file_record.path).is_none()
+                    && self.synced(&file_record.path)
             })
             .map(|file_record| file_record.file.clone())
             .collect();
@@ -2664,7 +2678,7 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        if file_record.deleted || self.collision_hold.contains(id) {
+        if file_record.deleted || self.collision_hold.contains(id) || !self.synced(&file_record.path) {
             return Ok(());
         }
         if !file_record.ftype.is_doc() {
@@ -3113,7 +3127,10 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        if file_record.deleted || file_record.synced_blob.is_some() && file_record.synced_blob == file_record.blob {
+        if file_record.deleted
+            || !self.synced(&file_record.path)
+            || file_record.synced_blob.is_some() && file_record.synced_blob == file_record.blob
+        {
             return Ok(());
         }
         let abs = self.root.resolve(&file_record.path)?;
@@ -3291,9 +3308,11 @@ impl Engine {
         let real: Vec<String> = ids
             .into_iter()
             .filter(|id| {
-                self.files
-                    .get(id)
-                    .is_some_and(|file_record| !file_record.deleted && self.root.stat(&file_record.path).is_none())
+                self.files.get(id).is_some_and(|file_record| {
+                    !file_record.deleted
+                        && self.root.stat(&file_record.path).is_none()
+                        && self.synced(&file_record.path)
+                })
             })
             .collect();
         if real.is_empty() {

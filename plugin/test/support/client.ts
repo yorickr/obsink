@@ -205,7 +205,7 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ configDir: CONFIG_DIR, largeFileBytes: () => vaultSettings.largeFileBytes, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
+    settings: () => ({ configDir: CONFIG_DIR, allowlist: vaultSettings.allowlist, largeFileBytes: () => vaultSettings.largeFileBytes, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
     vaultSettings,
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
     plugins: o.plugins,

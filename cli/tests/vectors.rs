@@ -202,11 +202,12 @@ fn settings_files_parse_like_the_plugin() {
         let parsed = obsink::settings::parse(s(case, "input"));
         assert_eq!(parsed.is_ok(), case["valid"].as_bool().unwrap(), "{name}");
         if let Ok(settings) = parsed {
-            assert_eq!(
-                u64::from(settings.large_file_limit_mib),
-                case["values"]["largeFileLimitMiB"].as_u64().unwrap(),
-                "{name}"
-            );
+            if let Some(limit) = case["values"]["largeFileLimitMiB"].as_u64() {
+                assert_eq!(u64::from(settings.large_file_limit_mib), limit, "{name}");
+            }
+            if let Some(allowlist) = case["values"].get("allowlist") {
+                assert_eq!(serde_json::json!(settings.allowlist), *allowlist, "{name}");
+            }
         }
     }
 }

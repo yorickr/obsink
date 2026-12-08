@@ -15,6 +15,14 @@ One server hosts one vault. All payload bytes (updates, snapshots, blobs, index 
 `foldPath`: `normalizePath`, then `toLowerCase`, then NFC again.
 The server never sees paths. It enforces uniqueness of the path key among non-deleted files, which gives case-insensitive uniqueness on every OS.
 
+Allowlist patterns (vector keys `allowlist` and `invalid_allowlist`):
+
+- `/` separates the segments. A segment `**` matches zero or more path segments. `*` matches any run of characters in one segment. `?` matches one character. All other characters are literal.
+- A pattern must match the whole path. Matching ignores case, as `foldPath` does.
+- A wildcard does not match a segment that starts with `.`, unless the pattern segment starts with `.`.
+- A first segment `.obsidian` means the config folder of the device.
+- A pattern that is empty, or that has an empty, `.` or `..` segment, is invalid.
+
 ## Login and sessions
 
 A device logs in with one of two methods and gets a session. A server enables one method or both.
@@ -144,6 +152,7 @@ A client that has applied all updates up to `seq = N` encodes the full doc state
 | Key | Type | Default |
 |---|---|---|
 | `largeFileLimitMiB` | integer, 1 to 255 | 10 |
+| `allowlist` | array of allowlist patterns | `DEFAULT_ALLOWLIST` in `src/settings.rs` |
 
 - A missing key has its default. A missing file means all defaults. No client creates the file; the plugin writes it when the user changes a synced setting.
 - One invalid key makes the whole file invalid. A client then keeps the last valid values, or the defaults when it read no valid file since start.

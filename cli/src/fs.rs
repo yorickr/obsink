@@ -5,7 +5,6 @@ use std::time::UNIX_EPOCH;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use sha2::{Digest, Sha256};
 
-use crate::classify::is_editor_temp;
 use crate::paths::normalize_path;
 
 pub const IGNORE_FILE: &str = ".obsinkignore";
@@ -85,10 +84,6 @@ impl Root {
 
     pub fn is_ignored(&self, rel: &str, is_dir: bool) -> bool {
         if rel == IGNORE_FILE {
-            return true;
-        }
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        if is_editor_temp(name) {
             return true;
         }
         self.ignore
@@ -421,7 +416,6 @@ mod tests {
         std::fs::write(d.path().join("private/s.md"), "x").unwrap();
         std::fs::write(d.path().join("a.md"), "x").unwrap();
         std::fs::write(d.path().join("b.log"), "x").unwrap();
-        std::fs::write(d.path().join("c.swp"), "x").unwrap();
         let r = Root::open(d.path()).unwrap();
         assert_eq!(r.list(), ["a.md"]);
     }

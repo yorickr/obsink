@@ -1804,7 +1804,7 @@ export class SyncEngine {
     for (const entry of entries) {
       const old = this.files.get(entry.file);
 
-      if (entry.deleted && old && !old.deleted && entry.rev > old.rev) count++;
+      if (entry.deleted && old && !old.deleted && entry.rev > old.rev && this.synced(old.path)) count++;
     }
 
     return this.massGuard(count, "remote deletes");
@@ -1874,6 +1874,8 @@ export class SyncEngine {
     const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
 
     this.clearDirty(old.file);
+
+    if (!this.synced(old.path)) return;
 
     if (keepDoc) return this.keepEditedDoc(old);
 
@@ -2096,12 +2098,13 @@ export class SyncEngine {
     if (fileRecord && !fileRecord.deleted) this.background("delete " + path, this.lock(fileRecord.file, async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord)))));
   }
 
-  /** For a bundle file of a plugin that does not sync on this device: forgets the local copy and returns true.
-   *  The local delete does not reach the other devices, and the next `applyBundle` downloads the file again. */
+  /** True for a file whose local delete does not reach the other devices: a path that does not sync here, or a
+   *  bundle file of a plugin that does not run here. For the bundle file it forgets the local copy, so that the
+   *  next `applyBundle` downloads it again. */
   private skipExcluded(fileRecord: FileRec): boolean {
     const prefix = this.pluginFile(fileRecord.path);
 
-    if (!prefix || this.o.settings().pluginRuns(prefix.id)) return false;
+    if (!prefix || this.o.settings().pluginRuns(prefix.id)) return !this.synced(fileRecord.path);
 
     this.setBlobState(fileRecord.file, null);
     this.setStat(fileRecord.file, null);
@@ -2732,8 +2735,9 @@ export class SyncEngine {
     this.editorNewer.delete(id);
   }
 
-  private docBlocked(fileRecord: FileRec): boolean {
-    return !classify(fileRecord.path, this.o.settings()) || this.collisionHold.has(fileRecord.file);
+  /** False for a path that this device leaves alone, on disk and on the server. */
+  private synced(path: string): boolean {
+    return !!classify(path, this.o.settings());
   }
 
   private async reconcileInner(id: string): Promise<void> {
@@ -2741,9 +2745,11 @@ export class SyncEngine {
 
     if (!fileRecord || fileRecord.deleted || this.stopped) return this.clearEditorNewer(id);
 
+    if (!this.synced(fileRecord.path)) return this.clearEditorNewer(id);
+
     if (!isDocType(fileRecord.type)) return this.reconcileBlob(fileRecord);
 
-    if (this.docBlocked(fileRecord)) return this.clearEditorNewer(id);
+    if (this.collisionHold.has(fileRecord.file)) return this.clearEditorNewer(id);
 
     const docState = await this.load(id);
 
@@ -3141,7 +3147,7 @@ export class SyncEngine {
   private async onRemoteBlob(fileRecord: FileRec): Promise<void> {
     const synced = this.blobState.get(fileRecord.file);
 
-    if (synced && synced.blob === fileRecord.blob) return;
+    if (!this.synced(fileRecord.path) || (synced && synced.blob === fileRecord.blob)) return;
 
     const prefix = this.pluginFile(fileRecord.path);
 

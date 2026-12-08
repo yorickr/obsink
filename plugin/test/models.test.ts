@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { applyFile, contentEqual, jsonEqual, mapToObject, renderFile, splitNote, REMOTE, Format } from "../src/models";
-import { normalizePath, foldPath } from "../src/paths";
+import { normalizePath, foldPath, compileAllowlist } from "../src/paths";
 import { readFileSync } from "node:fs";
 
 function fork(src: Y.Doc): Y.Doc {
@@ -207,6 +207,12 @@ describe("path vectors", () => {
   });
   it("rejects invalid", () => {
     for (const p of v.invalid) expect(() => normalizePath(p)).toThrow();
+  });
+  it("matches allowlist", () => {
+    for (const c of v.allowlist) expect(compileAllowlist(c.patterns).matches(c.path), JSON.stringify(c)).toBe(c.match);
+  });
+  it("rejects invalid allowlist", () => {
+    for (const p of v.invalid_allowlist) expect(() => compileAllowlist([p]), p).toThrow();
   });
   it("folds", () => {
     for (const c of v.fold) expect(foldPath(c.in)).toBe(c.out);

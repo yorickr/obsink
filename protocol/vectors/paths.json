@@ -12,5 +12,18 @@
     {"in": "Notes/A.MD", "out": "notes/a.md"},
     {"in": "Café.md", "out": "café.md"},
     {"in": "NOTES\\Sub\\X.md", "out": "notes/sub/x.md"}
-  ]
+  ],
+  "allowlist": [
+    {"patterns": ["**/*.md"], "path": "a.md", "match": true},
+    {"patterns": ["**/*.md"], "path": "x/y/a.md", "match": true},
+    {"patterns": ["**/*.md"], "path": ".trash/a.md", "match": false},
+    {"patterns": ["*.md"], "path": "x/a.md", "match": false},
+    {"patterns": ["?.md"], "path": "a.md", "match": true},
+    {"patterns": ["**/*.md"], "path": "A.MD", "match": true},
+    {"patterns": [".git"], "path": ".git/config", "match": false},
+    {"patterns": [".obsidian/**"], "path": ".obsidian/app.json", "match": true},
+    {"patterns": [".obsidian/**"], "path": "obsidian/app.json", "match": false},
+    {"patterns": ["**"], "path": "a/b.md", "match": true}
+  ],
+  "invalid_allowlist": ["", "a//b", "/a", "a/", "../a", "./a"]
 }

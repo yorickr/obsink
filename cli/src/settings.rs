@@ -3,20 +3,26 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
-use obsink_protocol::settings::{LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, SETTINGS_FILE};
+use obsink_protocol::settings::{
+    DEFAULT_ALLOWLIST, LARGE_FILE_LIMIT_MIB_DEFAULT, LARGE_FILE_LIMIT_MIB_MAX, SETTINGS_FILE,
+};
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+use crate::paths::compile_allowlist;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(rename = "largeFileLimitMiB")]
     pub large_file_limit_mib: u32,
+    pub allowlist: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             large_file_limit_mib: LARGE_FILE_LIMIT_MIB_DEFAULT,
+            allowlist: DEFAULT_ALLOWLIST.map(str::to_string).to_vec(),
         }
     }
 }
@@ -30,6 +36,7 @@ pub fn parse(text: &str) -> Result<Settings> {
         (1..=LARGE_FILE_LIMIT_MIB_MAX).contains(&settings.large_file_limit_mib),
         "largeFileLimitMiB is not from 1 to {LARGE_FILE_LIMIT_MIB_MAX}"
     );
+    compile_allowlist(&settings.allowlist)?;
     Ok(settings)
 }
 
@@ -56,7 +63,9 @@ impl SettingsState {
         match read {
             Ok(next) => {
                 self.invalid = false;
-                std::mem::replace(&mut self.current, next) != next
+                let changed = self.current != next;
+                self.current = next;
+                changed
             }
             Err(error) => {
                 if !std::mem::replace(&mut self.invalid, true) {
@@ -100,6 +109,13 @@ mod tests {
         std::fs::remove_file(root.path().join(settings_path("config"))).unwrap();
         assert!(state.reload(root.path(), "config"));
         assert_eq!(state.current, Settings::default());
+    }
+
+    #[test]
+    fn a_missing_key_gives_the_default_allowlist() {
+        let parsed = parse("{}").unwrap();
+        assert_eq!(parsed.allowlist, DEFAULT_ALLOWLIST);
+        assert!(compile_allowlist(&parsed.allowlist).is_ok());
     }
 
     #[test]
