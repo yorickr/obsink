@@ -1,5 +1,5 @@
 //! Helpers for tests that run the real server binary and the mock OIDC issuer.
-use crate::stdout::{ISSUER, LISTENING, PAIRING_CODE};
+use crate::stdout::{ISSUER, LISTENING, parse_pairing_code};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub fn try_spawn_server(
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut code = None;
     while let Some(Ok(line)) = lines.next() {
-        if let Some(found) = line.strip_prefix(PAIRING_CODE) {
+        if let Some(found) = parse_pairing_code(&line) {
             code = Some(found.to_string());
         }
         if line.starts_with(LISTENING) {
