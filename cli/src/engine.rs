@@ -9,7 +9,7 @@ use yrs::Doc;
 
 use crate::audit::{self, Fields, Origin};
 use crate::unknown::UnknownSeen;
-use crate::classify::{Classified, Rules, classify, classify_sized, format_for};
+use crate::classify::{Classified, MIB, Rules, classify, classify_sized, format_for};
 use crate::codec::{
     LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full,
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
@@ -496,6 +496,13 @@ impl Engine {
         if self.settings.reload(&self.root.path, &self.rules.config_dir) {
             self.next_scan = Instant::now();
         }
+        self.rules.large_file_bytes = u64::from(self.settings.current.large_file_limit_mib) * MIB;
+    }
+
+    /// Classifies a file on disk by its path and size.
+    fn classify_local(&self, path: &str) -> Option<Classified> {
+        let size = self.root.stat(path).map_or(0, |found| found.size);
+        classify_sized(path, size, &self.rules)
     }
 
     // ---------- main loop ----------
@@ -1326,7 +1333,9 @@ impl Engine {
     ) -> FirstSyncCounts {
         let mut counts = FirstSyncCounts::default();
         for local_path in local.iter().filter(|local_path| !remote.contains_key(&fold_path(local_path))) {
-            let classified = classify(local_path, &self.rules).unwrap();
+            let Some(classified) = self.classify_local(local_path) else {
+                continue;
+            };
             let found = self.old_copy(local_path, &classified).await;
             let path_key = self.path_key(local_path);
             if matches!(found, Ok(Some(OldCopy::Moved { .. }))) {
@@ -2027,7 +2036,7 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        let Some(classified) = classify(to, &self.rules) else {
+        let Some(classified) = self.classify_local(to) else {
             self.local_deleted(id).await?;
             return Ok(());
         };

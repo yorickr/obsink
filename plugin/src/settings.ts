@@ -41,6 +41,10 @@ export class VaultSettingsStore {
     this.path = `${configDir}/${SETTINGS_FILE}`;
   }
 
+  get largeFileBytes(): number {
+    return this.current.largeFileLimitMiB * 1024 * 1024;
+  }
+
   /** Reads the file again. A missing file gives the defaults. An invalid one keeps the last valid values.
    *  Returns true when a value changed. */
   async reload(vaultFs: VaultFS): Promise<boolean> {

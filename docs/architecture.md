@@ -105,6 +105,8 @@ sequenceDiagram
 | `.base`, `.yaml`, `.yml`, `.json` | nested Y.Map | per key. A root array of strings is a set. Other arrays are one value per key. A key is written only when its value differs from the stored value (deep equality, key order ignored), so two devices that write the same value cause no change. For different values on the same key, the last write wins |
 | other files | immutable encrypted blob, SHA-256 of the ciphertext | the server keeps the old blobs (`blob_history`). A change on both sides keeps both versions, the other one as a conflict copy |
 
+A note, canvas or data file above the large file limit (`largeFileLimitMiB` in `obsink-settings.json`) is a blob and follows the blob rule. The limit does not apply to config files.
+
 A synced JSON, YAML, canvas or config file that does not parse is not synced until it is valid. The engine shows one warning when the file turns invalid (an `error` activity event in the plugin, one `warn` log line in the CLI). The warning shows again only after the file parsed once more.
 
 Device-local config, not synced:

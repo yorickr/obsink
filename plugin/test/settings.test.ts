@@ -55,6 +55,16 @@ describe("settings sync", () => {
     await waitFor(() => b.vaultSettings.current.largeFileLimitMiB === 30, "the new limit on B");
   });
 
+  it("applies a limit from another device to a new note", async () => {
+    const [a, b] = await cluster.pairOf();
+    a.fs.userWrite(a.vaultSettings.path, limit(1));
+    await waitFor(() => b.vaultSettings.current.largeFileLimitMiB === 1, "the limit on B");
+    const note = "a line of text\n".repeat(150_000);
+    b.fs.userWrite("big.md", note);
+    await waitFor(() => a.fs.text("big.md") === note, "big.md on A");
+    expect(a.engine.recByPath("big.md")?.type).toBe("blob");
+  });
+
   it("makes no settings file in a new vault", async () => {
     const [a, b] = await cluster.pairOf();
     a.fs.userWrite("a.md", "hello");
