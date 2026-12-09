@@ -10,7 +10,8 @@ import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
 import { PluginReloader } from "./plugins";
-import { VaultSettingsStore, parseVaultSettings, type VaultSettings, type MassDeleteRule } from "./settings";
+import { DEFAULT_MASS_DELETE, VaultSettingsStore, parseVaultSettings, type VaultSettings, type MassDeleteRule } from "./settings";
+import { LARGE_FILE_LIMIT_MIB_DEFAULT } from "./protocol-constants";
 import { ObsidianInternals } from "./obsidian-internals";
 import { AUTH_KEY, dbName } from "./keys";
 import { fromHex, toHex } from "./util";
@@ -643,7 +644,7 @@ class SyncSettingTab extends PluginSettingTab {
         this.urlTimer = setTimeout(() => this.loadConfig(authEl), URL_INPUT_DEBOUNCE_MS);
       }),
     );
-    new Setting(element).setName("Device name").addText((input) =>
+    new Setting(element).setName("Device name").setDesc("Name of this device in the activity log, in conflict copies and in the file history.").addText((input) =>
       input.setValue(plugin.settings.deviceName).onChange(async (deviceName) => {
         plugin.settings.deviceName = deviceName.trim();
         await plugin.saveSettings();
@@ -807,18 +808,18 @@ class SyncSettingTab extends PluginSettingTab {
 
   private renderSynced(): void {
     new Setting(this.containerEl).setName("Synced settings").setDesc("These settings apply to all devices.").setHeading();
-    this.addSyncedSetting("Large file limit (MiB)", "largeFileLimitMiB", String, (text) => (text.trim() ? Number(text) : NaN));
-    this.addSyncedSetting("Sync allowlist", "allowlist", (patterns) => patterns.join("\n"), (text) => text.split("\n").map((line) => line.trim()).filter(Boolean), true);
-    this.addMassDeleteSetting("File count", "fileCount");
-    this.addMassDeleteSetting("Minimum files for percent rule", "percentMinFiles");
-    this.addMassDeleteSetting("Percent", "percent");
+    this.addSyncedSetting("Large file limit (MiB)", `A note, canvas or data file above this size syncs as a whole file, without merge. A change on two devices then makes a conflict copy. From 1 to 255. Default ${LARGE_FILE_LIMIT_MIB_DEFAULT}.`, "largeFileLimitMiB", String, (text) => (text.trim() ? Number(text) : NaN));
+    this.addSyncedSetting("Sync allowlist", "Path patterns of the files that sync, one for each line. `.obsidian/**` is the config folder. A file that is not on the list stays on the disk and on the server and gets no changes.", "allowlist", (patterns) => patterns.join("\n"), (text) => text.split("\n").map((line) => line.trim()).filter(Boolean), true);
+    this.addMassDeleteSetting("Mass delete: file count", `Sync asks before it deletes more files than this in one step. Default ${DEFAULT_MASS_DELETE.fileCount}.`, "fileCount");
+    this.addMassDeleteSetting("Mass delete: minimum files for percent rule", `The percent rule applies only when one step deletes more files than this. This stops one delete in a small vault from counting as a mass delete. Default ${DEFAULT_MASS_DELETE.percentMinFiles}.`, "percentMinFiles");
+    this.addMassDeleteSetting("Mass delete: percent", `Sync asks before one step deletes more than this percentage of all files. From 0 to 100. Default ${DEFAULT_MASS_DELETE.percent}.`, "percent");
   }
 
-  private addMassDeleteSetting(name: string, field: keyof MassDeleteRule): void {
-    this.addSyncedSetting(name, "massDelete", (rule) => String(rule[field]), (text) => ({ ...this.plugin.vaultSettings.current.massDelete, [field]: text.trim() ? Number(text) : NaN }));
+  private addMassDeleteSetting(name: string, description: string, field: keyof MassDeleteRule): void {
+    this.addSyncedSetting(name, description, "massDelete", (rule) => String(rule[field]), (text) => ({ ...this.plugin.vaultSettings.current.massDelete, [field]: text.trim() ? Number(text) : NaN }));
   }
 
-  private addSyncedSetting<K extends keyof VaultSettings>(name: string, key: K, toText: (value: VaultSettings[K]) => string, fromText: (text: string) => VaultSettings[K], multiline = false): void {
+  private addSyncedSetting<K extends keyof VaultSettings>(name: string, description: string, key: K, toText: (value: VaultSettings[K]) => string, fromText: (text: string) => VaultSettings[K], multiline = false): void {
     const bind = (input: TextComponent | TextAreaComponent): void => {
       void this.plugin.readVaultSettings().then((values) => void input.setValue(toText(values[key])));
       input.inputEl.addEventListener("change", () => {
@@ -827,7 +828,7 @@ class SyncSettingTab extends PluginSettingTab {
         void this.plugin.saveVaultSettings(patch).catch((error) => new Notice(`Obsink: ${error instanceof Error ? error.message : String(error)}`));
       });
     };
-    const setting = new Setting(this.containerEl).setName(name);
+    const setting = new Setting(this.containerEl).setName(name).setDesc(description);
 
     if (multiline) setting.addTextArea(bind);
     else setting.addText(bind);
