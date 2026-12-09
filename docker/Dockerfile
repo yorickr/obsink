@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM rust-build AS server-build
 FROM rust-build AS cli-build
 
-FROM node:26.14.0-alpine AS plugin-build
+FROM node:26.15.0-alpine AS plugin-build
 ARG VERSION
 WORKDIR /src/plugin
 COPY plugin/package.json plugin/package-lock.json ./
