@@ -41,7 +41,7 @@ jobs:
         id: v
         run: |
           curl -sSfL "https://github.com/caarlos0/svu/releases/download/v${SVU_VERSION}/svu_${SVU_VERSION}_linux_amd64.tar.gz" | tar -xz -C /usr/local/bin svu
-          NEXT=$(svu next --tag.prefix="")
+          NEXT=$(svu next --tag.prefix="" --v0)
           CUR=$(svu current --tag.prefix="")
           RELEASE=false
           if [ "${{ github.event_name }}" != pull_request ] && [ "$NEXT" != "$CUR" ]; then
