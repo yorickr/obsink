@@ -39,11 +39,14 @@ The CM6 document is the frontmatter block followed by `body`. The binding keeps 
 1. On each update it reads the file path of the view. `main.ts` gives no path for a nested editor (`isNestedEditor` in `editor.ts`), such as a table cell in Live Preview, so only the main note editor gets a binding.
 2. If the path ends in `.md`, it calls `engine.attachEditor(path, view, user, stillValid)`.
 3. If the path changes, it detaches the old binding and attaches a new one. A `token` counter drops the result of an `attachEditor` call that is no longer current.
-4. `stillValid` is true while the view still shows the same path. The binding checks it before each action and destroys itself if it is false.
+4. When Obsidian destroys the view, `editorHost` detaches the binding and never attaches again to that view. Without this, the detach itself triggers an update that attaches a new binding to the dead view.
+5. `stillValid` is true while the view still shows the same path. The binding checks it before each action and destroys itself if it is false.
 
 `attachEditor` runs under the per-file lock. It loads the Y.Doc, runs `reconcileInner` so that disk and Y.Doc agree, and then calls `createNoteBinding`. It also creates one `Awareness` object for the Y.Doc.
 
-On detach, the engine clears the awareness state, stores a hash of the rendered file, records the disk hash as the mark for the doc, and schedules a reconcile. The mark is recorded at detach, before any other reconcile can run. While the disk hash still equals the mark, the reconcile writes the Y.Doc to disk and does not apply the disk copy to the Y.Doc, because Obsidian may not have saved the editor text yet. If the disk changed after detach, the reconcile applies the disk copy as usual. The mark is removed after a successful write, on delete, and when a reconcile stops early.
+While a note is bound, Obsidian writes the editor text to disk, and the binding has already put that text in the Y.Doc. A reconcile of a bound note (`editorSaved` in `engine.ts`) therefore only stores the disk hash as `lastHash` and the disk stat. It does not apply the disk text to the Y.Doc. So `lastHash` always names a disk text that the Y.Doc contains, also after a restart.
+
+On detach, the engine clears the awareness state and schedules a reconcile. If the disk hash equals `lastHash`, the reconcile writes the Y.Doc to disk. If Obsidian saved the editor after the last reconcile, the disk text is applied to the Y.Doc. That text came from the Y.Doc, so the diff is empty, or it reverts only the remote edits that arrived after that save.
 
 ## Two directions
 

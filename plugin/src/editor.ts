@@ -311,12 +311,13 @@ export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: E
       path: string | null = null;
       detach: (() => void) | null = null;
       attaching = false;
+      closed = false;
       token = 0;
       constructor(view: EditorView) {
         this.sync(view);
       }
       update(url: ViewUpdate) {
-        this.sync(url.view);
+        if (!this.closed) this.sync(url.view);
       }
       sync(view: EditorView) {
         const editorAttacher = engine();
@@ -356,6 +357,7 @@ export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: E
         detach?.();
       }
       destroy() {
+        this.closed = true;
         this.teardown();
       }
     },
