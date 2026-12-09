@@ -1,6 +1,6 @@
 [tools]
 rust = { version = "1.100.1", components = "clippy" }
-node = "26.14.0"
+node = "26.15.0"
 
 [env]
 COMPOSE_FILE = "docker/compose.yaml:docker/compose.oidc.yaml"
