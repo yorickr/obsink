@@ -53,6 +53,8 @@ cargo test --workspace --features obsink-protocol/testkit
 cd plugin && npm install && npm test
 ```
 
+Run linting (`mise run lint`) before you commit work.
+
 The three Rust crates are one Cargo workspace with one `Cargo.lock` and one `target/` at the repo root. Run the `cargo` commands from the repo root; add `-p obsink-protocol`, `-p obsink-server` or `-p obsink` to test one crate.
 
 Tests marked `#[ignore]` in `server/` show known bugs and run with `cargo test -- --ignored`.
