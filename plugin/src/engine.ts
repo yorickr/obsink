@@ -268,7 +268,6 @@ export class SyncEngine {
   private selfOps = new Map<string, number>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Docs whose open editor ended before Obsidian saved it. Maps the doc to the disk hash at detach (null if no file). */
-  private editorNewer = new Map<string, string | null>();
   private dlFails = new Map<string, { blob: string; n: number }>();
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
@@ -2352,7 +2351,6 @@ export class SyncEngine {
   private async tombstone(fileRecord: FileRec): Promise<void> {
     fileRecord.deleted = true;
     this.docs.get(fileRecord.file)?.bound?.handle.destroy();
-    this.clearEditorNewer(fileRecord.file);
     await this.clearConflictsOf(fileRecord.file);
     this.clearDirty(fileRecord.file);
 
@@ -2734,10 +2732,6 @@ export class SyncEngine {
     return this.lock(id, () => this.reconcileInner(id));
   }
 
-  private clearEditorNewer(id: string): void {
-    this.editorNewer.delete(id);
-  }
-
   /** False for a path that this device leaves alone, on disk and on the server. */
   private synced(path: string): boolean {
     return !!classify(path, this.o.settings());
@@ -2746,21 +2740,32 @@ export class SyncEngine {
   private async reconcileInner(id: string): Promise<void> {
     const fileRecord = this.files.get(id);
 
-    if (!fileRecord || fileRecord.deleted || this.stopped) return this.clearEditorNewer(id);
+    if (!fileRecord || fileRecord.deleted || this.stopped) return;
 
-    if (!this.synced(fileRecord.path)) return this.clearEditorNewer(id);
+    if (!this.synced(fileRecord.path)) return;
 
     if (!isDocType(fileRecord.type)) return this.reconcileBlob(fileRecord);
 
-    if (this.collisionHold.has(fileRecord.file)) return this.clearEditorNewer(id);
+    if (this.collisionHold.has(fileRecord.file)) return;
 
     const docState = await this.load(id);
 
     if (!docState.bound) return this.reconcileDoc(fileRecord, docState);
 
+    await this.editorSaved(fileRecord);
     const target = docState.ver > 0 ? await this.conversion(fileRecord) : null;
 
     if (target) await this.convertType(fileRecord, target);
+  }
+
+  /** The editor of a bound note writes the disk, and the binding put each of its texts in the doc. So the disk text is known. */
+  private async editorSaved(fileRecord: FileRec): Promise<void> {
+    const fileStat = await this.o.fs.stat(fileRecord.path);
+
+    if (!fileStat) return;
+
+    this.setLastHash(fileRecord.file, fastHash(await this.o.fs.read(fileRecord.path)));
+    this.setStat(fileRecord.file, fileStat);
   }
 
   private async reconcileDoc(fileRecord: FileRec, docState: DocState): Promise<void> {
@@ -2770,7 +2775,7 @@ export class SyncEngine {
 
     if (gate === "delete") return this.localDeleted(fileRecord);
 
-    if (gate === "skip") return this.clearEditorNewer(id);
+    if (gate === "skip") return;
 
     if (!(await this.syncAndConvert(fileRecord, docState, exists ? await this.o.fs.read(fileRecord.path) : null))) return;
 
@@ -2805,7 +2810,7 @@ export class SyncEngine {
   private editedOnDisk(id: string, disk: string): boolean {
     const contentHash = fastHash(disk);
 
-    return this.lastHash.has(id) && contentHash !== this.lastHash.get(id) && contentHash !== this.editorNewer.get(id);
+    return this.lastHash.has(id) && contentHash !== this.lastHash.get(id);
   }
 
   /** Merges the disk text and the doc. Returns false when the reconcile must end here. */
@@ -2814,17 +2819,9 @@ export class SyncEngine {
     const format = fileRecord.format ?? Format.Text;
     const merged = await this.mergeDisk(fileRecord, docState, format, disk, !this.lastHash.has(id));
 
-    if (merged.stop) {
-      this.clearEditorNewer(id);
+    if (merged.stop) return false;
 
-      return false;
-    }
-
-    if (!(await this.writeRendered(fileRecord, docState, format, merged.disk))) return false;
-
-    this.clearEditorNewer(id);
-
-    return true;
+    return this.writeRendered(fileRecord, docState, format, merged.disk);
   }
 
   /** Decides whether a doc is reconciled now, skipped, or its missing file is a local delete. */
@@ -2842,7 +2839,7 @@ export class SyncEngine {
   private async mergeDisk(fileRecord: FileRec, docState: DocState, format: Format, disk: string | null, unknownHash: boolean): Promise<{ stop: boolean; disk: string | null }> {
     const id = fileRecord.file;
 
-    if (disk === null || fastHash(disk) === this.lastHash.get(id) || this.editorNewer.get(id) === fastHash(disk)) return { stop: false, disk };
+    if (disk === null || fastHash(disk) === this.lastHash.get(id)) return { stop: false, disk };
 
     const remote = renderFile(docState.ydoc, format, disk);
 
@@ -2894,11 +2891,7 @@ export class SyncEngine {
       return true;
     }
 
-    if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) {
-      this.clearEditorNewer(id);
-
-      return false;
-    }
+    if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return false;
 
     return this.writeDisk(fileRecord, docState, format, disk, rendered);
   }
@@ -2951,7 +2944,6 @@ export class SyncEngine {
     this.snapUpto.delete(id);
     this.invalid.delete(id);
     this.broken.delete(id);
-    this.clearEditorNewer(id);
     this.clearDirty(id);
     this.setLastHash(id, undefined);
 
@@ -3550,8 +3542,6 @@ export class SyncEngine {
         origDestroy();
         docState.bound = null;
         awareness.setLocalState(null);
-        this.editorNewer.set(fileRecord.file, this.lastHash.get(fileRecord.file) ?? null);
-        this.setLastHash(fileRecord.file, fastHash(renderFile(docState.ydoc, Format.Markdown, null)));
         this.scheduleReconcile(fileRecord.file);
       };
 
