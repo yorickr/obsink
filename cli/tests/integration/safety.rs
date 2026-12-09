@@ -277,7 +277,11 @@ fn once_on_terminal(d: &Dev, answer: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let mut s = std::process::Command::new("script");
-    s.args(["-qec", &line, "/dev/null"]);
+    if cfg!(target_os = "macos") {
+        s.args(["-q", "/dev/null", "sh", "-c", &line]);
+    } else {
+        s.args(["-qec", &line, "/dev/null"]);
+    }
     for (k, v) in c.get_envs() {
         match v {
             Some(v) => s.env(k, v),
