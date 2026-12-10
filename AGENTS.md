@@ -57,20 +57,19 @@ Run linting (`mise run lint`) before you commit work.
 
 The three Rust crates are one Cargo workspace with one `Cargo.lock` and one `target/` at the repo root. Run the `cargo` commands from the repo root; add `-p obsink-protocol`, `-p obsink-server` or `-p obsink` to test one crate.
 
-Tests marked `#[ignore]` in `server/` show known bugs and run with `cargo test -- --ignored`.
-
 Plugin and CLI tests start the real server and CLI binaries. `server/examples/mock_issuer.rs` is the mock OIDC issuer for all three parts (`cargo build --examples`). `protocol/vectors/*.json` are shared between Rust and TypeScript, so a change to a format needs regenerated vectors.
 
 Regenerate the cross-implementation vectors:
 
 ```
 cd plugin && node scripts/gen-model-vectors.mjs
+cd plugin && node scripts/gen-crypto-vectors.mjs
 cd cli && OBSINK_WRITE_VECTORS=1 cargo test --test vectors write_rust
 cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test auth_vectors write_auth
 cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test ts_constants write_ts_constants
 ```
 
-The plugin integration test needs the server binary. It runs `cargo build` in the repo root if `target/debug/obsink-server` is missing. Set `OBSINK_SERVER_BIN` to use another binary (default `target/debug/obsink-server`). The CLI interop test needs the CLI binary. It runs `cargo build -p obsink` in the repo root if `target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary (default `target/debug/obsink`).
+The plugin tests need the server binary, the CLI binary and the mock issuer. If one is missing, they build all of them together (`ensureBinaries` in `plugin/test/support/binaries.ts`). Set `OBSINK_SERVER_BIN` to use another binary (default `target/debug/obsink-server`). The CLI interop test needs the CLI binary. It runs `cargo build -p obsink` in the repo root if `target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary (default `target/debug/obsink`).
 
 ## Docs
 

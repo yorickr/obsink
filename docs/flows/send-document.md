@@ -76,7 +76,7 @@ sequenceDiagram
 ```
 
 - `sendPush` is in `plugin/src/engine.ts`. The `Push` handler is in `server/src/ws.rs`. `push_update` is in `server/src/db.rs`.
-- `maybeCompact` uploads an encrypted snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
+- `maybeCompact` uploads an encrypted snapshot after 200 updates (the default of `compactAfter` in the plugin and `OBSINK_COMPACT_AFTER` in the CLI), or after 10 updates when the last snapshot is 10 minutes old.
 
 ## Offline
 
@@ -120,7 +120,7 @@ sequenceDiagram
 ```
 
 - `applyEntry` is in `plugin/src/engine.ts`. `onRemoteBlob` is in `plugin/src/engine.ts`. `downloadBlob` is in `plugin/src/engine.ts`. `writeBlobLocal` is in `plugin/src/engine.ts`.
-- Every device downloads every blob in the index. No link to the file is necessary.
+- A device downloads each blob in the index of a path that it syncs. It skips the blobs of other paths. It downloads plugin files only for the plugins that run on it. No link to the file is necessary.
 - A file in `<config folder>/plugins/<id>/` does not go through `writeBlobLocal` alone. `onRemoteBlob` schedules `applyBundle`, which writes all changed files of the plugin with `manifest.json` last.
 - A file that is not on disk and has no `bs:` state is downloaded. A file that is not on disk but has `bs:` state was deleted on this device. The engine marks the index entry deleted and does not download it.
 - `resync` calls `downloadMissingBlobs` (`plugin/src/engine.ts`) after the pull of all docs. It downloads each blob whose `bs:` state does not match the index, one at a time. A failed download of a normal file also schedules a retry in `onRemoteBlob` (`scheduleDownloadRetry`) after 5 s, 30 s, 2 min, then every 5 min. The first failure adds an `error` activity event. The retry stops when the file is deleted, the blob hash changes or the engine stops. The CLI does the same for `BlobDone::DownloadFailed` in `cli/src/engine.rs` and logs a `warn` on the first failure.

@@ -82,6 +82,6 @@ Two marks stop an edit from going back to where it came from:
 
 ## Cases to know
 
-- Editor closed: the Y.Doc stays in memory under the engine. Sync and disk writes work as usual. No binding is active.
+- Editor closed: no binding is active. Sync and disk writes work as usual. The engine unloads the Y.Doc after 30 s idle, unless it has work pending.
 - A binding for a file is unique. A new `attachEditor` for the same file destroys the old binding first.
 - Only notes (`.md`) get a binding. Canvases, data files, and blobs do not.

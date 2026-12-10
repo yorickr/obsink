@@ -8,7 +8,8 @@
   - `path_key`, which shows equal paths and changes on a rename;
   - update and snapshot sizes, counts and times;
   - device count, device names, login methods;
-  - which device sent each awareness message.
+  - which device sent each awareness message;
+  - the audit log: device, kind, time, doc ID and size.
 - **A network attacker.** Content is encrypted even without HTTPS.
 - **A tampered update or blob.** XChaCha20-Poly1305 rejects it. The AAD binds the data to its kind and ID.
 
