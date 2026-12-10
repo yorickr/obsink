@@ -31,3 +31,42 @@ fn a_remote_delete_of_an_excluded_file_keeps_the_file() {
     a.once();
     assert_eq!(a.read(NOTE).as_deref(), Some("one\n"));
 }
+
+const WITH_ZIP: &str = r#"{"allowlist": [".obsidian/**", "**/*.md", "**/*.zip"]}"#;
+
+fn add_zip(a: &Dev) {
+    a.write(".obsidian/obsink-settings.json", WITH_ZIP);
+    a.write("x.zip", "zip");
+    a.once();
+}
+
+#[test]
+fn a_new_device_gets_the_files_that_the_synced_allowlist_permits() {
+    let (_s, a, b) = pair();
+    add_zip(&a);
+    b.once();
+    assert!(b.exists(".obsidian/obsink-settings.json"));
+    assert_eq!(b.read("x.zip").as_deref(), Some("zip"));
+}
+
+#[test]
+fn an_existing_device_gets_a_file_after_its_pattern_is_added() {
+    let (_s, a, b) = pair();
+    a.write(".obsidian/obsink-settings.json", NARROW);
+    a.once();
+    b.once();
+    add_zip(&a);
+    b.once();
+    assert_eq!(b.read("x.zip").as_deref(), Some("zip"));
+}
+
+#[test]
+fn an_edit_made_while_excluded_survives_the_next_local_edit() {
+    let (_s, a, b) = narrowed_on_a();
+    b.write(NOTE, "one\ntwo\n");
+    b.once();
+    a.once();
+    a.write(".obsidian/obsink-settings.json", r#"{"allowlist": [".obsidian/**", "**/*.canvas", "**/*.md"]}"#);
+    a.once();
+    assert_eq!(a.read(NOTE).as_deref(), Some("one\ntwo\n"));
+}

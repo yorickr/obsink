@@ -35,7 +35,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 
 - Garbage collection removes blobs that no live index entry references, after `OBSINK_BLOB_RETENTION_DAYS` days. It never removes a blob younger than 1 hour (`BLOB_GRACE_SECS`), also with retention 0.
 - Garbage collection and `PUT /blob` take the same lock (`blob_lock`). Garbage collection removes the file first, then the `blobs` row.
-- `index_put` with a new `blob` for a file adds a row to `blob_history` (`file`, `rev`, `blob`, `meta`, `created`). `Db::blob_versions` lists the older blobs of a file, newest first, for blobs that still have a `blobs` row. The message `blob_versions` (`{t, id, file}`) returns this list with `rev`, `blob`, `meta`, `created` and `size`. It also works for a deleted file. `Db::forget_blobs` deletes the history rows of the removed blobs, so history has the age limit of `OBSINK_BLOB_RETENTION_DAYS`.
+- `index_put` with a new `blob` for a file adds a row to `blob_history` (`file`, `rev`, `blob`, `meta`, `created`). `Db::blob_versions` lists the older and the current blobs of a file, newest first, for blobs that still have a `blobs` row. The message `blob_versions` (`{t, id, file}`) returns this list with `rev`, `blob`, `meta`, `created` and `size`. It also works for a deleted file. `Db::forget_blobs` deletes the history rows of the removed blobs, so history has the age limit of `OBSINK_BLOB_RETENTION_DAYS`.
 - `index_put` with a `blob` that has no `blobs` row gets `error` (`blob not uploaded`). A referencing `index_put` clears `unref_since`.
 
 ### Index epoch
@@ -48,7 +48,7 @@ The server sees no paths. The index entry has an encrypted `meta` field with the
 ## Client state
 
 - The plugin keeps its state in IndexedDB.
-- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), and `dirs` (folders that the CLI made).
+- The CLI keeps its state in a SQLite database for each folder (WAL mode). Its tables are `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, `ackedSV`), `meta` (index `rev`, schema version, device values), `pending` (operations that the server has not acknowledged), `dirs` (folders that the CLI made), `conflicts` (pending conflicts), and `old_copies` (possible old copies that wait for a decision).
 
 ## Sync protocol
 
@@ -113,6 +113,8 @@ Classification (`classify` in `cli/src/classify.rs` and `plugin/src/classify.ts`
 
 For a path that does not sync, a device changes nothing on the disk for a remote change or delete, and sends nothing for a local change or delete.
 
+The index `rev` also moves past the entries of such paths. The CLI therefore stores the allowlist of its last full index pull (meta key `allowlist`). When the allowlist differs, it pulls the whole index again (`pull_allowed` in `cli/src/engine.rs`). It then writes the pulled docs to disk. After a failure, it tries again after a delay or on the next connection. A file that was also edited while excluded replaces the remote text.
+
 | File | Data model | Merge rule |
 |---|---|---|
 | `.md` | `body` Y.Text plus `fm` Y.Map | characters in the body, keys in the frontmatter |
@@ -140,7 +142,7 @@ Device-local config, not synced:
   - Blobs: the local file is adopted when it was never uploaded, otherwise both are kept without a pending conflict.
   - Same file ID: the CRDT merges. There is no conflict.
   - Adopting a file that was already uploaded (`rev > 0`) also sends a delete for its file ID, so other devices do not keep a stale copy.
-- A blob edited on this device and changed on another device while apart: the plugin (and the CLI, `keep_blob_copy` in `engine.rs`) renames the local file to `name (conflict <device>).ext`, downloads the remote blob to the original path, and stores a pending conflict with `kind: "blob"` (`onRemoteBlob` and `keepBlobCopy` in the plugin). The dialog shows device, time and size, not a diff. Keep mine uploads the conflict copy as the new blob of the original file and deletes the copy, keep theirs deletes the copy, keep both keeps both files.
+- A blob edited on this device and changed on another device while apart: the plugin (and the CLI, `keep_copy` in `engine.rs`) renames the local file to `name (conflict <device>).ext`, downloads the remote blob to the original path, and stores a pending conflict with `kind: "blob"` (`onRemoteBlob` and `keepBlobCopy` in the plugin). The dialog shows device, time and size, not a diff. Keep mine uploads the conflict copy as the new blob of the original file and deletes the copy, keep theirs deletes the copy, keep both keeps both files.
 - A pending conflict stores the file ID of the conflict copy, the file ID at the original path and the original path. Only the device that found the clash holds it (CLI: table `conflicts` in `state.db`, plugin: kv keys `conflict:<file>`). It ends when either file is deleted, locally or by another device, or when the user resolves it. Sync of other files continues while a conflict is pending.
 - Resolve, with "mine" = the conflict copy and "theirs" = the file at the original path:
   - Keep mine: the file at the original path is deleted, the conflict copy is renamed back to the original path.
@@ -148,6 +150,7 @@ Device-local config, not synced:
   - Keep both: the files stay and the entry ends.
 - The plugin shows a notice with a "Resolve" button when a conflict is found. The command "Resolve sync conflicts" opens the same dialog, with a line diff of theirs against mine. The CLI has `obsink conflicts list [folder]`, `obsink conflicts diff <path>`, and `obsink conflicts keep-mine|keep-theirs|keep-both <path>`. `<path>` is the conflict copy or the original path.
 - A rename onto a taken path gets the same conflict name.
+- A device that has a file at a synced path but never synced it (for example a device that joins) keeps the server content. When the content differs, the local file becomes a conflict copy. For `obsink-plugins.json`, the IDs of both lists stay (`reconcile` in `cli/src/engine.rs`, `mergeDisk` in `plugin/src/engine.ts`).
 - A file renamed while the plugin was off keeps its file ID. `scan` (`plugin/src/engine.ts`) collects the new files and the live records whose path is gone from disk. `matchRenames` matches a record with a known hash to one new file of the same type by content hash (`fastHash` of the text for notes and canvases, SHA-256 for blobs), and gives the record the new path with the same file ID. Only the unmatched files go to `createLocal`, and only the unmatched records can count as local deletes. The CLI does the same in `scan_inner` with `by_hash`.
 - A local file with no live record at its path is checked before it is uploaded as a new file, in every sync (`oldCopy` in the plugin, `old_copy` in `cli/src/engine.rs`). An empty file is never an old copy. A record matches when it has the same type and the same content. A record that moved wins over a deleted record with equal content.
 
@@ -175,7 +178,7 @@ Device-local config, not synced:
 ## Version history
 
 - The server keeps the newest 20 snapshots per doc (`OBSINK_SNAPSHOT_RETENTION`).
-- A client makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
+- A client makes a snapshot after 200 updates (the default of `compactAfter` in the plugin and `OBSINK_COMPACT_AFTER` in the CLI), or after 10 updates when the last snapshot is 10 minutes old.
 - Command "Restore file to an earlier version" lists the snapshots. The chosen version is applied as new edits, so other devices receive it as a normal change.
 - The restore dialog shows a line diff of the chosen version against the current text of the open document before it restores. The diff module is `plugin/src/linediff.ts`.
 - Command "Restore file to an earlier version" on an attachment lists the older blobs of the file with time and device name (message `blob_versions`). The chosen blob is written to disk and uploaded as the new current blob. `SyncEngine.restoreBlobVersion` does this.
@@ -194,7 +197,7 @@ Device-local config, not synced:
 One log for all devices, kept on the server. It shows what happened and which device did it.
 
 - The server sets the device (from the session) and the time (its own clock) on each row. Devices can only append.
-- The server writes rows without a payload for its own events: pushes, snapshots, index updates, path conflicts, connects, disconnects, failed and repeated logins, oversize frames, pairings, blob uploads and revocations.
+- The server writes rows without a payload for its own events: pushes, snapshots, index updates, path conflicts, connects, disconnects, successful, failed and repeated logins, oversize frames, pairings, blob uploads and revocations.
 - Devices send their own events. The payload is encrypted, so the server cannot read it. It holds the path, the document, the sequence, the other file of a conflict, a message and the app version. The events are conflicts, renames, deletes, restores, compactions, errors and resyncs. Only local renames and deletes are logged, because a remote change is already in the push row of the device that made it.
 - A reader finds the other device of a conflict from the latest index update row of the file that won.
 - A client queues a limited number of events in memory and sends them when the connection is open. A failed send does not block sync. When the queue is full, the oldest event is dropped.
@@ -268,4 +271,4 @@ flowchart TD
 
 - The CLI and the plugin both use the same rule (`MassDeleteRule` in `protocol/src/mass_delete.rs`, `isMassDelete` in `plugin/src/settings.ts`). A batch of remote deletes or local deletes counts as a mass delete when it is more than `fileCount` files, or when it is more than `percentMinFiles` files and more than `percent` of all known live files. The three keys are in `massDelete` of `obsink-settings.json`. The percent rule is for small vaults, where a batch can be under `fileCount` and still delete a large part of the vault. `percentMinFiles` stops one delete in a tiny vault from counting as a mass delete.
 - CLI: when the guard fires, interactive mode asks "Continue?". Otherwise the CLI exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
-- Plugin (`massGuard` in `plugin/src/engine.ts`): each check reads the current values of the rule. The option `confirmMassDelete` asks the user. It asks once for the local deletes that `scan` finds, and once for each index pull for remote deletes. If the user refuses, the sync stops with the status "stopped: mass delete" until Obsidian restarts or the user unlocks again.
+- Plugin (`massGuard` in `plugin/src/engine.ts`): each check reads the current values of the rule. The option `confirmMassDelete` asks the user. It asks once for the local deletes that `scan` finds, and once for each index pull for remote deletes. If the user refuses, the sync stops with the status "stopped: mass delete". Pause sync, then Resume sync, or restart Obsidian to continue.

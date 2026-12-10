@@ -1000,8 +1000,17 @@ fn shared_plugin_list_collision_keeps_both_lists() {
     b.once();
     for device in [&a, &b] {
         assert_eq!(device.files(), [LIST], "{}", device.name);
-        device.expect_json(LIST, r#"["bar", "foo"]"#);
+        expect_ids(device, LIST, &["bar", "foo"]);
     }
+}
+
+/// The shared list is a set, so each device keeps its own order.
+fn expect_ids(device: &Dev, path: &str, ids: &[&str]) {
+    wait_for(&format!("{ids:?} in {path} on {}", device.name), T, || {
+        let mut found: Vec<String> = serde_json::from_str(&device.read(path).unwrap_or_default()).unwrap_or_default();
+        found.sort();
+        found == ids
+    });
 }
 
 /// The IDs and the types of the live files.
@@ -1058,4 +1067,91 @@ fn a_settings_file_of_a_user_does_not_move_the_config_folder() {
     b.once();
     assert_eq!(live_files_of_type(&s, "config"), 2);
     assert_eq!(live_files_of_type(&s, "data"), 1);
+}
+
+/// A has synced `path`. B then joins with its own file at that path.
+fn join_with(path: &str, server: &str, local: &str) -> (Server, Dev, Dev) {
+    let (s, a, b) = pair();
+    a.write(path, server);
+    a.once();
+    b.write(path, local);
+    b.once();
+    a.once();
+    (s, a, b)
+}
+
+#[test]
+fn a_joining_device_keeps_the_server_note_and_copies_its_own() {
+    for (path, copy, server, local) in [
+        ("n.md", "n (conflict B).md", "server\n", "local\n"),
+        ("d.json", "d (conflict B).json", "{\"a\": 1}\n", "{\"a\": 2}\n"),
+    ] {
+        let (_s, a, b) = join_with(path, server, local);
+        for d in [&a, &b] {
+            for (file, want) in [(path, server), (copy, local)] {
+                let found = d.read(file).unwrap_or_default();
+                assert!(found == want || json_eq(&found, want), "{} {file}: {found:?}", d.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_joining_device_merges_the_shared_plugin_list() {
+    const LIST: &str = ".obsidian/obsink-plugins.json";
+    let (_s, a, b) = join_with(LIST, "[\"foo\"]\n", "[\"bar\"]\n");
+    for d in [&a, &b] {
+        assert_eq!(d.files(), [LIST], "{}", d.name);
+        expect_ids(d, LIST, &["bar", "foo"]);
+    }
+}
+
+#[test]
+fn a_joining_device_with_the_same_note_makes_no_conflict_copy() {
+    let (_s, a, b) = join_with("n.md", "same\n", "same\n");
+    for d in [&a, &b] {
+        assert_eq!(d.files(), ["n.md"], "{}", d.name);
+    }
+}
+
+#[test]
+fn a_broken_plugin_list_on_join_is_reported() {
+    const LIST: &str = ".obsidian/obsink-plugins.json";
+    let (_s, a, b) = pair();
+    a.write(LIST, "[\"x\"]");
+    a.once();
+    b.write(LIST, "[broken");
+    let out = b.once_cmd(&[]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("file is not valid"));
+    assert_eq!(b.read(LIST).as_deref(), Some("[broken"));
+}
+
+#[test]
+fn a_failed_pull_of_a_new_allowlist_waits_before_the_next_try() {
+    let (_s, a, mut b) = pair();
+    a.write("n.md", "one\n");
+    a.once();
+    b.start();
+    b.wait_contains("n.md", "one");
+    let db = rusqlite::Connection::open(find_file(b.cfg.path(), "state.db").unwrap()).unwrap();
+    let id: String = db.query_row("SELECT file FROM files WHERE path='n.md'", [], |row| row.get(0)).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER boom BEFORE INSERT ON docs WHEN NEW.doc='{id}' BEGIN SELECT RAISE(ABORT,'boom'); END;"
+    ))
+    .unwrap();
+    b.write(".obsidian/obsink-settings.json", r#"{"allowlist": [".obsidian/**", "**/*.md", "**/*.zip"]}"#);
+    b.wait_log("boom", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(b.count_log("WARN"), 1, "{}", b.log_text());
+}
+
+fn find_file(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            find_file(&path, name)
+        } else {
+            (entry.file_name() == name).then_some(path)
+        }
+    })
 }
