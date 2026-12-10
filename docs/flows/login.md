@@ -148,7 +148,7 @@ sequenceDiagram
     M->>M: device, master key, server URL present?
     M->>E: new SyncEngine(codec, kv, ...)
     M->>E: start()
-    E->>E: load index:, cur:, sv:, dirty:, pidx:, bs:, bup:, snap: from IndexedDB
+    E->>E: load index:, cur:, sv:, dirty:, pidx:, bs:, bup:, snap:, lh:, st:, sn:, conflict: from IndexedDB
     E->>T: start()
     T->>T: session = Auth.session()
     T->>S: open WebSocket

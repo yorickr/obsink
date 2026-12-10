@@ -35,9 +35,17 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
    - OIDC: press "Log in with <IdP host>". Log in in the browser. The browser returns to Obsidian.
    - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
 
-The status bar shows: connected, syncing, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
+The status bar shows: connected, syncing, syncing N files, N unsynced, synced HH:MM, paused, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
-The plugin asks before it deletes many files in one step. The thresholds are the `massDelete` keys in `obsink-settings.json`. The "Synced settings" section of the plugin shows them (defaults: more than 20 files, or more than 5 files and more than 25%). This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. Restart Obsidian or unlock again to continue.
+The plugin asks before it deletes many files in one step. The thresholds are the `massDelete` keys in `obsink-settings.json`. The "Synced settings" section of the plugin shows them (defaults: more than 20 files, or more than 5 files and more than 25%). This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. To continue, run Pause sync, then Resume sync, or restart Obsidian.
+
+Other controls:
+
+- Pause sync (command or settings button): stops sync on this device. It stays stopped after a restart.
+- Resume sync (command or settings button): starts sync again.
+- Reset sync state (settings, "Danger zone"): deletes the local sync state and uploads the whole vault again. It keeps the pairing and the passphrase.
+- Download vault from server (settings, "Danger zone"): moves the synced files in the vault to the system trash, deletes the local sync state and downloads the vault from the server. It keeps the pairing and the passphrase.
+- Forget this device (settings, "Danger zone"): stops sync and deletes the pairing and the passphrase from this device.
 
 Use https for a remote server. Mobile can block plain `http` and `ws`.
 
@@ -139,4 +147,4 @@ One invalid key makes the whole file invalid. The device then keeps the last val
 - `protocol/`: the shared message spec, the test vectors, and the shared Rust crate (`obsink-protocol`) that the server and the CLI use.
 - `docker/`: Dockerfile and compose examples for the server and the CLI.
 
-Architecture: `docs/architecture.md`. Threat model: `docs/threat-model.md`.
+Architecture: `docs/architecture.md`. Threat model: `docs/security/threat-model.md`.
