@@ -281,6 +281,7 @@ pub struct Engine {
     audit_q: Vec<(AuditKind, String)>,
     unknown: UnknownSeen,
     retry_at: Instant,
+    allowlist_retry_at: Instant,
     dl_fails: HashMap<String, DlFail>,
     last_scan_ver: u64,
     next_scan: Instant,
@@ -330,7 +331,7 @@ fn print_first_sync(counts: &FirstSyncCounts, both: usize, download: usize) {
         "  deleted on the server, different here, uploaded as new: {}",
         counts.different
     );
-    eprintln!("Same-path notes are merged. Other same-path files keep both versions.");
+    eprintln!("Same-path files that differ keep both versions. The shared plugin list is merged.");
 }
 
 fn new_local_rec(id: &str, path: &str, classified: &Classified, file_stat: &Stat, path_key: String) -> Rec {
@@ -444,7 +445,6 @@ impl Engine {
         let pending_idx: HashSet<String> = store.pending(keys::PENDING_INDEX_PUT)?.into_iter().collect();
         let index_rev = store.meta_int(keys::INDEX_REV)?;
         let (blob_tx, blob_rx) = mpsc::unbounded_channel();
-        let slots = config.max_parallel.max(1);
         let unknown_rows = store.unknown_files()?;
         let mut engine = Engine {
             root,
@@ -472,11 +472,12 @@ impl Engine {
             blob_tx,
             blob_rx: Some(blob_rx),
             blob_budget: Arc::new(Semaphore::new(BLOB_BUDGET_KB)),
-            blob_slots: Arc::new(Semaphore::new(slots)),
+            blob_slots: Arc::new(Semaphore::new(config.max_parallel.max(1))),
             action_done: false,
             audit_q: Vec::new(),
             unknown: UnknownSeen::default(),
             retry_at: Instant::now(),
+            allowlist_retry_at: Instant::now(),
             dl_fails: HashMap::new(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
@@ -617,7 +618,10 @@ impl Engine {
     }
 
     /// Reports a step error and flushes the audit queue. Returns the final result when the loop must end.
-    async fn after_step(&mut self, step: Result<()>) -> Option<Result<()>> {
+    async fn after_step(&mut self, mut step: Result<()>) -> Option<Result<()>> {
+        if step.is_ok() && self.synced_once && self.conn.is_some() {
+            step = self.pull_allowed().await;
+        }
         if let Err(error) = step {
             if is_fatal(&error) {
                 return Some(Err(error));
@@ -640,6 +644,7 @@ impl Engine {
     fn is_idle(&self) -> bool {
         self.synced_once
             && self.conn.is_some()
+            && !self.allowlist_due()
             && self.sched.is_empty()
             && self.parked.is_empty()
             && self.blob_inflight.is_empty()
@@ -660,6 +665,7 @@ impl Engine {
         tracing::info!("connected");
         self.ever_connected = true;
         self.conn = Some(connection);
+        self.allowlist_retry_at = Instant::now();
         self.set_state("connected");
         self.flush_audit().await;
         let outcome = self.resync(server_rev, epoch).await;
@@ -1213,6 +1219,7 @@ impl Engine {
         let connection = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
         self.check_epoch(server_rev, epoch)?;
         let (rev, entries) = connection.index_pull(self.index_rev).await?;
+        let first_allowlist = self.first_allowlist()?;
         self.detect_config(&entries);
         self.guard_remote_deletes(&entries)?;
         if self.first_run {
@@ -1233,6 +1240,7 @@ impl Engine {
         self.scan_inner(true).await?;
         self.push_dirty_docs().await?;
         self.pull_all().await?;
+        first_allowlist.map_or(Ok(()), |allowlist| self.store.meta_set(keys::ALLOWLIST, &allowlist))?;
         self.retry_blob_downloads().await;
         if !self.action_done
             && let Some(todo) = self.cfg.action.clone()
@@ -1241,6 +1249,55 @@ impl Engine {
             self.action_done = true;
         }
         Ok(())
+    }
+
+    fn allowlist_value(&self) -> String {
+        serde_json::json!(self.settings.current.allowlist).to_string()
+    }
+
+    fn allowlist_due(&self) -> bool {
+        !matches!(self.store.meta_get(keys::ALLOWLIST), Ok(Some(stored)) if stored == self.allowlist_value())
+    }
+
+    /// The list to store after a first full read. Read it before the entries apply: a settings file
+    /// among them can widen the list, which needs a second read.
+    fn first_allowlist(&self) -> Result<Option<String>> {
+        let first = self.index_rev == 0 && self.store.meta_get(keys::ALLOWLIST)?.is_none();
+        Ok(first.then(|| self.allowlist_value()))
+    }
+
+    /// The index revision moves past entries that the allowlist excludes. A changed allowlist reads the whole index again.
+    async fn pull_allowed(&mut self) -> Result<()> {
+        if !self.allowlist_due() || Instant::now() < self.allowlist_retry_at {
+            return Ok(());
+        }
+        let result = self.pull_newly_allowed().await;
+        if result.is_err() {
+            self.allowlist_retry_at = Instant::now() + PENDING_RETRY;
+        }
+        result
+    }
+
+    async fn pull_newly_allowed(&mut self) -> Result<()> {
+        let connection = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
+        let allowlist = self.allowlist_value();
+        let (rev, entries) = connection.index_pull(0).await?;
+        self.guard_remote_deletes(&entries)?;
+        self.apply_entries(&entries).await?;
+        self.set_index_rev(rev)?;
+        self.pull_all().await?;
+        // A doc pulled while its path was excluded is not on disk yet. A missing file is left to the scan.
+        let stale: Vec<String> = self
+            .files
+            .values()
+            .filter(|file_record| !file_record.deleted && file_record.ftype.is_doc())
+            .filter(|file_record| file_record.last_hash.is_none() || self.root.stat(&file_record.path).is_some())
+            .map(|file_record| file_record.file.clone())
+            .collect();
+        for id in stale {
+            self.sched_reconcile(&id, Duration::ZERO);
+        }
+        self.store.meta_set(keys::ALLOWLIST, &allowlist)
     }
 
     fn audit_unpushed(&mut self) -> Result<()> {
@@ -1973,7 +2030,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Writes the keys of the shared document that the file on disk lacks into the file on disk.
+    /// Puts the keys of the file on disk into the shared document. The next reconcile writes the result to disk.
     fn merge_into_disk(&mut self, other_record: &Rec) -> Result<()> {
         let Some(format) = other_record.format else {
             return Ok(());
@@ -1995,11 +2052,18 @@ impl Engine {
         let Some(merged) = merged else {
             return Ok(());
         };
-        if merged != disk && !content_equal(format, &merged, &disk) {
-            self.tag(&other_record.path, &sha256_hex(merged.as_bytes()));
-            self.root.write_atomic(&other_record.path, merged.as_bytes())?;
+        let id = &other_record.file;
+        if !content_equal(format, &merged, &remote) {
+            if self.apply_disk_edit(id, other_record, format, &merged).is_none() {
+                return Ok(());
+            }
+            self.mark_dirty(id);
+            self.persist_doc(id)?;
         }
-        Ok(())
+        if let Some(stored) = self.files.get_mut(id) {
+            stored.last_hash = Some(sha256_hex(disk.as_bytes()));
+        }
+        self.persist_rec(id)
     }
 
     async fn adopt(&mut self, mine: &str, other_file_id: &str) -> Result<()> {
@@ -2643,10 +2707,14 @@ impl Engine {
             self.invalid.remove(id);
             return Some(local_edit);
         }
-        if self.invalid.insert(id.to_string()) {
-            tracing::warn!(path = %file_record.path, "file is not valid, not synced until it is");
-        }
+        self.report_invalid(id, &file_record.path);
         None
+    }
+
+    fn report_invalid(&mut self, id: &str, path: &str) {
+        if self.invalid.insert(id.to_string()) {
+            tracing::warn!(path = %path, "file is not valid, not synced until it is");
+        }
     }
 
     fn write_rendered(&mut self, path: &str, rendered: &str) -> Result<String> {
@@ -2719,6 +2787,31 @@ impl Engine {
         Ok(Pass::Done)
     }
 
+    /// True when the doc has content and the file holds other content.
+    fn differs_from_doc(&self, id: &str, format: Format, file_bytes: &[u8]) -> bool {
+        let Ok(disk) = std::str::from_utf8(file_bytes) else {
+            return false;
+        };
+        let remote = render_file(&self.docs[id].doc, format, Some(disk));
+        !remote.is_empty() && !content_equal(format, &remote, disk)
+    }
+
+    /// A file that this device never synced does not replace the content of the server.
+    async fn move_aside(&mut self, file_record: &Rec) -> Result<()> {
+        let alt = self.unique_path(&file_record.path);
+        tracing::info!("same path on both sides, keeping both");
+        self.audit(
+            AuditKind::Conflict,
+            Fields {
+                path: Some(alt.clone()),
+                doc: Some(file_record.file.clone()),
+                message: Some(format!("file differs from the synced file, renamed from {}", file_record.path)),
+                ..Fields::default()
+            },
+        );
+        self.keep_copy(file_record, &alt).await
+    }
+
     pub async fn reconcile(&mut self, id: &str) -> Result<()> {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
@@ -2742,6 +2835,22 @@ impl Engine {
             }
         } else if !has_cursor {
             return Ok(());
+        }
+        if file_record.last_hash.is_none()
+            && let Some(file_bytes) = &disk_bytes
+            && self.differs_from_doc(id, format, file_bytes)
+        {
+            if file_record.path == shared_plugins_path(&self.rules.config_dir) {
+                self.merge_into_disk(&file_record)?;
+                // Still no hash: the file is not valid, so it stays as it is.
+                if self.files[id].last_hash.is_none() {
+                    self.report_invalid(id, &file_record.path);
+                    return Ok(());
+                }
+                return Box::pin(self.reconcile(id)).await;
+            }
+            Box::pin(self.move_aside(&file_record)).await?;
+            disk_bytes = None;
         }
         let edited = file_record.last_hash.is_some()
             && disk_bytes.as_ref().map(|file_bytes| sha256_hex(file_bytes)) != file_record.last_hash;
@@ -2875,7 +2984,7 @@ impl Engine {
                 },
             );
             self.kept_after_delete.insert(alt.clone());
-            self.keep_blob_copy(old_record, &alt).await?;
+            self.keep_copy(old_record, &alt).await?;
             self.kept_after_delete.remove(&alt);
             return Ok(());
         }
@@ -3202,14 +3311,14 @@ impl Engine {
                     ..Fields::default()
                 },
             );
-            self.keep_blob_copy(&file_record, &alt).await?;
+            self.keep_copy(&file_record, &alt).await?;
             return self.spawn_download(id, None);
         }
         self.spawn_download(id, Some(local))
     }
 
-    /// Moves the local blob of `rec` to `alt`, syncs it as a new file and registers the conflict.
-    async fn keep_blob_copy(&mut self, file_record: &Rec, alt: &str) -> Result<()> {
+    /// Moves the local file of `rec` to `alt`, syncs it as a new file and registers the conflict.
+    async fn keep_copy(&mut self, file_record: &Rec, alt: &str) -> Result<()> {
         self.root.rename(&file_record.path, alt)?;
         if let Some(stored) = self.files.get_mut(&file_record.file) {
             stored.last_hash = None;
@@ -3291,7 +3400,7 @@ impl Engine {
                         ..Fields::default()
                     },
                 );
-                self.keep_blob_copy(file_record, &alt).await?;
+                self.keep_copy(file_record, &alt).await?;
                 self.spawn_download(id, None)
             }
             None => Ok(()),

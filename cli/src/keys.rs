@@ -8,6 +8,7 @@ pub const INDEX_REV: &str = "index_rev";
 pub const EPOCH: &str = "epoch";
 pub const CONN_STATE: &str = "conn_state";
 pub const LAST_SYNC_MS: &str = "last_sync_ms";
+pub const ALLOWLIST: &str = "allowlist";
 pub const PENDING_INDEX_PUT: &str = "index_put";
 pub const PENDING_BLOB_UP: &str = "blob_up";
 
