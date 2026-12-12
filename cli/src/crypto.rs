@@ -4,11 +4,11 @@ use base64::engine::general_purpose::STANDARD as B64;
 use blake2::Blake2bMac;
 use blake2::digest::Mac;
 use blake2::digest::consts::U32;
-use chacha20poly1305::aead::{AeadInOut, KeyInit};
-use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 
 use crate::paths::fold_path;
-use obsink_protocol::envelope::{NONCE_LEN, OVERHEAD, TAG_LEN, VERSION};
+use obsink_protocol::envelope::{
+    NONCE_LEN, OVERHEAD, TAG_LEN, VERSION, decrypt_in_place, encrypt_in_place,
+};
 use obsink_protocol::http::KdfParams;
 
 const CTX: &[u8; 8] = b"obsinkv1";
@@ -117,12 +117,14 @@ impl Codec {
     /// Encrypts in place. Input is plaintext, output is the full envelope. No second copy of the data.
     pub fn seal_vec(&self, kind: Kind, id: &str, plain: Vec<u8>) -> Vec<u8> {
         let nonce_bytes = self.nonce();
-        let nonce = XNonce::from(nonce_bytes);
-        let cipher = XChaCha20Poly1305::new((&self.content_key).into());
         let mut body = plain;
-        let tag = cipher
-            .encrypt_inout_detached(&nonce, &Self::aad(kind, id), body.as_mut_slice().into())
-            .expect("encrypt");
+        let tag = encrypt_in_place(
+            &self.content_key,
+            &nonce_bytes,
+            &Self::aad(kind, id),
+            &mut body,
+        )
+        .expect("encrypt");
         let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len() + TAG_LEN);
         out.push(VERSION);
         out.extend_from_slice(&nonce_bytes);
@@ -147,15 +149,13 @@ impl Codec {
         file.read_to_end(&mut buf)?;
         let plain_hash = hex::encode(Sha256::digest(&buf[1 + NONCE_LEN..]));
         let nonce_bytes = self.nonce();
-        let nonce = XNonce::from(nonce_bytes);
-        let cipher = XChaCha20Poly1305::new((&self.content_key).into());
-        let tag = cipher
-            .encrypt_inout_detached(
-                &nonce,
-                &Self::aad(kind, id),
-                (&mut buf[1 + NONCE_LEN..]).into(),
-            )
-            .map_err(|_| std::io::Error::other("encrypt failed"))?;
+        let tag = encrypt_in_place(
+            &self.content_key,
+            &nonce_bytes,
+            &Self::aad(kind, id),
+            &mut buf[1 + NONCE_LEN..],
+        )
+        .ok_or_else(|| std::io::Error::other("encrypt failed"))?;
         buf[0] = VERSION;
         buf[1..1 + NONCE_LEN].copy_from_slice(&nonce_bytes);
         buf.extend_from_slice(&tag);
@@ -176,21 +176,23 @@ impl Codec {
         if data.len() < OVERHEAD || data[0] != VERSION {
             return Err(CryptoError(BAD_ENVELOPE));
         }
-        let nonce =
-            XNonce::try_from(&data[1..1 + NONCE_LEN]).map_err(|_| CryptoError(BAD_ENVELOPE))?;
+        let nonce: [u8; NONCE_LEN] = data[1..1 + NONCE_LEN]
+            .try_into()
+            .map_err(|_| CryptoError(BAD_ENVELOPE))?;
         let tag_start = data.len() - TAG_LEN;
-        let tag = Tag::try_from(&data[tag_start..]).map_err(|_| CryptoError(BAD_ENVELOPE))?;
+        let tag: [u8; TAG_LEN] = data[tag_start..]
+            .try_into()
+            .map_err(|_| CryptoError(BAD_ENVELOPE))?;
         data.truncate(tag_start);
         data.drain(..1 + NONCE_LEN);
-        let cipher = XChaCha20Poly1305::new((&self.content_key).into());
-        cipher
-            .decrypt_inout_detached(
-                &nonce,
-                &Self::aad(kind, id),
-                data.as_mut_slice().into(),
-                &tag,
-            )
-            .map_err(|_| CryptoError("decryption failed"))?;
+        decrypt_in_place(
+            &self.content_key,
+            &nonce,
+            &Self::aad(kind, id),
+            &mut data,
+            &tag,
+        )
+        .ok_or(CryptoError("decryption failed"))?;
         Ok(data)
     }
 

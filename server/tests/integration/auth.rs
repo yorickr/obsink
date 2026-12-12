@@ -58,10 +58,10 @@ async fn reused_nonce_fails() {
 
 #[tokio::test]
 async fn expired_nonce_fails() {
-    let s = start();
+    let s = start_with(&[("OBSINK_CHALLENGE_TTL_SECS", "1")]);
     let d = s.pair_dev("a").await;
     let nonce = s.challenge(&d.id).await;
-    tokio::time::sleep(Duration::from_secs(31)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(s.key_login(&d.id, &d.key, &nonce).await.status(), 401);
 }
 
