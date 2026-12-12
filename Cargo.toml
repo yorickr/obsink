@@ -5,6 +5,12 @@ members = ["protocol", "server", "cli"]
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.obsink-protocol]
+opt-level = 2
+
 [workspace.lints.clippy]
 min_ident_chars = "deny"
 many_single_char_names = "deny"

@@ -52,7 +52,37 @@ jobs:
           echo "CURRENT=$CUR" >> "$GITHUB_OUTPUT"
           echo "current=$CUR next=$NEXT release=$RELEASE"
 
-  test:
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5
+        with:
+          cache: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
+
+      - name: Rust lint protocol
+        run: cargo clippy -p obsink-protocol --no-deps --features obsink-protocol/testkit
+
+      - name: Rust lint server
+        run: cargo clippy -p obsink-server --no-deps --features obsink-protocol/testkit
+
+      - name: Rust lint cli
+        run: cargo clippy -p obsink --no-deps --features obsink-protocol/testkit
+
+      - name: Rust tests
+        run: cargo test --workspace --features obsink-protocol/testkit
+
+  plugin:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: 0
@@ -75,31 +105,38 @@ jobs:
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
 
-      - name: Rust lint protocol
-        run: cargo clippy -p obsink-protocol --no-deps --features obsink-protocol/testkit
-
-      - name: Rust lint server
-        run: cargo clippy -p obsink-server --no-deps --features obsink-protocol/testkit
-
-      - name: Rust lint cli
-        run: cargo clippy -p obsink --no-deps --features obsink-protocol/testkit
-
       - name: Plugin lint
         working-directory: plugin
         run: npm ci && npm run lint
-
-      - name: Rust tests
-        run: cargo test --workspace --features obsink-protocol/testkit
 
       - name: Build binaries
         run: cargo build --bins --examples
 
       - name: Plugin tests
         working-directory: plugin
-        run: npm ci && npm test
+        run: npm test
+
+  build:
+    needs: version
+    if: needs.version.outputs.RELEASE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build artifacts
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: artifacts
+          build-args: VERSION=${{ needs.version.outputs.VERSION }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
 
   release:
-    needs: [version, test]
+    needs: [version, rust, plugin, build]
     if: needs.version.outputs.RELEASE == 'true'
     runs-on: ubuntu-latest
     env:
@@ -131,7 +168,6 @@ jobs:
           outputs: type=local,dest=dist
           build-args: VERSION=${{ env.VERSION }}
           cache-from: type=gha,scope=release
-          cache-to: type=gha,scope=release,mode=max
 
       - name: Lowercase owner
         run: echo "OWNER_LC=${OWNER,,}" >> "$GITHUB_ENV"
