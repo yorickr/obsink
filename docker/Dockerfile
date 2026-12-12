@@ -10,21 +10,19 @@ COPY Cargo.toml Cargo.lock ./
 COPY protocol/Cargo.toml ./protocol/
 COPY server/Cargo.toml ./server/
 COPY cli/Cargo.toml ./cli/
-RUN mkdir -p protocol/src server/src server/examples cli/src \
+RUN mkdir -p protocol/src server/src cli/src \
     && touch protocol/src/lib.rs cli/src/lib.rs \
     && echo 'fn main() {}' > server/src/main.rs \
-    && echo 'fn main() {}' > server/examples/mock_issuer.rs \
     && echo 'fn main() {}' > cli/src/main.rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    cargo build --release -p obsink-server -p obsink --examples
+    cargo build --release -p obsink-server -p obsink
 ARG VERSION
 COPY protocol/src ./protocol/src
 COPY server/src ./server/src
-COPY server/examples ./server/examples
 COPY cli/src ./cli/src
 RUN sed -i "0,/^version = /s/^version = .*/version = \"$VERSION\"/" server/Cargo.toml cli/Cargo.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    find /src -name '*.rs' -exec touch {} + \
+    find protocol/src server/src cli/src -name '*.rs' -exec touch {} + \
     && mkdir /out \
     && cargo build --release -p obsink-server -p obsink \
     && cp target/release/obsink-server target/release/obsink /out/
