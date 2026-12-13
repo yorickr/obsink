@@ -17,6 +17,8 @@ export interface DocState {
   acked: Uint8Array;
   awareness: awarenessProtocol.Awareness | null;
   ver: number;
+  /** All local edits up to this `ver` are on the server. */
+  sentVer: number;
   pushingDiff: boolean;
 }
 
