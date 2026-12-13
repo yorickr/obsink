@@ -1050,30 +1050,43 @@ export class SyncEngine {
     }
   }
 
+  /** Puts sealed remote bytes into the doc and returns their size. A doc that cannot take them is broken until a snapshot applies. */
+  private applyRemoteBytes(docState: DocState, kind: "update" | "snapshot", data: string): number {
+    let plain: Uint8Array;
+
+    try {
+      plain = this.o.codec.open(kind, docState.id, b64dec(data));
+      YDoc.applyUpdate(docState.ydoc, plain, REMOTE);
+    } catch (error) {
+      this.broken.add(docState.id);
+
+      throw error;
+    }
+
+    if (kind === "snapshot") this.broken.delete(docState.id);
+
+    return plain.length;
+  }
+
   private async applyRemote(match: { t: string; doc: string; seq?: number; upto?: number; data: string }): Promise<void> {
     const fileRecord = this.files.get(match.doc);
 
     if (!fileRecord) return;
 
     const docState = await this.load(match.doc);
-    const kind = match.t === "snapshot" ? "snapshot" : "update";
-    let diskBytes: Uint8Array;
+    let size: number;
 
     try {
-      diskBytes = this.o.codec.open(kind, match.doc, b64dec(match.data));
-      YDoc.applyUpdate(docState.ydoc, diskBytes, REMOTE);
+      size = this.applyRemoteBytes(docState, match.t === "snapshot" ? "snapshot" : "update", match.data);
     } catch (error) {
       this.log("cannot apply", match.doc, error);
-      this.broken.add(match.doc);
       this.emit("error", { path: fileRecord.path, message: `cannot apply ${match.t}: ${(error as Error).message}` });
 
       return;
     }
 
-    if (match.t === "snapshot") this.broken.delete(match.doc);
-
     this.log("remote", fileRecord.path, match.t, match.seq ?? match.upto);
-    this.emit("pull", { path: fileRecord.path, size: diskBytes.length, seq: match.seq ?? match.upto, message: match.t === "snapshot" ? "snapshot" : undefined });
+    this.emit("pull", { path: fileRecord.path, size, seq: match.seq ?? match.upto, message: match.t === "snapshot" ? "snapshot" : undefined });
     this.pullDirty.add(match.doc);
     this.advanceCursor(match);
 
@@ -1412,14 +1425,18 @@ export class SyncEngine {
   /** Moves a file on disk and in the index to `newPath`. */
   async moveRec(fileRecord: FileRec, newPath: string): Promise<void> {
     await this.renameLocal(fileRecord.path, newPath);
+    this.setPath(fileRecord, newPath);
+    await this.putIndex(fileRecord);
+  }
 
+  /** Changes the path of a record. */
+  private setPath(fileRecord: FileRec, path: string): void {
     if (this.byPathKey.get(fileRecord.pathKey) === fileRecord.file) this.byPathKey.delete(fileRecord.pathKey);
 
-    fileRecord.path = newPath;
-    fileRecord.pathKey = this.o.codec.pathKey(newPath);
-    fileRecord.format = formatFor(newPath, fileRecord.type);
+    fileRecord.path = path;
+    fileRecord.pathKey = this.o.codec.pathKey(path);
+    fileRecord.format = formatFor(path, fileRecord.type);
     this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
-    await this.putIndex(fileRecord);
   }
 
   /** Makes the index entry of `id` known, from the server if needed. */
@@ -1440,6 +1457,20 @@ export class SyncEngine {
 
       if (!this.byPathKey.has(this.o.codec.pathKey(cand))) return cand;
     }
+  }
+
+  /** Moves the file at `path` to a free conflict name and logs why. `record` moves the file in the index too. */
+  async moveToConflictCopy(path: string, why: string, to: { doc?: string; other?: string; pending?: boolean; record?: FileRec } = {}): Promise<string> {
+    const alt = this.uniquePath(path);
+    const message = `${why}, renamed from ${path}`;
+
+    this.emit("conflict", { path: alt, message: to.other ? message : `renamed from ${path}`, pending: to.pending });
+    this.audit("conflict", { path: alt, doc: to.doc, other: to.other, message });
+
+    if (to.record) await this.moveRec(to.record, alt);
+    else await this.renameLocal(path, alt);
+
+    return alt;
   }
 
   /** Puts the keys of the file on disk into the shared document. The next reconcile writes the result to disk,
@@ -1803,11 +1834,7 @@ export class SyncEngine {
 
         this.emit("rename", { path: to, message: `from ${fileRecord.path}` });
         this.audit("rename", { path: to, doc: fileRecord.file, message: `from ${fileRecord.path}` });
-        this.byPathKey.delete(fileRecord.pathKey);
-        fileRecord.path = to;
-        fileRecord.pathKey = this.o.codec.pathKey(to);
-        fileRecord.format = formatFor(to, fileRecord.type);
-        this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
+        this.setPath(fileRecord, to);
         await this.putIndex(fileRecord);
       });
     })();
@@ -1897,11 +1924,8 @@ export class SyncEngine {
   }
 
   private async createFoldedName(path: string, type: FileType, format: Format | null): Promise<void> {
-    const alt = this.uniquePath(path);
+    const alt = await this.moveToConflictCopy(path, "name differs only in case");
 
-    this.emit("conflict", { path: alt, message: `renamed from ${path}` });
-    this.audit("conflict", { path: alt, message: `name differs only in case, renamed from ${path}` });
-    await this.renameLocal(path, alt);
     await this.createLocal(alt, type, format);
   }
 
@@ -2129,11 +2153,7 @@ export class SyncEngine {
   private async renameRec(fileRecord: FileRec, file: { path: string; format: Format | null }): Promise<void> {
     this.emit("rename", { path: file.path, message: `from ${fileRecord.path}` });
     this.audit("rename", { path: file.path, doc: fileRecord.file, message: `from ${fileRecord.path}` });
-    this.byPathKey.delete(fileRecord.pathKey);
-    fileRecord.path = file.path;
-    fileRecord.pathKey = this.o.codec.pathKey(file.path);
-    fileRecord.format = formatFor(file.path, fileRecord.type);
-    this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
+    this.setPath(fileRecord, file.path);
     await this.putIndex(fileRecord);
   }
 
@@ -2485,12 +2505,7 @@ export class SyncEngine {
   }
 
   private async moveDiskAside(fileRecord: FileRec): Promise<void> {
-    const alt = this.uniquePath(fileRecord.path);
-
-    this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}` });
-    this.audit("conflict", { path: alt, doc: fileRecord.file, message: `disk copy differs from the synced file, renamed from ${fileRecord.path}` });
-    await this.renameLocal(fileRecord.path, alt);
-    this.debounceLocal(alt);
+    this.debounceLocal(await this.moveToConflictCopy(fileRecord.path, "disk copy differs from the synced file", { doc: fileRecord.file }));
   }
 
   /** Writes the doc text to disk when it differs. Returns false when the reconcile must end here. */
@@ -2900,7 +2915,7 @@ export class SyncEngine {
 
       if (!newest) throw new Error("the server has no copy of this file any more");
 
-      blobBytes = await this.blobs.fetchBlobVersion(file, newest.blob);
+      blobBytes = await this.blobs.fetchBlob(file, newest.blob);
       blob = newest.blob;
     }
 
@@ -2909,14 +2924,8 @@ export class SyncEngine {
 
       if (!cur.deleted) return;
 
-      if (this.byPathKey.has(this.o.codec.pathKey(cur.path))) {
-        cur.path = this.uniquePath(cur.path);
-        cur.pathKey = this.o.codec.pathKey(cur.path);
-      }
-
       cur.deleted = false;
-      cur.format = formatFor(cur.path, cur.type);
-      this.byPathKey.set(cur.pathKey, cur.file);
+      this.setPath(cur, this.byPathKey.has(this.o.codec.pathKey(cur.path)) ? this.uniquePath(cur.path) : cur.path);
 
       if (blobBytes) {
         cur.blob = blob;

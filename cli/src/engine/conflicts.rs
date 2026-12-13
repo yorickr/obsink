@@ -34,23 +34,7 @@ impl Engine {
     }
 
     pub(super) async fn keep_both(&mut self, cur: &Rec, other_file_id: &str) -> Result<()> {
-        let new_path = self.unique_path(&cur.path);
-        info_msg(format_args!("path conflict: keeping both files"));
-        debug_msg(format_args!("conflict rename {} to {new_path}", cur.path));
-        self.audit(
-            AuditKind::Conflict,
-            Fields {
-                path: Some(new_path.clone()),
-                doc: Some(cur.file.clone()),
-                other: Some(other_file_id.to_string()),
-                message: Some(format!(
-                    "same path as another file, renamed from {}",
-                    cur.path
-                )),
-                ..Fields::default()
-            },
-        );
-        self.move_rec(&cur.file, &new_path).await?;
+        self.move_to_conflict_copy(cur, "same path as another file", Some(other_file_id)).await?;
         if cur.ftype != FileType::Blob {
             self.store.add_conflict(&cur.file, other_file_id, &cur.path)?;
         }

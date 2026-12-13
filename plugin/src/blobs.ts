@@ -109,11 +109,7 @@ export class BlobSync {
     if (!fileRecord.blob) return null;
 
     try {
-      const sealed = await this.engine.api.getBlob(fileRecord.blob);
-
-      if ((await sha256Hex(sealed)) !== fileRecord.blob) throw new Error("blob hash mismatch");
-
-      return this.engine.o.codec.open("blob", fileRecord.file, sealed);
+      return await this.fetchBlob(fileRecord.file, fileRecord.blob);
     } catch (error) {
       this.engine.log(DOWNLOAD_FAILED, fileRecord.path, error);
       this.downloadErrors.set(fileRecord.file, (error as Error).message);
@@ -221,11 +217,8 @@ export class BlobSync {
 
   /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `fileRecord`. */
   async keepBlobCopy(fileRecord: FileRec): Promise<void> {
-    const alt = this.engine.uniquePath(fileRecord.path);
+    const alt = await this.engine.moveToConflictCopy(fileRecord.path, "attachment changed on both sides", { doc: fileRecord.file, pending: true });
 
-    this.engine.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}`, pending: true });
-    this.engine.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment changed on both sides, renamed from ${fileRecord.path}` });
-    await this.engine.renameLocal(fileRecord.path, alt);
     this.markBlobPending(fileRecord.file, false);
     this.engine.keptAfterDelete.add(alt);
     const classified = await this.engine.classifyPath(alt);
@@ -273,12 +266,7 @@ export class BlobSync {
       return;
     }
 
-    const alt = this.engine.uniquePath(fileRecord.path);
-
-    this.engine.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}` });
-    this.engine.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment differs from the synced file, renamed from ${fileRecord.path}` });
-    await this.engine.renameLocal(fileRecord.path, alt);
-    this.engine.debounceLocal(alt);
+    this.engine.debounceLocal(await this.engine.moveToConflictCopy(fileRecord.path, "attachment differs from the synced file", { doc: fileRecord.file }));
     await this.writeBlobLocal(fileRecord, remote);
   }
 
@@ -350,7 +338,7 @@ export class BlobSync {
     return (await this.blobVersionList(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
   }
 
-  async fetchBlobVersion(file: string, blobHash: string): Promise<Uint8Array> {
+  async fetchBlob(file: string, blobHash: string): Promise<Uint8Array> {
     const sealed = await this.engine.api.getBlob(blobHash);
 
     if ((await sha256Hex(sealed)) !== blobHash) throw new Error("blob hash mismatch");
@@ -367,7 +355,7 @@ export class BlobSync {
 
     if (!blobVersion) throw new Error("version is gone");
 
-    const blobBytes = await this.fetchBlobVersion(fileRecord.file, blobVersion.blob);
+    const blobBytes = await this.fetchBlob(fileRecord.file, blobVersion.blob);
 
     // A blob from before the file became a doc goes to disk as a local edit.
     if (isDocType(fileRecord.type)) {
