@@ -258,6 +258,8 @@ export class SyncEngine {
   private indexRev = 0;
   /** Live index entries that wait behind a delete. */
   private liveBatch: any[] = [];
+  /** Live local deletes that wait, so that the mass delete check sees them together. */
+  private localDeletes = new Map<string, FileRec>();
   /** The rev of the first entry that failed to apply on this connection. */
   private failedRev = Infinity;
   /** True when this connection applied an index pull, so a live entry leaves no gap before it. */
@@ -616,6 +618,7 @@ export class SyncEngine {
     for (const timer of this.timers.values()) clearTimeout(timer);
 
     this.timers.clear();
+    this.localDeletes.clear();
   }
 
   reconnectNow(): void {
@@ -1882,7 +1885,24 @@ export class SyncEngine {
 
     const fileRecord = this.recByPath(path);
 
-    if (fileRecord && !fileRecord.deleted) this.background("delete " + path, this.lock(fileRecord.file, async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord)))));
+    if (!fileRecord || fileRecord.deleted) return;
+
+    this.localDeletes.set(fileRecord.file, fileRecord);
+    this.startTimer("local-deletes", LIVE_DELETE_WAIT_MS, () => this.background("deletes", this.sendLocalDeletes()));
+  }
+
+  private async sendLocalDeletes(): Promise<void> {
+    this.timers.delete("local-deletes");
+    const waiting = [...this.localDeletes.values()];
+    const synced: FileRec[] = [];
+
+    for (const fileRecord of waiting) if (!fileRecord.deleted && !(await this.o.fs.stat(fileRecord.path)) && !this.skipExcluded(fileRecord)) synced.push(fileRecord);
+
+    if (!(await this.massGuard(synced.length, "local deletes"))) return;
+
+    for (const fileRecord of waiting) this.localDeletes.delete(fileRecord.file);
+
+    for (const fileRecord of synced) await this.lock(fileRecord.file, () => this.localDeleted(fileRecord));
   }
 
   /** True for a file whose local delete does not reach the other devices: a path that does not sync here, or a
@@ -1975,6 +1995,9 @@ export class SyncEngine {
   /** A change at a path that no live record names. */
   private async localFound(path: string, classified: { type: FileType; format: Format | null }): Promise<void> {
     if (!this.active()) return;
+
+    // A new file can be the other half of a move, so the waiting deletes go first.
+    if (this.localDeletes.size) return this.debounceLocal(path);
 
     const fileRecord = this.recByPath(path);
 
@@ -2359,7 +2382,7 @@ export class SyncEngine {
   reconcile(id: string): Promise<void> {
     return this.lock(id, async () => {
       try {
-        await this.reconcileInner(id);
+        if (!(await this.awaitsDelete(id))) await this.reconcileInner(id);
       } catch (error) {
         this.fileFailed(id, error as Error);
       }
@@ -2472,6 +2495,19 @@ export class SyncEngine {
     const target = docState.ver > 0 ? await this.conversion(fileRecord) : null;
 
     if (target) await this.convertType(fileRecord, target);
+  }
+
+  /** True for a deleted file whose delete waits for the mass delete check. A file that came back does not wait. */
+  private async awaitsDelete(id: string): Promise<boolean> {
+    const fileRecord = this.localDeletes.get(id);
+
+    if (!fileRecord) return false;
+
+    if (!(await this.o.fs.stat(fileRecord.path))) return true;
+
+    this.localDeletes.delete(id);
+
+    return false;
   }
 
   /** The editor of a bound note writes the disk, and the binding put each of its texts in the doc. So the disk text is known. */
