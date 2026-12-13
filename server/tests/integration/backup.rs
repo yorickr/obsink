@@ -64,3 +64,23 @@ async fn backup_opens_and_matches() {
     let mut db = open_db(fresh.path().join("sync.db"));
     assert_eq!(int(&mut db, "SELECT count(*) AS value FROM files"), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_backup_keeps_the_previous_one() {
+    let s = start();
+    let dest = tempfile::tempdir().unwrap();
+    let d = dest.path().to_str().unwrap();
+    assert!(s.admin(&["backup", d]).status.success());
+    let before = std::fs::read(dest.path().join("sync.db")).unwrap();
+
+    // A file size limit makes the next write of the database fail, like a full disk.
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 64; exec \"$0\" backup \"$1\"", BIN, d])
+        .env("OBSINK_DATA", s.data.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot back up database"), "{out:?}");
+    assert_eq!(std::fs::read(dest.path().join("sync.db")).unwrap(), before);
+}

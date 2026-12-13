@@ -226,14 +226,15 @@ impl Db {
     }
 
     pub fn backup_to(&self, dest: &Path) -> Result<(), Error> {
-        let file = dest.join("sync.db");
-        let _ = std::fs::remove_file(&file);
+        let tmp = dest.join("sync.db.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        diesel::sql_query("VACUUM INTO ?")
+            .bind::<Text, _>(tmp.to_string_lossy())
+            .execute(&mut *self.c())?;
+        std::fs::File::open(&tmp)?.sync_all()?;
         let _ = std::fs::remove_file(dest.join("sync.db-wal"));
         let _ = std::fs::remove_file(dest.join("sync.db-shm"));
-        diesel::sql_query("VACUUM INTO ?")
-            .bind::<Text, _>(file.to_string_lossy())
-            .execute(&mut *self.c())?;
-        std::fs::File::open(&file)?.sync_all()?;
+        std::fs::rename(&tmp, dest.join("sync.db"))?;
         Ok(())
     }
 
