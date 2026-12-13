@@ -260,6 +260,10 @@ export class SyncEngine {
   private liveBatch: any[] = [];
   /** The rev of the first entry that failed to apply on this connection. */
   private failedRev = Infinity;
+  /** True when this connection applied an index pull, so a live entry leaves no gap before it. */
+  private indexCaughtUp = false;
+  /** Revs of own confirmed changes that the saved index rev did not reach yet. */
+  private ownRevs = new Set<number>();
   private readyRev: number | null = null;
   private readyEpoch: string | null = null;
   private epoch = 0;
@@ -861,26 +865,34 @@ export class SyncEngine {
     this.background(what, this.inbox);
   }
 
-  /** The index revision never passes a live entry that waits or a failed one, so a restart pulls it again. */
+  /** The index revision never passes a live entry that waits or a failed one, so a restart pulls it again.
+   *  It moves through an own change only when it reached the rev before it. */
   private async bumpIndexRev(rev: number): Promise<void> {
-    this.indexRev = Math.max(this.indexRev, Math.min(rev, this.failedRev - 1, ...this.liveBatch.map((entry) => entry.rev - 1)));
+    let next = Math.max(this.indexRev, rev);
+
+    while (this.ownRevs.has(next + 1)) next++;
+
+    this.indexRev = Math.max(this.indexRev, Math.min(next, this.failedRev - 1, ...this.liveBatch.map((entry) => entry.rev - 1)));
     await this.o.kv.set(META.INDEX_REV, this.indexRev);
   }
 
   private async onIndex(indexMessage: ServerMsgOf<"index">): Promise<void> {
-    if (await this.applyIndex(indexMessage.entries, indexMessage.rev)) this.state.conn.indexWaiters.shift()?.(true);
+    if (!(await this.applyIndex(indexMessage.entries, indexMessage.rev, true))) return;
+
+    this.indexCaughtUp = true;
+    this.state.conn.indexWaiters.shift()?.(true);
   }
 
   /** A live delete waits for the next ones, so that the mass delete check sees them together. */
   private async onIndexEntry(entry: any): Promise<void> {
-    if (!this.liveBatch.length && !this.deletesLive(entry)) return void (await this.applyIndex([entry], entry.rev));
+    if (!this.liveBatch.length && !this.deletesLive(entry)) return void (await this.applyIndex([entry], entry.rev, this.indexCaughtUp));
 
     this.liveBatch.push(entry);
-    this.startTimer("live-deletes", LIVE_DELETE_WAIT_MS, () => this.queueInbox("live deletes", async () => void (await this.applyIndex([], 0))));
+    this.startTimer("live-deletes", LIVE_DELETE_WAIT_MS, () => this.queueInbox("live deletes", async () => void (await this.applyIndex([], 0, this.indexCaughtUp))));
   }
 
-  /** Applies the waiting live entries, then `entries`. Returns false when the user refused the deletes. */
-  private async applyIndex(entries: any[], rev: number): Promise<boolean> {
+  /** Applies the waiting live entries, then `entries`. The saved index rev moves only when `gapless`. Returns false when the user refused the deletes. */
+  private async applyIndex(entries: any[], rev: number, gapless: boolean): Promise<boolean> {
     const held = this.liveBatch.length;
     const pulled = new Set(entries.map((entry) => entry.file));
     const all = [...this.liveBatch.filter((entry) => !pulled.has(entry.file)), ...entries];
@@ -893,13 +905,15 @@ export class SyncEngine {
       } catch (error) {
         const message = "index entry failed: " + (error as Error).message;
 
+        this.failedRev = Math.min(this.failedRev, entry.rev);
         this.log(message);
         this.emit("error", { path: this.pathOf(entry.file), message });
       }
     }
 
     this.liveBatch.splice(0, held);
-    await this.bumpIndexRev(Math.max(rev, ...all.map((entry) => entry.rev)));
+
+    if (gapless) await this.bumpIndexRev(Math.max(rev, ...all.map((entry) => entry.rev)));
 
     return true;
   }
@@ -1189,6 +1203,8 @@ export class SyncEngine {
     const alive = () => epoch === this.epoch && !this.stopped;
 
     this.failedRev = Infinity;
+    this.indexCaughtUp = false;
+    this.ownRevs.clear();
     this.begin();
 
     try {
@@ -1297,7 +1313,9 @@ export class SyncEngine {
       await this.state.saveRec(cur);
     }
 
-    await this.bumpIndexRev(ackRev);
+    this.ownRevs.add(ackRev);
+    await this.bumpIndexRev(this.indexRev);
+
     const plugin = this.bundles.pluginFile(fileRecord.path);
 
     if (plugin?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set(PREFIX.PREV_REV + plugin.id, ackRev);
