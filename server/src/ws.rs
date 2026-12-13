@@ -504,29 +504,11 @@ mod tests {
     use tungstenite::error::CapacityError;
 
     #[test]
-    fn is_oversize_for_a_message_too_long_error() {
-        let error = tungstenite::Error::Capacity(CapacityError::MessageTooLong {
-            size: 2,
-            max_size: 1,
-        });
-        assert!(is_oversize_error(axum::Error::new(error)));
-    }
-
-    #[test]
-    fn is_oversize_not_for_another_capacity_error() {
-        let error = tungstenite::Error::Capacity(CapacityError::TooManyHeaders);
-        assert!(!is_oversize_error(axum::Error::new(error)));
-    }
-
-    #[test]
-    fn is_oversize_not_for_a_closed_connection() {
-        let error = tungstenite::Error::ConnectionClosed;
-        assert!(!is_oversize_error(axum::Error::new(error)));
-    }
-
-    #[test]
-    fn is_oversize_not_for_an_io_error_with_limit_text() {
-        let error = std::io::Error::other("frame limit reached");
-        assert!(!is_oversize_error(axum::Error::new(error)));
+    fn oversize_is_only_a_message_that_is_too_long() {
+        let too_long = tungstenite::Error::Capacity(CapacityError::MessageTooLong { size: 2, max_size: 1 });
+        assert!(is_oversize_error(axum::Error::new(too_long)));
+        assert!(!is_oversize_error(axum::Error::new(tungstenite::Error::Capacity(CapacityError::TooManyHeaders))));
+        assert!(!is_oversize_error(axum::Error::new(tungstenite::Error::ConnectionClosed)));
+        assert!(!is_oversize_error(axum::Error::new(std::io::Error::other("frame limit reached"))));
     }
 }

@@ -324,10 +324,6 @@ export class SyncEngine {
     return this.state.byPathKey;
   }
 
-  get apiClient(): Api {
-    return this.api;
-  }
-
   get connected(): boolean {
     return this.transport.connected;
   }
