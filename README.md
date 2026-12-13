@@ -37,7 +37,7 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
 
 The status bar shows: connected, syncing, syncing N files, N unsynced, synced HH:MM, paused, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
-The plugin asks before it deletes many files in one step. The thresholds are the `massDelete` keys in `obsink-settings.json`. The "Synced settings" section of the plugin shows them (defaults: more than 20 files, or more than 5 files and more than 25%). This holds for deletes it found on disk and for deletes from the server. If you refuse, the status shows "error: stopped: mass delete" and sync stops. To continue, run Pause sync, then Resume sync, or restart Obsidian.
+The plugin asks before it deletes many files in one step. The thresholds are the `massDelete` keys in `obsink-settings.json`. The "Synced settings" section of the plugin shows them (defaults: more than 20 files, or more than 5 files and more than 25%). This holds for deletes it found on disk and for deletes from the server. Deletes that arrive while connected count together when less than half a second is between them. If you refuse, the status shows "error: stopped: mass delete" and sync stops. To continue, run Pause sync, then Resume sync, or restart Obsidian.
 
 Other controls:
 
@@ -120,6 +120,7 @@ One invalid key makes the whole file invalid. The device then keeps the last val
 - Delete cost: a note keeps its newest `OBSINK_SNAPSHOT_RETENTION` snapshots on the server, also after the file is deleted. A blob keeps its old versions for `OBSINK_BLOB_RETENTION_DAYS` days.
 - Plugin: the command "Restore a deleted file" brings back a deleted file. The command "Restore file to an earlier version" restores a note snapshot or, for an attachment, an older blob.
 - CLI: `obsink history <path>` lists the blob versions and note snapshots of a file. `obsink restore <path> --version <rev>` restores one of them. `obsink restore <path> --deleted` restores a deleted file. When several deleted files have the same path, it lists their IDs and stops.
+- The CLI stops when it cannot read a folder of the vault. Only a file that is not there counts as deleted.
 - The CLI deletes a file on disk at once and for good. There is no local trash. Recover it from the server with the commands above.
 - Backup: `obsink-server backup <dest>` writes `<dest>/sync.db` and copies new blob files to `<dest>/blobs`. It is safe while the server runs. Run it again to update the backup.
 
