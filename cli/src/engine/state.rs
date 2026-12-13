@@ -12,6 +12,8 @@ struct FileState {
     /// A collision is not decided yet, so this file is not reconciled.
     held: bool,
     collision_since: Option<Instant>,
+    /// The other file of a collision that is not decided yet.
+    collision_other: Option<String>,
     reconcile_at: Option<Instant>,
     /// A delete that waits for the new name of a rename.
     parked: Option<Parked>,
@@ -100,7 +102,20 @@ impl Files {
     }
 
     pub(super) fn end_collision_wait(&mut self, id: &str) {
-        self.entry(id).collision_since = None;
+        let state = self.entry(id);
+        state.collision_since = None;
+        state.collision_other = None;
+    }
+
+    pub(super) fn await_collision(&mut self, id: &str, other: &str) {
+        self.entry(id).collision_other = Some(other.to_string());
+    }
+
+    pub(super) fn waiting_collisions(&self) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .filter_map(|(id, state)| Some((id.clone(), state.collision_other.clone()?)))
+            .collect()
     }
 
     /// Schedules a reconcile. An earlier time stays.

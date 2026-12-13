@@ -1338,3 +1338,43 @@ fn a_note_in_a_frame_over_16_mib_reaches_the_other_device() {
     let _ = pull.wait();
     assert!(b.read("big.md").as_deref() == Some(note.as_str()), "B did not get big.md");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failed_send_waits_for_the_next_connection() {
+    let (mut s, mut a, b) = pair();
+    a.start();
+    let blobs = s.data.path().join("blobs");
+    set_writable(&blobs, false);
+    a.write("p.png", "not sent yet");
+    a.wait_log("blob upload deferred", T);
+    set_writable(&blobs, true);
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 0, "sent without a new connection");
+    s.stop();
+    s.restart();
+    wait_for("the upload", T, || std::fs::read_dir(&blobs).unwrap().count() == 1);
+    a.stop();
+    b.once();
+    b.expect_file("p.png", "not sent yet");
+}
+
+#[cfg(unix)]
+#[test]
+fn once_exits_when_a_send_fails() {
+    let (s, a, b) = pair();
+    a.once();
+    let blobs = s.data.path().join("blobs");
+    set_writable(&blobs, false);
+    a.write("p.png", "not sent yet");
+    let mut run = a.once_cmd(&[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait_for("the exit", T, || run.try_wait().unwrap().is_some());
+    let status = run.try_wait().unwrap();
+    let _ = run.kill();
+    let _ = run.wait();
+    set_writable(&blobs, true);
+    assert!(status.is_some_and(|status| !status.success()), "{status:?}");
+    a.once();
+    b.once();
+    b.expect_file("p.png", "not sent yet");
+}

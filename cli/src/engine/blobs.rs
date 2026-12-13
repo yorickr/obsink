@@ -231,7 +231,7 @@ impl Engine {
                 self.files.end_upload(&file);
                 tracing::warn!("blob upload deferred: {error}");
                 self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
-                self.retry_at = Instant::now() + PENDING_RETRY;
+                self.send_failed = true;
                 Ok(())
             }
             BlobDone::Downloaded {
