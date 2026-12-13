@@ -16,6 +16,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+/// The default of `OBSINK_MAX_FRAME_MIB` on the server.
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn b64e(raw_bytes: &[u8]) -> String {
     B64.encode(raw_bytes)
@@ -421,7 +425,15 @@ async fn connect_and_auth(
     };
     let (mut ws, _) = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        tokio_tungstenite::connect_async(url),
+        tokio_tungstenite::connect_async_with_config(
+            url,
+            Some(
+                WebSocketConfig::default()
+                    .max_frame_size(Some(MAX_FRAME_BYTES))
+                    .max_message_size(Some(MAX_FRAME_BYTES)),
+            ),
+            false,
+        ),
     )
     .await
     .map_err(|_| anyhow!("connect timed out"))??;
