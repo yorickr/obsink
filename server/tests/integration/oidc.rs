@@ -52,6 +52,19 @@ async fn oidc_login(s: &Server, token: &str) -> reqwest::Response {
 }
 
 #[tokio::test]
+async fn a_revoked_oidc_device_cannot_log_in_again() {
+    let iss = mock_issuer();
+    let s = oidc_server(&iss);
+    let token = iss.mint(json!({})).await;
+    assert_eq!(oidc_login(&s, &token).await.status(), 200);
+    let id = format!("oidc:{OIDC_DEV}");
+    assert!(s.admin(&["devices", "revoke", &id]).status.success());
+    assert_eq!(oidc_login(&s, &token).await.status(), 401);
+    let out = String::from_utf8(s.admin(&["devices", "list"]).stdout).unwrap();
+    assert!(!out.contains(&id), "{out}");
+}
+
+#[tokio::test]
 async fn oidc_login_checks_the_token() {
     let iss = mock_issuer();
     let s = oidc_server(&iss);

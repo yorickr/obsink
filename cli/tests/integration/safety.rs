@@ -1,5 +1,6 @@
 use super::common::*;
 use std::process::Stdio;
+use std::time::Duration;
 
 #[test]
 fn mass_delete_guard_stops_and_allow_flag_goes_through() {
@@ -616,4 +617,42 @@ fn mass_delete_thresholds_come_from_settings_file() {
     assert_eq!(a.once_status(&[]).code(), Some(1), "4 deletes are more than fileCount 3");
     a.write(SETTINGS, r#"{"massDelete":{"fileCount":4}}"#);
     assert!(a.once_status(&[]).success());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_is_not_a_delete() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_s, a, b) = pair();
+    a.write("sub/note.md", "note\n");
+    a.write("sub/pic.png", "picture");
+    a.write("keep.md", "keep\n");
+    a.once();
+    let mode = |bits| std::fs::set_permissions(a.path("sub"), std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    let st = a.once_status(&[]);
+    mode(0o755);
+    assert_eq!(st.code(), Some(1), "the scan must stop");
+    b.once();
+    assert_eq!(b.files().len(), 3, "nothing is deleted on the other device");
+}
+
+#[test]
+fn live_remote_mass_delete_stops_a_running_sync() {
+    let (_s, a, mut b) = pair();
+    for i in 0..30 {
+        a.write(&format!("n/{i:02}.md"), format!("note {i}\n"));
+    }
+    a.write("keep.md", "keep\n");
+    a.once();
+    b.start();
+    b.wait_contains("n/29.md", "note 29");
+    b.wait_log("initial sync done", Duration::from_secs(20));
+    for i in 0..30 {
+        std::fs::remove_file(a.path(&format!("n/{i:02}.md"))).unwrap();
+    }
+    assert!(a.once_status(&["--allow-mass-delete"]).success());
+    b.wait_log("would be deleted", Duration::from_secs(20));
+    assert_eq!(b.stop().and_then(|status| status.code()), Some(1));
+    assert_eq!(b.files().len(), 31);
 }

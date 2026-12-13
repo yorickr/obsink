@@ -36,6 +36,8 @@ const RECONCILE_DEBOUNCE_MS = 60;
 const NEW_DOC_RECONCILE_MS = 1500;
 const COLLISION_RETRY_SLACK_MS = 50;
 const BUNDLE_DEBOUNCE_MS = 300;
+/** Live deletes within this time of each other are checked as one batch. */
+const LIVE_DELETE_WAIT_MS = 500;
 const COMPACT_WAIT_POLL_MS = 10;
 
 export type Status = "connected" | "syncing" | "offline" | "error" | "paused";
@@ -288,6 +290,8 @@ export class SyncEngine {
   private undecided = new Map<string, string>();
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
+  /** Live index entries that wait behind a delete. */
+  private liveBatch: any[] = [];
   private readyRev: number | null = null;
   private readyEpoch: string | null = null;
   private epoch = 0;
@@ -972,12 +976,37 @@ export class SyncEngine {
   }
 
   private async onIndex(indexMessage: ServerMsgOf<"index">): Promise<void> {
-    if (!(await this.allowRemoteDeletes(indexMessage.entries))) return;
+    if (await this.applyIndex(indexMessage.entries, indexMessage.rev)) this.indexWaiters.shift()?.(true);
+  }
 
-    for (const entry of indexMessage.entries) await this.applyEntry(entry);
+  /** A live delete waits for the next ones, so that the mass delete check sees them together. */
+  private async onIndexEntry(entry: any): Promise<void> {
+    if (!this.liveBatch.length && !this.deletesLive(entry)) return void (await this.applyIndex([entry], entry.rev));
 
-    await this.bumpIndexRev(indexMessage.rev);
-    this.indexWaiters.shift()?.(true);
+    this.liveBatch.push(entry);
+    this.startTimer("live-deletes", LIVE_DELETE_WAIT_MS, () => this.queueInbox("live deletes", async () => void (await this.applyIndex([], 0))));
+  }
+
+  /** Applies the waiting live entries, then `entries`. Returns false when the user refused the deletes. */
+  private async applyIndex(entries: any[], rev: number): Promise<boolean> {
+    const all = [...this.liveBatch.splice(0), ...entries];
+
+    if (!(await this.allowRemoteDeletes(all))) return false;
+
+    for (const entry of all) {
+      try {
+        await this.applyEntry(entry);
+      } catch (error) {
+        const message = "index entry failed: " + (error as Error).message;
+
+        this.log(message);
+        this.emit("error", { path: this.pathOf(entry.file), message });
+      }
+    }
+
+    await this.bumpIndexRev(Math.max(rev, ...all.map((entry) => entry.rev)));
+
+    return true;
   }
 
   /** Asks for the index. Resolves with false when no answer will come. */
@@ -999,8 +1028,7 @@ export class SyncEngine {
         await this.onIndex(serverMessage);
         break;
       case "index_entry":
-        await this.applyEntry(serverMessage.entry);
-        await this.bumpIndexRev(serverMessage.entry.rev!);
+        await this.onIndexEntry(serverMessage.entry);
         break;
       case "update":
       case "snapshot":
@@ -1284,11 +1312,7 @@ export class SyncEngine {
     for (let i = 0; i < recs.length && alive(); i += batch) {
       await Promise.all(recs.slice(i, i + batch).map((fileRecord) => this.pull(fileRecord.file)));
     }
-
-    await this.afterPullAll();
   }
-
-  protected async afterPullAll(): Promise<void> {}
 
   // ---------- index ----------
 
@@ -1801,15 +1825,13 @@ export class SyncEngine {
   }
 
   private async allowRemoteDeletes(entries: any[]): Promise<boolean> {
-    let count = 0;
+    return this.massGuard(entries.filter((entry) => this.deletesLive(entry)).length, "remote deletes");
+  }
 
-    for (const entry of entries) {
-      const old = this.files.get(entry.file);
+  private deletesLive(entry: any): boolean {
+    const old = this.files.get(entry.file);
 
-      if (entry.deleted && old && !old.deleted && entry.rev > old.rev && this.synced(old.path)) count++;
-    }
-
-    return this.massGuard(count, "remote deletes");
+    return !!entry.deleted && !!old && !old.deleted && entry.rev > old.rev && this.synced(old.path);
   }
 
   /** Decrypts an index entry into a record. Returns null when the entry cannot be read. */
@@ -3132,8 +3154,8 @@ export class SyncEngine {
   private async writeBlobLocal(fileRecord: FileRec, blobBytes: Uint8Array): Promise<void> {
     const plain = await sha256Hex(blobBytes);
 
-    this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
     await this.o.fs.writeBinary(fileRecord.path, blobBytes);
+    this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
     const fileStat = await this.o.fs.stat(fileRecord.path);
 
     if (fileStat) this.setStat(fileRecord.file, fileStat);

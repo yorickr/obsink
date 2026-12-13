@@ -29,7 +29,7 @@ A device logs in with one of two methods and gets a session. A server enables on
 
 - Session: 32 random bytes, lowercase hex. The server keeps sessions in memory only: `session -> {device, method, expires}`. A restart drops all sessions. Clients then log in again.
 - Lifetime: `OBSINK_SESSION_TTL_SECS` (default 3600). `expires` is a Unix time in seconds.
-- A session is valid only while its device row exists. A revoked device loses its sessions at its next request.
+- A session is valid only while its device is not revoked. A revoked device loses its sessions at its next request, and cannot log in again. The body limit of every route but `PUT /blob/<hash>` is 64 KiB (`413`).
 - There is no long-lived device token.
 
 ### Method `device_key`
@@ -60,7 +60,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 
 - `GET /health` -> `200 ok`.
 - `GET /auth/config` -> `{"methods": ["device_key", "oidc"], "oidc": {"issuer", "client_id", "scopes"} | null}`. Only enabled methods are listed.
-- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `403` for a wrong or expired code. `404` when `device_key` is off. The code is one-time and valid for `OBSINK_PAIRING_TTL_SECS` (default 900 s). After `OBSINK_PAIR_MAX_FAILS` wrong codes (default 10) the server clears all codes (`429`). The server prints a fresh code at start and via `obsink-server pairing-code`.
+- `POST /pair` body `{"code": string, "name": string, "pubkey": b64}` -> `{"device_id"}`. `400` for a bad public key. `403` for a wrong or expired code. `404` when `device_key` is off. The code is one-time and valid for `OBSINK_PAIRING_TTL_SECS` (default 900 s). The server prints a fresh code at start and via `obsink-server pairing-code`.
 - `POST /auth/challenge` body `{"device_id"}` -> `{"nonce": b64}`. `404` when `device_key` is off.
 - `POST /auth/login` body `{"method": "device_key", "device_id", "nonce", "sig"}` or `{"method": "oidc", "access_token", "device_id", "name"}` -> `{"session", "expires"}`, or `401`.
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.

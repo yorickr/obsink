@@ -217,6 +217,8 @@ const SAFETY_SCAN: Duration = Duration::from_secs(30);
 const NEW_DOC_DELAY: Duration = Duration::from_millis(1500);
 const TAG_TTL: Duration = SELF_WRITE_TTL;
 const TICK: Duration = Duration::from_millis(250);
+/// Live deletes within this time of each other are checked as one batch.
+const LIVE_DELETE_WAIT: Duration = Duration::from_millis(500);
 const CONN_CLOSE_WAIT: Duration = Duration::from_secs(2);
 const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(60);
 const UNSETTLED_RECONCILE: Duration = Duration::from_millis(100);
@@ -268,6 +270,9 @@ pub struct Engine {
     tags: HashMap<String, Tag>,
     sched: HashMap<String, Instant>,
     parked: Vec<Parked>,
+    /// Live index entries that wait behind a delete, and when to apply them.
+    live_batch: Vec<Entry>,
+    live_due: Instant,
     blob_inflight: HashSet<String>,
     collision_hold: HashSet<String>,
     kept_after_delete: HashSet<String>,
@@ -299,6 +304,15 @@ fn load_client_id(store: &Store) -> Result<u64> {
     let client = (rand::random::<u32>() as u64).max(1);
     store.meta_set(keys::CLIENT_ID, &client.to_string())?;
     Ok(client)
+}
+
+fn load_enrolled_ms(store: &Store, first_run: bool) -> Result<Option<i64>> {
+    if first_run && store.meta_get(keys::ENROLLED_AT)?.is_none() {
+        store.meta_set(keys::ENROLLED_AT, &now_ms().to_string())?;
+    }
+    Ok(store
+        .meta_get(keys::ENROLLED_AT)?
+        .and_then(|value| value.parse::<i64>().ok()))
 }
 
 struct Channels {
@@ -435,12 +449,7 @@ impl Engine {
         let store = Store::open(&config.state_db)?;
         let client_id = load_client_id(&store)?;
         let first_run = store.meta_get(keys::INITIALIZED)?.is_none();
-        if first_run && store.meta_get(keys::ENROLLED_AT)?.is_none() {
-            store.meta_set(keys::ENROLLED_AT, &now_ms().to_string())?;
-        }
-        let enrolled_ms = store
-            .meta_get(keys::ENROLLED_AT)?
-            .and_then(|value| value.parse::<i64>().ok());
+        let enrolled_ms = load_enrolled_ms(&store, first_run)?;
         let (files, by_key) = load_files(&store)?;
         let pending_idx: HashSet<String> = store.pending(keys::PENDING_INDEX_PUT)?.into_iter().collect();
         let index_rev = store.meta_int(keys::INDEX_REV)?;
@@ -464,6 +473,8 @@ impl Engine {
             tags: HashMap::new(),
             sched: HashMap::new(),
             parked: Vec::new(),
+            live_batch: Vec::new(),
+            live_due: Instant::now(),
             blob_inflight: HashSet::new(),
             collision_hold: HashSet::new(),
             kept_after_delete: HashSet::new(),
@@ -546,7 +557,7 @@ impl Engine {
 
     /// Classifies a file on disk by its path and size.
     fn classify_local(&self, path: &str) -> Option<Classified> {
-        let size = self.root.stat(path).map_or(0, |found| found.size);
+        let size = self.root.stat(path).ok().flatten().map_or(0, |found| found.size);
         classify_sized(path, size, &self.rules)
     }
 
@@ -647,6 +658,7 @@ impl Engine {
             && !self.allowlist_due()
             && self.sched.is_empty()
             && self.parked.is_empty()
+            && self.live_batch.is_empty()
             && self.blob_inflight.is_empty()
             && self.pending_idx.is_empty()
             && self
@@ -745,11 +757,31 @@ impl Engine {
         Ok(())
     }
 
+    async fn apply_live_batch(&mut self) -> Result<()> {
+        let entries = std::mem::take(&mut self.live_batch);
+        self.guard_remote_deletes(&entries)?;
+        for entry in &entries {
+            match self.on_index_entry(entry).await {
+                Err(error) if is_fatal(&error) => return Err(error),
+                Err(error) => tracing::warn!("index entry failed: {error:#}"),
+                Ok(()) => {}
+            }
+        }
+        Ok(())
+    }
+
     async fn on_server(&mut self, server_message: ServerMsg) -> Result<()> {
         match server_message {
             ServerMsg::Update { doc, seq, data } => self.on_update(&doc, seq, &data).await?,
             ServerMsg::Snapshot { doc, upto, data } => self.on_snapshot(&doc, upto, &data)?,
-            ServerMsg::IndexEntry { entry } => self.on_index_entry(&entry).await?,
+            // A delete waits for the next ones, so that the mass delete check sees them together.
+            ServerMsg::IndexEntry { entry } if self.live_batch.is_empty() && !self.deletes_live(&entry) => {
+                self.on_index_entry(&entry).await?
+            }
+            ServerMsg::IndexEntry { entry } => {
+                self.live_batch.push(entry);
+                self.live_due = Instant::now() + LIVE_DELETE_WAIT;
+            }
             ServerMsg::Error { message, .. } => {
                 tracing::warn!("server error: {message}");
                 self.audit_error(format!("server: {message}"));
@@ -795,7 +827,7 @@ impl Engine {
             .collect();
         for id in ids {
             let rec = self.files[&id].clone();
-            if self.root.stat(&rec.path).is_none() {
+            if self.root.stat(&rec.path)?.is_none() {
                 continue;
             }
             if !rec.ftype.is_doc() {
@@ -1218,7 +1250,9 @@ impl Engine {
     async fn resync(&mut self, server_rev: i64, epoch: &str) -> Result<()> {
         let connection = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
         self.check_epoch(server_rev, epoch)?;
-        let (rev, entries) = connection.index_pull(self.index_rev).await?;
+        let (rev, pulled) = connection.index_pull(self.index_rev).await?;
+        let mut entries = std::mem::take(&mut self.live_batch);
+        entries.extend(pulled);
         let first_allowlist = self.first_allowlist()?;
         self.detect_config(&entries);
         self.guard_remote_deletes(&entries)?;
@@ -1291,7 +1325,7 @@ impl Engine {
             .files
             .values()
             .filter(|file_record| !file_record.deleted && file_record.ftype.is_doc())
-            .filter(|file_record| file_record.last_hash.is_none() || self.root.stat(&file_record.path).is_some())
+            .filter(|file_record| file_record.last_hash.is_none() || !self.root.is_gone(&file_record.path))
             .map(|file_record| file_record.file.clone())
             .collect();
         for id in stale {
@@ -1323,7 +1357,7 @@ impl Engine {
             .values()
             .filter(|file_record| !file_record.deleted && file_record.last_hash.is_some())
             .count();
-        if known > 0 && self.root.list().is_empty() && !self.cfg.allow_mass_delete {
+        if known > 0 && self.list_root()?.is_empty() && !self.cfg.allow_mass_delete {
             return fatal(
                 1,
                 format!(
@@ -1378,22 +1412,18 @@ impl Engine {
     }
 
     fn guard_remote_deletes(&self, entries: &[Entry]) -> Result<()> {
-        let n = entries
-            .iter()
-            .filter(|error| {
-                error.deleted
-                    && self
-                        .files
-                        .get(&error.file)
-                        .is_some_and(|file_record| {
-                            !file_record.deleted && file_record.last_hash.is_some() && self.synced(&file_record.path)
-                        })
-            })
-            .count();
+        let n = entries.iter().filter(|entry| self.deletes_live(entry)).count();
         if n > 0 {
             self.mass_guard(n, "remote deletes")?;
         }
         Ok(())
+    }
+
+    fn deletes_live(&self, entry: &Entry) -> bool {
+        entry.deleted
+            && self.files.get(&entry.file).is_some_and(|file_record| {
+                !file_record.deleted && file_record.last_hash.is_some() && self.synced(&file_record.path)
+            })
     }
 
     /// Adds temporary records for the remote entries so that old copies can be recognized.
@@ -1458,8 +1488,7 @@ impl Engine {
 
     async fn first_run_check(&mut self, entries: &[Entry]) -> Result<()> {
         let local: Vec<String> = self
-            .root
-            .list()
+            .list_root()?
             .into_iter()
             .filter(|remote_path| classify(remote_path, &self.rules).is_some())
             .collect();
@@ -1670,7 +1699,7 @@ impl Engine {
     }
 
     fn edited_locally(&self, file_record: &Rec) -> bool {
-        if self.root.stat(&file_record.path).is_none() {
+        if self.root.is_gone(&file_record.path) {
             return false;
         }
         if file_record.ftype.is_doc() {
@@ -1715,7 +1744,7 @@ impl Engine {
     }
 
     fn rename_local(&mut self, file_record: &Rec, to: &str) -> Result<()> {
-        if self.root.stat(&file_record.path).is_some() {
+        if self.root.stat(&file_record.path)?.is_some() {
             match self.root.rename(&file_record.path, to) {
                 Ok(created) => {
                     for dir in created {
@@ -2111,7 +2140,7 @@ impl Engine {
                     self.park_delete(&id);
                 } else {
                     for id in self.ids_under(&pth) {
-                        if self.root.stat(&self.files[&id].path).is_none() {
+                        if self.root.is_gone(&self.files[&id].path) {
                             self.park_delete(&id);
                         }
                     }
@@ -2213,7 +2242,7 @@ impl Engine {
         if is_settings_path(path) {
             self.reload_settings();
         }
-        let Some(file_stat) = self.root.stat(path) else {
+        let Some(file_stat) = self.root.stat(path)? else {
             return Ok(());
         };
         let Some(classified) = classify_sized(path, file_stat.size, &self.rules) else {
@@ -2275,7 +2304,7 @@ impl Engine {
             {
                 continue;
             }
-            if self.root.stat(&file_record.path).is_some() {
+            if !self.root.is_gone(&file_record.path) {
                 continue;
             }
             let handle = hash.get_or_insert_with(|| {
@@ -2353,7 +2382,7 @@ impl Engine {
                 } else {
                     file_record.path != path
                         && (file_record.ftype.is_doc() || base_of(&file_record.path) == name)
-                        && self.root.stat(&file_record.path).is_none()
+                        && self.root.is_gone(&file_record.path)
                 }
             })
             .cloned()
@@ -2387,7 +2416,7 @@ impl Engine {
 
     /// A local file with no live record that is an old copy of a file deleted or moved on the server.
     async fn old_copy(&mut self, path: &str, classified: &Classified) -> Result<Option<OldCopy>> {
-        let Some(file_stat) = self.root.stat(path) else {
+        let Some(file_stat) = self.root.stat(path)? else {
             return Ok(None);
         };
         if file_stat.size == 0 {
@@ -2549,6 +2578,11 @@ impl Engine {
         self.scan_inner(false).await
     }
 
+    /// A folder that cannot be read stops the sync, so its files do not look deleted.
+    fn list_root(&self) -> Result<Vec<String>> {
+        self.root.list().or_else(|error| fatal(1, format!("cannot read the folder: {error}")))
+    }
+
     fn startup_empty_guard(&self, paths: &[String]) -> Result<()> {
         if !paths.is_empty() || self.cfg.allow_mass_delete {
             return Ok(());
@@ -2574,7 +2608,7 @@ impl Engine {
         let mut seen: HashSet<String> = HashSet::new();
         let mut fresh: Vec<FreshFile> = Vec::new();
         for path in paths {
-            let Some(file_stat) = self.root.stat(path) else {
+            let Ok(Some(file_stat)) = self.root.stat(path) else {
                 continue;
             };
             let Some(classified) = classify_sized(path, file_stat.size, &self.rules) else {
@@ -2652,7 +2686,7 @@ impl Engine {
         }
         self.root.reload_ignore();
         self.reload_settings();
-        let paths = self.root.list();
+        let paths = self.list_root()?;
         if startup {
             self.startup_empty_guard(&paths)?;
         }
@@ -2664,7 +2698,7 @@ impl Engine {
                 !file_record.deleted
                     && file_record.last_hash.is_some()
                     && !seen.contains(&file_record.path)
-                    && self.root.stat(&file_record.path).is_none()
+                    && self.root.is_gone(&file_record.path)
                     && self.synced(&file_record.path)
             })
             .map(|file_record| file_record.file.clone())
@@ -2771,7 +2805,7 @@ impl Engine {
             }
             new_hash = Some(self.write_rendered(&file_record.path, &rendered)?);
         }
-        let file_stat = self.root.stat(&file_record.path);
+        let file_stat = self.root.stat(&file_record.path)?;
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = new_hash;
             if let Some(found) = file_stat {
@@ -2825,7 +2859,7 @@ impl Engine {
         self.load_doc(id)?;
         let format = file_record.format.unwrap_or(Format::Text);
         let has_cursor = self.docs[id].has_cursor;
-        let mut disk_bytes = self.root.read(&file_record.path).ok();
+        let mut disk_bytes = self.root.read_if_present(&file_record.path).context("cannot read a file")?;
         if disk_bytes.is_none() {
             if file_record.last_hash.is_some() {
                 return Box::pin(self.local_deleted(id)).await;
@@ -2948,7 +2982,7 @@ impl Engine {
             self.drop_doc(id)?;
             return self.upload_blob_now(id).await;
         }
-        let file_stat = self.root.stat(&path);
+        let file_stat = self.root.stat(&path)?;
         self.set_type(id, classified);
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = Some(sha256_hex(&file_bytes));
@@ -3030,7 +3064,7 @@ impl Engine {
         let sender = self.blob_tx.clone();
         let (slots, budget) = (self.blob_slots.clone(), self.blob_budget.clone());
         let file = id.to_string();
-        let root_stat = self.root.stat(&file_record.path);
+        let root_stat = self.root.stat(&file_record.path).ok().flatten();
         tokio::spawn(async move {
             let _slot = slots.acquire_owned().await;
             let size_kb = std::fs::metadata(&abs)
@@ -3074,7 +3108,7 @@ impl Engine {
     async fn flush_blob_uploads(&mut self) -> Result<()> {
         for id in self.store.pending(keys::PENDING_BLOB_UP)? {
             match self.files.get(&id) {
-                Some(file_record) if !file_record.deleted && self.root.stat(&file_record.path).is_some() => {
+                Some(file_record) if !file_record.deleted && !self.root.is_gone(&file_record.path) => {
                     self.spawn_upload(&id)
                 }
                 _ => self.store.del_pending(keys::PENDING_BLOB_UP, &id)?,
@@ -3188,7 +3222,7 @@ impl Engine {
         for dir in created {
             self.store.add_dir(&dir)?;
         }
-        let file_stat = self.root.stat(&file_record.path);
+        let file_stat = self.root.stat(&file_record.path)?;
         let stored = self.files.get_mut(&file).unwrap();
         stored.last_hash = Some(plain);
         stored.synced_blob = Some(blob);
@@ -3288,7 +3322,7 @@ impl Engine {
             return Ok(());
         }
         let abs = self.root.resolve(&file_record.path)?;
-        let exists = self.root.stat(&file_record.path).is_some();
+        let exists = self.root.stat(&file_record.path)?.is_some();
         if !exists {
             return self.spawn_download(id, None);
         }
@@ -3325,7 +3359,7 @@ impl Engine {
             stored.synced_blob = None;
         }
         self.persist_rec(&file_record.file)?;
-        let Some(file_stat) = self.root.stat(alt) else {
+        let Some(file_stat) = self.root.stat(alt)? else {
             return Ok(());
         };
         let Some(classified) = classify_sized(alt, file_stat.size, &self.rules) else {
@@ -3342,7 +3376,7 @@ impl Engine {
         let Some(file_record) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        let file_stat = self.root.stat(&file_record.path);
+        let file_stat = self.root.stat(&file_record.path)?;
         let Some(found) = file_stat else {
             if file_record.synced_blob.is_some() && file_record.last_hash.is_some() {
                 self.local_deleted(id).await?;
@@ -3464,7 +3498,7 @@ impl Engine {
             .filter(|id| {
                 self.files.get(id).is_some_and(|file_record| {
                     !file_record.deleted
-                        && self.root.stat(&file_record.path).is_none()
+                        && self.root.is_gone(&file_record.path)
                         && self.synced(&file_record.path)
                 })
             })
@@ -3539,6 +3573,9 @@ impl Engine {
         let now = Instant::now();
         self.reconcile_due(now).await?;
         self.expire_parked(now).await?;
+        if !self.live_batch.is_empty() && now >= self.live_due {
+            self.apply_live_batch().await?;
+        }
         self.tags.retain(|_, time| time.until > now);
         if !self.cfg.once && self.ready && now >= self.next_scan {
             self.next_scan = now + SAFETY_SCAN;
@@ -3662,7 +3699,7 @@ impl Engine {
         for dir in created {
             self.store.add_dir(&dir)?;
         }
-        let file_stat = self.root.stat(&path);
+        let file_stat = self.root.stat(&path)?;
         let file_record = self.files.get_mut(id).unwrap();
         file_record.blob = Some(blob.to_string());
         file_record.synced_blob = Some(blob.to_string());

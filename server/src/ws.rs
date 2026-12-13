@@ -183,7 +183,7 @@ fn handle_text(
             if app_state.auth.session(&app_state.db, &login.0).is_none() {
                 return false;
             }
-            handle(app_state, context.conn, context.device, context.sender, message);
+            handle(context, message);
             true
         }
         Err(_) => {
@@ -268,24 +268,19 @@ struct Ctx<'a> {
     sender: &'a Outbox,
 }
 
-fn handle(app_state: &AppState, connection: u64, device: &str, sender: &Outbox, message: ClientMsg) {
-    let context = Ctx {
-        app_state,
-        conn: connection,
-        device,
-        sender,
-    };
+fn handle(context: &Ctx, message: ClientMsg) {
+    let &Ctx { app_state, conn: connection, device, sender } = context;
     match message {
         ClientMsg::Auth { .. } | ClientMsg::Reauth { .. } => {}
         ClientMsg::Ping => send(sender, &ServerMsg::Pong),
-        ClientMsg::Pull { doc, after } => handle_pull(&context, doc, after),
-        ClientMsg::Push { id, doc, data } => handle_push(&context, id, doc, data),
+        ClientMsg::Pull { doc, after } => handle_pull(context, doc, after),
+        ClientMsg::Push { id, doc, data } => handle_push(context, id, doc, data),
         ClientMsg::Snapshot {
             id,
             doc,
             upto,
             data,
-        } => handle_snapshot(&context, id, doc, upto, data),
+        } => handle_snapshot(context, id, doc, upto, data),
         ClientMsg::Versions { id, doc } => {
             let list = app_state.db.list_versions(&doc);
             send(sender, &ServerMsg::Versions { id, doc, list });
@@ -302,13 +297,13 @@ fn handle(app_state: &AppState, connection: u64, device: &str, sender: &Outbox, 
             ),
             None => err(sender, &id, "no such snapshot"),
         },
-        ClientMsg::BlobVersions { id, file } => handle_blob_versions(&context, id, file),
+        ClientMsg::BlobVersions { id, file } => handle_blob_versions(context, id, file),
         ClientMsg::IndexPull { after } => {
             let (rev, entries) = app_state.db.index_since(after);
             send(sender, &ServerMsg::Index { rev, entries });
         }
-        ClientMsg::IndexPut { id, entry } => handle_index_put(&context, id, entry),
-        ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(&context, id, kind, payload),
+        ClientMsg::IndexPut { id, entry } => handle_index_put(context, id, entry),
+        ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(context, id, kind, payload),
         ClientMsg::AuditPull { id, after, limit } => {
             let rows = app_state.db.audit_since(after, 0, limit.clamp(1, app_state.cfg.audit_max_page));
             let devices = app_state.db.audit_devices();
