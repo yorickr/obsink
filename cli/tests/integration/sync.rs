@@ -1183,6 +1183,41 @@ fn once_exits_when_a_deleted_note_has_unsent_edits_from_before() {
 }
 
 #[test]
+fn a_remote_rename_keeps_a_local_file_at_the_target() {
+    let (_s, a, b) = pair();
+    a.write("x.md", "content of x\n");
+    a.once();
+    b.once();
+    std::fs::rename(a.path("x.md"), a.path("y.md")).unwrap();
+    a.once();
+    b.write("y.md", "B's own new note\n");
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("y.md", "content of x\n");
+        device.expect_file("y (conflict B).md", "B's own new note\n");
+        assert!(!device.exists("x.md"));
+    }
+}
+
+#[test]
+fn a_failed_remote_rename_is_tried_again() {
+    let (_s, a, b) = pair();
+    a.write("x.md", "content of x\n");
+    a.once();
+    b.once();
+    std::fs::rename(a.path("x.md"), a.path("y.md")).unwrap();
+    a.once();
+    std::fs::create_dir(b.path("y.md")).unwrap();
+    b.once();
+    b.expect_file("x.md", "content of x\n");
+    std::fs::remove_dir(b.path("y.md")).unwrap();
+    b.once();
+    b.expect_file("y.md", "content of x\n");
+    assert!(!b.exists("x.md"));
+}
+
+#[test]
 fn a_note_in_a_frame_over_16_mib_reaches_the_other_device() {
     let (_s, a, b) = pair();
     a.write(".obsidian/obsink-settings.json", "{\"largeFileLimitMiB\": 32}");

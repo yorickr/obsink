@@ -180,6 +180,15 @@ struct Parked {
 
 const INVALID_PATH: &str = "invalid path";
 
+#[derive(Debug)]
+struct RenameFailed;
+
+impl std::fmt::Display for RenameFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("rename failed")
+    }
+}
+
 fn unexpected_reply(reply: &ServerMsg) -> anyhow::Error {
     anyhow!("unexpected reply: {reply:?}")
 }
@@ -243,6 +252,8 @@ pub struct Engine {
     live_due: Instant,
     blobs: Blobs,
     kept_after_delete: HashSet<String>,
+    /// The rev of the first entry that failed to apply on this connection.
+    failed_rev: Option<i64>,
     action_done: bool,
     audit_q: Vec<(AuditKind, String)>,
     unknown: UnknownSeen,
@@ -412,6 +423,7 @@ impl Engine {
             live_due: Instant::now(),
             blobs: Blobs::new(config.max_parallel),
             kept_after_delete: HashSet::new(),
+            failed_rev: None,
             action_done: false,
             audit_q: Vec::new(),
             unknown: UnknownSeen::default(),
@@ -606,6 +618,7 @@ impl Engine {
     async fn on_connected(&mut self, connection: Arc<Conn>, server_rev: i64, epoch: &str) -> Result<()> {
         tracing::info!("connected");
         self.ever_connected = true;
+        self.failed_rev = None;
         self.conn = Some(connection);
         self.allowlist_retry_at = Instant::now();
         self.set_state("connected");
@@ -776,7 +789,8 @@ impl Engine {
     /// The index revision never passes a live entry that waits, so a restart pulls it again.
     fn bump_index_rev(&mut self, rev: i64) -> Result<()> {
         let held = self.live_batch.iter().filter_map(|entry| entry.rev).min();
-        let rev = held.map_or(rev, |first| rev.min(first - 1));
+        let first = held.into_iter().chain(self.failed_rev).min();
+        let rev = first.map_or(rev, |first| rev.min(first - 1));
         if rev > self.index_rev {
             self.index_rev = rev;
             self.store.meta_set(keys::INDEX_REV, &rev.to_string())?;
@@ -1503,9 +1517,6 @@ impl Engine {
             self.drop_unsent(&old_record.file)?;
             file_record.last_hash = None;
             file_record.synced_blob = None;
-        } else if old_record.path != file_record.path {
-            self.rename_local(old_record, &file_record.path)?;
-            self.prune_after(&old_record.path);
         }
         if self.by_key.get(&old_record.path_key) == Some(&old_record.file) {
             self.by_key.remove(&old_record.path_key);
@@ -1521,6 +1532,10 @@ impl Engine {
         let converted = !file_record.deleted && old_record.ftype.is_doc() != file_record.ftype.is_doc();
         if converted {
             self.receive_conversion(old_record, file_record).await?;
+        }
+        if !file_record.deleted && old_record.path != file_record.path {
+            self.rename_onto(old_record, &file_record.path).await?;
+            self.prune_after(&old_record.path);
         }
         self.replace_previous(old_record, file_record)?;
         Ok(converted)
@@ -1543,7 +1558,16 @@ impl Engine {
         let Some(mut file_record) = self.parse_entry(entry, old.as_ref()) else {
             return Ok(None);
         };
-        let converted = self.apply_to_previous(old.as_ref(), &mut file_record).await?;
+        let converted = match self.apply_to_previous(old.as_ref(), &mut file_record).await {
+            Ok(converted) => converted,
+            // The record keeps its old path, and the index rev stays below the entry, so the next pull retries.
+            Err(error) if error.downcast_ref::<RenameFailed>().is_some() => {
+                self.warn_and_audit("cannot rename file", &error);
+                self.failed_rev = Some(self.failed_rev.map_or(rev, |first| first.min(rev)));
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         if file_record.deleted {
             self.store.del_conflicts_of(&file_record.file)?;
         }
@@ -1626,16 +1650,122 @@ impl Engine {
 
     fn rename_local(&mut self, file_record: &Rec, to: &str) -> Result<()> {
         if self.root.stat(&file_record.path)?.is_some() {
-            match self.root.rename(&file_record.path, to) {
-                Ok(created) => {
-                    for dir in created {
-                        let _ = self.store.add_dir(&dir);
-                    }
-                }
-                Err(error) => tracing::warn!("cannot rename file: {error}"),
+            for dir in self.root.rename(&file_record.path, to).context(RenameFailed)? {
+                let _ = self.store.add_dir(&dir);
             }
         }
         Ok(())
+    }
+
+    /// Renames for a remote change. Another file at `to` follows the rules for two files on one path first.
+    async fn rename_onto(&mut self, old_record: &Rec, to: &str) -> Result<()> {
+        let to_key = self.path_key(to);
+        if to_key == old_record.path_key
+            || self.root.stat(to)?.is_none()
+            || self.root.stat(&old_record.path)?.is_none()
+        {
+            return self.rename_local(old_record, to);
+        }
+        let holder = self
+            .by_key
+            .get(&to_key)
+            .and_then(|id| self.files.get(id))
+            .filter(|holder| !holder.deleted && holder.file != old_record.file)
+            .cloned();
+        if self.same_bytes_or_content(old_record, to)? {
+            self.root.remove_file(to)?;
+            if let Some(holder) = holder {
+                self.drop_holder(&holder).await?;
+            }
+            return self.rename_local(old_record, to);
+        }
+        // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
+        if let Some(holder) = holder.as_ref().filter(|holder| holder.rev > 0 && !self.files.is_pending_index(&holder.file)) {
+            let alt = self.unique_path(&holder.path);
+            self.rename_local(holder, &alt)?;
+            self.set_path(&holder.file, &alt);
+            self.save_rec(&holder.file)?;
+            return self.rename_local(old_record, to);
+        }
+        if self.merge_onto(old_record, to, holder.as_ref()).await? {
+            return Ok(());
+        }
+        self.move_aside(old_record, to, holder.as_ref()).await?;
+        self.rename_local(old_record, to)
+    }
+
+    fn same_bytes_or_content(&self, old_record: &Rec, to: &str) -> Result<bool> {
+        let theirs = self.root.read(&old_record.path)?;
+        let mine = self.root.read(to)?;
+        if theirs == mine {
+            return Ok(true);
+        }
+        Ok(format_for(to, old_record.ftype)
+            .zip(std::str::from_utf8(&theirs).ok().zip(std::str::from_utf8(&mine).ok()))
+            .is_some_and(|(format, (theirs, mine))| content_equal(format, theirs, mine)))
+    }
+
+    /// For data and config files, the keys of both files stay. Returns false when they do not merge.
+    async fn merge_onto(&mut self, old_record: &Rec, to: &str, holder: Option<&Rec>) -> Result<bool> {
+        let Some(format) = format_for(to, old_record.ftype)
+            .filter(|_| matches!(old_record.ftype, FileType::Data | FileType::Config))
+        else {
+            return Ok(false);
+        };
+        let theirs = String::from_utf8(self.root.read(&old_record.path)?);
+        let mine = String::from_utf8(self.root.read(to)?);
+        let (Ok(theirs), Ok(mine)) = (theirs, mine) else {
+            return Ok(false);
+        };
+        let merged = if to == shared_plugins_path(&self.rules.config_dir) {
+            merge_id_lists(&theirs, &mine)
+        } else {
+            merge_data(format, &theirs, &mine)
+        };
+        let Some(merged) = merged else {
+            return Ok(false);
+        };
+        if let Some(holder) = holder {
+            self.drop_holder(holder).await?;
+        }
+        self.rename_local(old_record, to)?;
+        self.root.write_atomic(to, merged.as_bytes())?;
+        Ok(true)
+    }
+
+    async fn move_aside(&mut self, old_record: &Rec, to: &str, holder: Option<&Rec>) -> Result<()> {
+        match holder {
+            Some(holder) => {
+                self.move_to_conflict_copy(holder, "same path as another file", Some(&old_record.file))
+                    .await?;
+                if holder.ftype != FileType::Blob {
+                    self.store.add_conflict(&holder.file, &old_record.file, to)?;
+                }
+            }
+            // A file that was never synced: the next scan uploads it under its new name.
+            None => {
+                let alt = self.unique_path(to);
+                self.root.rename(to, &alt).context(RenameFailed)?;
+                self.audit(
+                    AuditKind::Conflict,
+                    Fields {
+                        path: Some(alt),
+                        doc: Some(old_record.file.clone()),
+                        message: Some(format!("same path as another file, renamed from {to}")),
+                        ..Fields::default()
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn drop_holder(&mut self, holder: &Rec) -> Result<()> {
+        if holder.rev > 0 {
+            self.tombstone(&holder.file).await
+        } else {
+            self.forget(&holder.file)
+        }
     }
 
     fn metadata_entry(&self, file_record: &Rec) -> Entry {
