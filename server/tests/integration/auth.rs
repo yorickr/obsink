@@ -174,13 +174,41 @@ async fn pair_status(s: &Server, code: &str) -> u16 {
 }
 
 #[tokio::test]
-async fn pair_locks_pairing_after_configured_failures() {
-    let s = start_with(&[("OBSINK_PAIR_MAX_FAILS", "2")]);
-    for _ in 0..2 {
-        assert_eq!(pair_status(&s, "WRONG-CODE").await, 403);
+async fn wrong_codes_do_not_delete_open_pairing_codes() {
+    let s = start();
+    let code = s.pairing_code();
+    for _ in 0..20 {
+        assert_eq!(pair_status(&s, "AAAAA-AAAAA").await, 403);
     }
-    assert_eq!(pair_status(&s, &s.pairing_code()).await, 429);
-    assert_eq!(pair_status(&s, &s.pairing_code()).await, 200);
+    assert_eq!(pair_status(&s, &code).await, 200);
+}
+
+#[tokio::test]
+async fn blob_upload_without_login_is_refused_before_the_body_is_read() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = start();
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
+    let head = format!(
+        "PUT {} HTTP/1.1\r\nHost: x\r\nContent-Length: 200000000\r\n\r\n",
+        routes::BLOB_ROUTE.replace("{hash}", &"a".repeat(64))
+    );
+    tcp.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = [0u8; 12];
+    tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read_exact(&mut answer))
+        .await
+        .expect("no answer before the body")
+        .unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 401");
+}
+
+#[tokio::test]
+async fn login_and_pairing_bodies_have_a_small_limit() {
+    let s = start();
+    let big = "A".repeat(100 * 1024);
+    for path in [routes::PAIR, routes::AUTH_CHALLENGE, routes::AUTH_LOGIN] {
+        let r = s.post_json(path, serde_json::json!({"device_id": big})).await;
+        assert_eq!(r.status(), 413, "{path}");
+    }
 }
 
 #[tokio::test]
