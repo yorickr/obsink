@@ -11,6 +11,8 @@ The toolchain versions are pinned in `mise.toml`.
 - `docker/`: compose files, Dockerfile, Caddyfile, OIDC seed script.
 - `docs/`: `architecture.md`, `flows/`, `security/`.
 
+Never edit a released migration. A schema change is a new migration.
+
 ## Manual check of both login methods
 
 1. Start the server with device keys and OIDC on:

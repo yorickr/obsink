@@ -857,6 +857,35 @@ mod tests {
         }
     }
 
+    /// Opens a database that has this `devices` table.
+    fn open_with(sql: &str) -> Db {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut connection = SqliteConnection::establish(file.path().to_str().unwrap()).unwrap();
+        connection.batch_execute(sql).unwrap();
+        drop(connection);
+        let d = Db::open(file.path()).unwrap();
+        std::mem::forget(file);
+        d
+    }
+
+    #[test]
+    fn an_old_database_gets_the_revoked_column() {
+        let d = open_with(
+            "CREATE TABLE devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL, pubkey TEXT, created INTEGER NOT NULL);
+            INSERT INTO devices VALUES ('a', 'a', 'oidc', NULL, 1);",
+        );
+        assert!(d.revoke_device("a"));
+    }
+
+    #[test]
+    fn a_revoked_device_stays_revoked() {
+        let d = open_with(
+            "CREATE TABLE devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL, pubkey TEXT, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO devices VALUES ('a', 'a', 'oidc', NULL, 1, 1);",
+        );
+        assert!(!d.device_exists("a"));
+    }
+
     #[derive(QueryableByName)]
     struct Pragma {
         #[diesel(sql_type = diesel::sql_types::BigInt)]
