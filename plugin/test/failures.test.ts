@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeClient, settle, waitFor, indexed } from "./support/client";
+import { makeClient, settle, waitFor, indexed, type TestClient } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { FakeFS } from "./support/fs";
 
@@ -73,5 +73,46 @@ describe("live deletes", () => {
     await waitFor(() => b.details.includes("error:stopped: mass delete"), "stopped status");
     expect(calls).toEqual([[25, 25, "remote deletes"]]);
     expect(names.every((name) => b.fs.files.has(name))).toBe(true);
+  });
+
+  const held = (c: TestClient) => (c.engine as any).liveBatch.length as number;
+
+  it("that wait are not lost when the device stops after its own change", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("gone.md", "gone");
+    await waitFor(() => b.fs.text("gone.md") === "gone", "file on B");
+    await settle(300);
+    a.fs.userRemove("gone.md");
+    await waitFor(() => held(b) > 0, "delete held on B");
+    b.fs.userWrite("own.md", "own");
+    await waitFor(() => indexed(b, "own.md"), "B's note acked");
+    await b.stop();
+    const auth = (b.engine as any).o.auth;
+    cl.track(await makeClient(cl.server, "B", cl.master, { fs: b.fs, vaultId: b.vaultId, auth }));
+    await waitFor(() => !b.fs.files.has("gone.md"), "delete applied after the restart");
+  });
+
+  it("that wait count once when the index is pulled again", async () => {
+    const names = Array.from({ length: 8 }, (_, i) => `n${i}.md`);
+    const calls: unknown[][] = [];
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b = await makeClient(cl.server, "B", cl.master, {
+      massDelete: { fileCount: 3, percentMinFiles: 100, percent: 100 },
+      confirmMassDelete: async (...args) => {
+        calls.push(args);
+        return false;
+      },
+    });
+    cl.track(a, b);
+    for (const name of names) a.fs.userWrite(name, name);
+    await waitFor(() => names.every((name) => b.fs.text(name) === name), "files on B");
+    await settle(300);
+    a.fs.userRemove(names[0]);
+    a.fs.userRemove(names[1]);
+    await waitFor(() => held(b) === 2, "deletes held on B");
+    await (b.engine as any).pullIndex();
+    await settle(800);
+    expect(calls).toEqual([]);
+    expect(b.fs.files.has(names[0])).toBe(false);
   });
 });

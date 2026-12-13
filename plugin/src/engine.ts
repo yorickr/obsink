@@ -942,8 +942,9 @@ export class SyncEngine {
     this.background(what, this.inbox);
   }
 
+  /** The index revision never passes a live entry that waits, so a restart pulls it again. */
   private async bumpIndexRev(rev: number): Promise<void> {
-    this.indexRev = Math.max(this.indexRev, rev);
+    this.indexRev = Math.max(this.indexRev, Math.min(rev, ...this.liveBatch.map((entry) => entry.rev - 1)));
     await this.o.kv.set(META.INDEX_REV, this.indexRev);
   }
 
@@ -961,7 +962,9 @@ export class SyncEngine {
 
   /** Applies the waiting live entries, then `entries`. Returns false when the user refused the deletes. */
   private async applyIndex(entries: any[], rev: number): Promise<boolean> {
-    const all = [...this.liveBatch.splice(0), ...entries];
+    const held = this.liveBatch.length;
+    const pulled = new Set(entries.map((entry) => entry.file));
+    const all = [...this.liveBatch.filter((entry) => !pulled.has(entry.file)), ...entries];
 
     if (!(await this.allowRemoteDeletes(all))) return false;
 
@@ -976,6 +979,7 @@ export class SyncEngine {
       }
     }
 
+    this.liveBatch.splice(0, held);
     await this.bumpIndexRev(Math.max(rev, ...all.map((entry) => entry.rev)));
 
     return true;
@@ -1342,8 +1346,7 @@ export class SyncEngine {
       await this.persistRec(cur);
     }
 
-    this.indexRev = Math.max(this.indexRev, ackRev);
-    await this.o.kv.set(META.INDEX_REV, this.indexRev);
+    await this.bumpIndexRev(ackRev);
     const prefix = this.bundles.pluginFile(fileRecord.path);
 
     if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set(PREFIX.PREV_REV + prefix.id, ackRev);

@@ -29,7 +29,7 @@ A device logs in with one of two methods and gets a session. A server enables on
 
 - Session: 32 random bytes, lowercase hex. The server keeps sessions in memory only: `session -> {device, method, expires}`. A restart drops all sessions. Clients then log in again.
 - Lifetime: `OBSINK_SESSION_TTL_SECS` (default 3600). `expires` is a Unix time in seconds.
-- A session is valid only while its device is not revoked. A revoked device loses its sessions at its next request, and cannot log in again. The body limit of every route but `PUT /blob/<hash>` is 64 KiB (`413`).
+- A session is valid only while its device is not revoked. A revoked device loses its sessions at its next request, and cannot log in again.
 - There is no long-lived device token.
 
 ### Method `device_key`
@@ -66,6 +66,7 @@ All requests need `Authorization: Bearer <session>`, except `GET /health`, `GET 
 - `GET /vault` -> `{"initialized": bool, "salt": b64|null, "kdf": {"opslimit": n, "memlimit": n}|null, "key_check": b64|null}`.
 - `PUT /vault` body `{"salt", "kdf", "key_check"}` -> `204`; `409` if already initialised.
 - `PUT /blob/<hash>` -> `204`. `400` if `<hash>` is not 64 lowercase hex chars, or if SHA-256 of the body differs from `<hash>`. The body limit is 256 MiB (`MAX_BLOB_BYTES` in `protocol/src/http.rs`), sealed size.
+- The body limit of every other route is 64 KiB (`413`).
 - `GET /blob/<hash>` -> bytes or `404`. `HEAD /blob/<hash>` -> `200` only when the file length equals the recorded size, else `404`. Both give `400` for a `<hash>` that is not 64 lowercase hex chars.
 - `GET /index?after=<rev>` -> `{"rev": n, "entries": [Entry]}`.
 

@@ -787,7 +787,10 @@ impl Engine {
         Ok(())
     }
 
+    /// The index revision never passes a live entry that waits, so a restart pulls it again.
     fn set_index_rev(&mut self, rev: i64) -> Result<()> {
+        let held = self.live_batch.iter().filter_map(|entry| entry.rev).min();
+        let rev = held.map_or(rev, |first| rev.min(first - 1));
         if rev > self.index_rev {
             self.index_rev = rev;
             self.store.meta_set(keys::INDEX_REV, &rev.to_string())?;
@@ -1192,7 +1195,9 @@ impl Engine {
         let connection = self.conn.clone().ok_or_else(|| anyhow!("offline"))?;
         self.check_epoch(server_rev, epoch)?;
         let (rev, pulled) = connection.index_pull(self.index_rev).await?;
+        // The pull has the newest entry of each file that waits.
         let mut entries = std::mem::take(&mut self.live_batch);
+        entries.retain(|held| pulled.iter().all(|entry| entry.file != held.file));
         entries.extend(pulled);
         let first_allowlist = self.first_allowlist()?;
         self.detect_config(&entries);

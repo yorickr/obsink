@@ -147,7 +147,7 @@ impl Root {
         }
     }
 
-    /// Returns None only when there is no file at `rel`. Any other error is returned.
+    /// Returns None when there is no regular file at `rel`. A read error is returned.
     pub fn stat(&self, rel: &str) -> std::io::Result<Option<Stat>> {
         let Ok(path) = self.resolve(rel) else {
             return Ok(None);
