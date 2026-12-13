@@ -1147,3 +1147,36 @@ fn find_file(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
         }
     })
 }
+
+fn assert_once_exits(dev: &Dev) {
+    let mut child = dev.once_cmd(&[]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > T {
+            let _ = child.kill();
+            panic!("{}: sync --once did not exit", dev.name);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(child.wait().unwrap().success());
+}
+
+fn dirty_doc_count(dev: &Dev) -> i64 {
+    let mut db = open_db(find_file(dev.cfg.path(), "state.db").unwrap());
+    int(&mut db, "SELECT count(*) AS value FROM docs WHERE dirty")
+}
+
+#[test]
+fn once_exits_when_a_deleted_note_has_unsent_edits_from_before() {
+    let (_s, a, _b) = pair();
+    a.write("keep.md", "keep\n");
+    a.write("n.md", "one\n");
+    a.once();
+    std::fs::remove_file(a.path("n.md")).unwrap();
+    a.once();
+    open_db(find_file(a.cfg.path(), "state.db").unwrap())
+        .batch_execute("UPDATE docs SET dirty = 1 WHERE doc IN (SELECT file FROM files WHERE deleted)")
+        .unwrap();
+    assert_once_exits(&a);
+    assert_eq!(dirty_doc_count(&a), 0);
+}
