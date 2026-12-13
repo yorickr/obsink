@@ -91,7 +91,7 @@ describe("path conflicts", () => {
     const forget = engine.conflicts.forgetUnsynced.bind(engine.conflicts);
     engine.conflicts.forgetUnsynced = async (mine: unknown) => {
       await forget(mine);
-      const other = [...b.engine.files.values()].find((r) => r.path === "data.json")!;
+      const other = b.engine.files.values().find((r) => r.path === "data.json")!;
       await engine.pull(other.file);
       await engine.reconcile(other.file);
     };
@@ -105,10 +105,10 @@ describe("path conflicts", () => {
   it("does not move a new file aside when a second change arrives before its content is loaded", async () => {
     const a = await cl.client("A");
     const engine = a.engine as any;
-    const persist = engine.persistRec.bind(engine);
+    const persist = engine.state.saveRec.bind(engine.state);
     let second: Promise<void> | undefined;
-    engine.persistRec = async (rec: { file: string }) => {
-      engine.persistRec = persist;
+    engine.state.saveRec = async (rec: { file: string }) => {
+      engine.state.saveRec = persist;
       await persist(rec);
       second = engine.reconcile(rec.file);
     };
@@ -169,7 +169,7 @@ describe("path conflicts", () => {
     (b.engine as any).pushDiff = async () => {};
     return async () => {
       delete (b.engine as any).pushDiff;
-      for (const id of [...(b.engine as any).dirty]) await (b.engine as any).pushDiff(await (b.engine as any).load(id));
+      for (const id of (b.engine as any).state.dirtyIds()) await (b.engine as any).pushDiff(await (b.engine as any).load(id));
     };
   }
 

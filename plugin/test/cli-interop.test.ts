@@ -55,7 +55,7 @@ describe("path conflicts with the CLI", () => {
     const run = promisify(execFile)(cliBin, ["--config-dir", cli.cfg, "sync", cli.folder, "--once", "--yes"], { env: { ...process.env, OBSINK_NO_KEYRING: "1" } });
     await settle(1500);
     delete (b.engine as any).pushDiff;
-    for (const id of [...(b.engine as any).dirty]) await (b.engine as any).pushDiff(await (b.engine as any).load(id));
+    for (const id of (b.engine as any).state.dirtyIds()) await (b.engine as any).pushDiff(await (b.engine as any).load(id));
     await run;
     expect(cli.run(["log", "--kind", "conflict"]).trim()).toBe("");
     expect(cli.read("same.md")).toBe("same text\n");

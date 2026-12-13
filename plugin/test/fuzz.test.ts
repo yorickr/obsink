@@ -72,7 +72,7 @@ describe("concurrent edits", () => {
     }
     await settle(1500);
     a.engine.resume();
-    await waitFor(() => livePaths(a).length === 50 && [...a.engine.files.values()].every((r) => r.rev > 0), "A indexed");
+    await waitFor(() => livePaths(a).length === 50 && a.engine.files.values().every((r) => r.rev > 0), "A indexed");
     b.engine.resume();
     await waitFor(() => a.fs.paths().length === 100 && b.fs.paths().length === 100, "100 notes on both");
     await converged([a, b]);
@@ -104,7 +104,7 @@ describe("concurrent edits", () => {
     const a = await makeClient(cl.server, "A", cl.master, { fs: fa });
     const b = await makeClient(cl.server, "B", cl.master);
     cl.track(a, b);
-    await waitFor(() => b.fs.paths().length === 1000 && livePaths(b).length === 1000 && [...b.engine.files.values()].every((r) => r.rev > 0), "1000 notes on B");
+    await waitFor(() => b.fs.paths().length === 1000 && livePaths(b).length === 1000 && b.engine.files.values().every((r) => r.rev > 0), "1000 notes on B");
     await settle(500);
     for (let i = 0; i < 1000; i++) a.fs.userRename(`dir/f${i}.md`, `dir2/f${i}.md`);
     await waitFor(() => b.fs.paths().length === 1000 && b.fs.paths().every((p) => p.startsWith("dir2/")), "renamed on B");

@@ -58,7 +58,7 @@ export class PluginBundles {
   async deletePlugin(id: string): Promise<void> {
     await this.engine.o.plugins?.removing(id);
 
-    for (const fileRecord of [...this.engine.files.values()]) {
+    for (const fileRecord of this.engine.files.values()) {
       if (fileRecord.deleted || (this.pluginFile(fileRecord.path)?.id ?? pluginSettingsOf(fileRecord.path, this.engine.o.settings().configDir)) !== id) continue;
 
       await this.engine.lock(fileRecord.file, async () => {
@@ -228,7 +228,7 @@ export class PluginBundles {
 
   /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
   private async serverManifestVersion(id: string): Promise<string | null> {
-    const man = [...this.engine.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id && this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
+    const man = this.engine.files.values().find((fileRecord) => !fileRecord.deleted && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id && this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
 
     if (!man) return null;
 
@@ -301,9 +301,9 @@ export class PluginBundles {
   async applyBundle(id: string): Promise<void> {
     if (!this.engine.o.settings().pluginRuns(id) || this.engine.stopped) return;
 
-    const recs = [...this.engine.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id);
+    const recs = this.engine.files.values().filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id);
     const man = recs.find((fileRecord) => this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
-    const todo = recs.filter((fileRecord) => this.engine.blobs.blobState.get(fileRecord.file)?.blob !== fileRecord.blob && !this.engine.blobs.blobPending.has(fileRecord.file));
+    const todo = recs.filter((fileRecord) => this.engine.state.file(fileRecord.file).blobState?.blob !== fileRecord.blob && !this.engine.state.file(fileRecord.file).blobPending);
 
     if (!man || !todo.length) return;
 
@@ -353,7 +353,7 @@ export class PluginBundles {
   }
 
   private announceBundle(man: FileRec, id: string, version: string, installed: string | null): void {
-    const from = this.engine.senders.get(man.file) ?? null;
+    const from = this.engine.state.file(man.file).sender ?? null;
 
     this.engine.emit("plugin", { path: man.path, message: `${installed ? "updated" : "installed"} ${id} ${version}${from ? " from " + from : ""}` });
     this.engine.o.plugins?.bundleWritten(id, { version, from, update: !!installed });
