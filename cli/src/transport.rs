@@ -151,10 +151,6 @@ impl Conn {
         }
     }
 
-    pub fn is_open(&self) -> bool {
-        !self.outbound.is_closed()
-    }
-
     /// Returns the message when nobody on the connection side claims it.
     fn route(&self, message: ServerMsg) -> Option<ServerMsg> {
         if let Some(id) = msg_id(&message) {

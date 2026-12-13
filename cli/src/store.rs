@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::keys;
 use anyhow::{Context, Result, bail};
 use obsink_protocol::ids::FileType;
-use diesel::connection::{AnsiTransactionManager, SimpleConnection, TransactionManager};
+use diesel::connection::SimpleConnection;
 use diesel::dsl::count_star;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
@@ -50,12 +50,6 @@ pub struct ConflictRow {
     pub file: String,
     pub other: String,
     pub orig_path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pending {
-    pub kind: String,
-    pub file: String,
 }
 
 #[derive(Queryable)]
@@ -133,20 +127,6 @@ impl Store {
 
     fn db(&self) -> RefMut<'_, SqliteConnection> {
         self.db.borrow_mut()
-    }
-
-    pub fn atomic<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        AnsiTransactionManager::begin_transaction_sql(&mut *self.db(), "BEGIN IMMEDIATE")?;
-        match work() {
-            Ok(out) => {
-                AnsiTransactionManager::commit_transaction(&mut *self.db())?;
-                Ok(out)
-            }
-            Err(error) => {
-                let _ = AnsiTransactionManager::rollback_transaction(&mut *self.db());
-                Err(error)
-            }
-        }
     }
 
     pub fn meta_get(&self, meta_key: &str) -> Result<Option<String>> {
@@ -454,17 +434,11 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_and_atomic_rollback() {
+    fn roundtrip() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(&d.path().join("s.db")).unwrap();
         s.put_file(&row("f1")).unwrap();
         assert_eq!(s.files().unwrap(), vec![row("f1")]);
-        let r: Result<()> = s.atomic(|| {
-            s.put_file(&row("f2"))?;
-            bail!("boom")
-        });
-        assert!(r.is_err());
-        assert_eq!(s.files().unwrap().len(), 1);
         s.put_doc(
             "f1",
             &DocRow {
