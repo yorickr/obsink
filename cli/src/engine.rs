@@ -24,7 +24,8 @@ use crate::codec::{
     new_doc_for_client, sv_advance_for, sv_merge, update_clients,
 };
 use crate::crypto::{Codec, Kind};
-use crate::keys;
+use crate::keys::{self, base_key};
+use crate::linediff::merge3;
 use crate::fs::{SharedRules, Root, Stat, sha256_file};
 use crate::models::{
     Format, apply_file, content_equal, merge_data, merge_id_lists, render_file,
@@ -2401,6 +2402,7 @@ impl Engine {
         );
         self.persist_doc(&id)?;
         self.save_rec(&id)?;
+        self.save_base(&id, &raw)?;
         self.put_index(&id).await
     }
 
@@ -2617,7 +2619,8 @@ impl Engine {
             && (Some(content_hash) != file_record.last_hash.as_ref()
                 || self.files[id].last_hash.as_ref() != Some(content_hash))
         {
-            match self.apply_disk_edit(id, file_record, format, disk_text) {
+            let edit = self.with_remote_changes(id, file_record, format, disk_text)?;
+            match self.apply_disk_edit(id, file_record, format, &edit) {
                 Some(edited) => local_edit = edited,
                 None => return Ok(Pass::Skip),
             }
@@ -2638,6 +2641,7 @@ impl Engine {
             new_hash = Some(self.write_rendered(&file_record.path, &rendered)?);
         }
         let file_stat = self.root.stat(&file_record.path)?;
+        self.save_base(id, disk.as_deref().filter(|_| unchanged).unwrap_or(&rendered))?;
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = new_hash;
             if let Some(found) = file_stat {
@@ -2651,6 +2655,30 @@ impl Engine {
         self.save_rec(id)?;
         self.persist_doc(id)?;
         Ok(Pass::Done)
+    }
+
+    /// The disk edit of a note, plus what the doc got since the file was last written or read.
+    fn with_remote_changes(&self, id: &str, file_record: &Rec, format: Format, disk: &str) -> Result<String> {
+        let base = self
+            .store
+            .meta_get(&base_key(id))?
+            .filter(|base| file_record.last_hash == Some(sha256_hex(base.as_bytes())));
+        let Some(base) = base else {
+            return Ok(disk.to_string());
+        };
+        let remote = render_file(&self.docs[id].doc, format, Some(&base));
+        if content_equal(format, &remote, &base) {
+            return Ok(disk.to_string());
+        }
+        Ok(merge3(&base, disk, &remote))
+    }
+
+    /// Keeps the text that the file and the doc last agreed on.
+    fn save_base(&self, id: &str, content: &str) -> Result<()> {
+        if self.files.get(id).is_some_and(|record| record.ftype == FileType::Note) {
+            self.store.meta_set(&base_key(id), content)?;
+        }
+        Ok(())
     }
 
     /// True when the doc has content and the file holds other content.
@@ -2819,6 +2847,7 @@ impl Engine {
         }
         let file_stat = self.root.stat(&path)?;
         self.set_type(id, classified);
+        self.save_base(id, &String::from_utf8_lossy(&file_bytes))?;
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = Some(sha256_hex(&file_bytes));
             if let Some(found) = file_stat {

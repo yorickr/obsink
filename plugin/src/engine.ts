@@ -5,7 +5,7 @@ import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
 import { dirOf, baseOf, extOf, cleanPath } from "./paths";
 import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, typeChangeAllowed, PLUGIN_FILE_MAX, PLUGIN_ID, type Classified, type ClassifyOptions, type PluginOverride } from "./classify";
-import { merge3 } from "./linediff";
+import { merge3, mergeKeepingOurs } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
 import { Connection, SyncState, type DocState } from "./state";
@@ -682,6 +682,24 @@ export class SyncEngine {
     }
 
     this.state.setLastHash(id, contentHash);
+  }
+
+  /** Records the text that the file and the doc agree on. */
+  private setContent(id: string, content: string): void {
+    this.setLastHash(id, fastHash(content));
+
+    if (this.files.get(id)?.type === FileType.Note) this.state.setBase(id, content);
+  }
+
+  /** The disk edit of a note, plus what the doc got since the file was last written or read. */
+  private async withRemoteChanges(fileRecord: FileRec, docState: DocState, format: Format, disk: string): Promise<string> {
+    const base = fileRecord.type === FileType.Note ? await this.state.base(fileRecord.file) : undefined;
+
+    if (base === undefined || fastHash(base) !== this.state.doc(fileRecord.file).lastHash) return disk;
+
+    const remote = renderFile(docState.ydoc, format, base);
+
+    return contentEqual(format, remote, base) ? disk : mergeKeepingOurs(base, disk, remote);
   }
 
   tag(path: string, content: string): void {
@@ -1363,7 +1381,7 @@ export class SyncEngine {
 
     if (!contentEqual(fileRecord.format, merged, remote) && !applyFile(docState.ydoc, fileRecord.format, merged, LOCAL)) return;
 
-    this.setLastHash(fileRecord.file, fastHash(disk));
+    this.setContent(fileRecord.file, disk);
   }
 
   /** Called when a write was refused because the file changed since we read it. Adds the user's edit to the doc and writes the merge of both edits. */
@@ -1381,7 +1399,7 @@ export class SyncEngine {
 
     if (!(await this.o.fs.write(fileRecord.path, merged, ours))) return false;
 
-    this.setLastHash(fileRecord.file, fastHash(merged));
+    this.setContent(fileRecord.file, merged);
     const fileStat = await this.o.fs.stat(fileRecord.path);
 
     if (fileStat) this.state.setStat(fileRecord.file, fileStat);
@@ -2016,7 +2034,7 @@ export class SyncEngine {
     const docState = await this.loadDoc(fileRecord.file);
 
     applyFile(docState.ydoc, format!, raw, LOCAL);
-    this.setLastHash(fileRecord.file, fastHash(raw));
+    this.setContent(fileRecord.file, raw);
     const fileStat = await this.o.fs.stat(path);
 
     if (fileStat) this.state.setStat(fileRecord.file, fileStat);
@@ -2432,7 +2450,7 @@ export class SyncEngine {
 
     if (!fileStat) return;
 
-    this.setLastHash(fileRecord.file, fastHash(await this.o.fs.read(fileRecord.path)));
+    this.setContent(fileRecord.file, await this.o.fs.read(fileRecord.path));
     this.state.setStat(fileRecord.file, fileStat);
     this.clearFailure(fileRecord.file);
   }
@@ -2525,7 +2543,7 @@ export class SyncEngine {
 
     this.log("apply disk", fileRecord.path);
 
-    if (applyFile(docState.ydoc, format, disk, LOCAL)) {
+    if (applyFile(docState.ydoc, format, await this.withRemoteChanges(fileRecord, docState, format, disk), LOCAL)) {
       this.state.doc(id).invalid = false;
 
       return { stop: false, disk };
@@ -2549,13 +2567,13 @@ export class SyncEngine {
     const rendered = renderFile(docState.ydoc, format, disk);
 
     if (disk !== null && rendered !== disk && contentEqual(format, rendered, disk)) {
-      this.setLastHash(id, fastHash(disk));
+      this.setContent(id, disk);
 
       return true;
     }
 
     if (rendered === disk) {
-      this.setLastHash(id, fastHash(rendered));
+      this.setContent(id, rendered);
 
       return true;
     }
@@ -2574,7 +2592,7 @@ export class SyncEngine {
       return false;
     }
 
-    this.setLastHash(fileRecord.file, fastHash(rendered));
+    this.setContent(fileRecord.file, rendered);
 
     if (fileRecord.type === FileType.Config) this.o.plugins?.configWritten(fileRecord.path);
 
@@ -2669,7 +2687,7 @@ export class SyncEngine {
     this.state.setBlobState(id, null);
     this.state.markBlobPending(id, false);
     Object.assign(fileRecord, target, { blob: null });
-    this.setLastHash(id, fastHash(disk));
+    this.setContent(id, disk);
     this.state.setStat(id, fileStat);
     await this.putIndex(fileRecord);
   }
@@ -2688,7 +2706,7 @@ export class SyncEngine {
 
     if (!(await this.o.fs.stat(old.path))) return;
 
-    if (isDocType(fileRecord.type)) this.setLastHash(id, fastHash(await this.o.fs.read(old.path)));
+    if (isDocType(fileRecord.type)) this.setContent(id, await this.o.fs.read(old.path));
     // An empty synced blob differs from the new one, so the download replaces the unchanged file.
     else this.state.setBlobState(id, { blob: "", plain: await sha256Hex(await this.o.fs.readBinary(old.path)) });
   }
