@@ -2,7 +2,7 @@ use obsink_protocol::frames::AuditKind;
 use crate::AppState;
 use crate::auth::authed;
 use axum::Json;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -14,7 +14,6 @@ use rand::random;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 type Shared = State<Arc<AppState>>;
 
@@ -25,17 +24,11 @@ pub async fn pair(State(app_state): Shared, Json(req): Json<PairReq>) -> Respons
     if parse_pubkey(&req.pubkey).is_none() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if app_state.pair_fails.load(Ordering::Relaxed) >= app_state.cfg.pair_max_fails {
-        app_state.db.clear_pairings();
-        app_state.pair_fails.store(0, Ordering::Relaxed);
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
     let code = req.code.trim().to_uppercase();
     if !app_state
         .db
         .consume_pairing(&sha256_hex(code.as_bytes()), now_secs())
     {
-        app_state.pair_fails.fetch_add(1, Ordering::Relaxed);
         return StatusCode::FORBIDDEN.into_response();
     }
     let id = hex::encode(random::<[u8; 8]>());
@@ -149,11 +142,14 @@ pub async fn blob_put(
     State(app_state): Shared,
     headers: HeaderMap,
     Path(content_hash): Path<String>,
-    body: Bytes,
+    body: Body,
 ) -> StatusCode {
     let sess = match authed(&app_state, &headers) {
         Ok(session) => session,
         Err(denied) => return denied,
+    };
+    let Ok(body) = axum::body::to_bytes(body, obsink_protocol::http::MAX_BLOB_BYTES).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE;
     };
     let Some(path) = blob_path(&app_state, &content_hash) else {
         return StatusCode::BAD_REQUEST;

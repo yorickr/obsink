@@ -78,7 +78,6 @@ Server settings, all environment variables:
 | `OBSINK_AUDIT_MAX_ROWS` | `100000` | audit log rows kept. The oldest go first |
 | `OBSINK_SESSION_TTL_SECS` | `3600` | session lifetime |
 | `OBSINK_PAIRING_TTL_SECS` | `900` | lifetime of a pairing code |
-| `OBSINK_PAIR_MAX_FAILS` | `10` | wrong pairing codes after which the server deletes all open codes |
 | `OBSINK_MAX_FRAME_MIB` | `64` | largest WebSocket frame and message |
 | `OBSINK_AUDIT_MAX_PAGE` | `5000` | most audit log rows in one answer |
 | `OBSINK_MAX_QUEUED_EVENTS` | `1000` | events queued for one connection before the server closes it |

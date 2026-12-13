@@ -361,8 +361,7 @@ pub async fn login(State(app_state): Shared, Json(req): Json<LoginReq>) -> Respo
         } => match &provider.oidc {
             Some(oidc_auth) if is_hex(&device_id, 32) && oidc_auth.verify(&access_token).await.is_some() => {
                 let id = format!("oidc:{device_id}");
-                app_state.db.upsert_oidc_device(&id, &name, now_secs());
-                Some((id, "oidc"))
+                app_state.db.upsert_oidc_device(&id, &name, now_secs()).then_some((id, "oidc"))
             }
             _ => None,
         },

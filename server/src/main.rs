@@ -15,7 +15,6 @@ use obsink_protocol::{routes, stdout};
 use rand::random;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
 use tokio::sync::broadcast;
 
 pub enum Event {
@@ -45,7 +44,6 @@ pub struct Config {
     pub pairing_ttl_secs: i64,
     pub audit_retention_secs: i64,
     pub audit_max_rows: i64,
-    pub pair_max_fails: u32,
     pub max_frame_bytes: usize,
     pub audit_max_page: i64,
     pub max_queued_events: usize,
@@ -58,7 +56,6 @@ pub struct AppState {
     pub cfg: Config,
     #[allow(clippy::min_ident_chars)]
     pub tx: broadcast::Sender<Arc<Event>>,
-    pub pair_fails: AtomicU32,
     pub auth: auth::Auth,
     pub blob_lock: tokio::sync::Mutex<()>,
 }
@@ -120,8 +117,10 @@ pub fn new_pairing_code(db: &Db, ttl_secs: i64) -> String {
     code
 }
 
+/// Largest body of every route but the blob upload, which sets its own limit.
+const SMALL_BODY_BYTES: usize = 64 * 1024;
+
 pub fn router(app_state: Arc<AppState>) -> Router {
-    let limit = obsink_protocol::http::MAX_BLOB_BYTES;
     Router::new()
         .route(routes::HEALTH, get(|| async { "ok" }))
         .route(routes::PAIR, post(http::pair))
@@ -137,7 +136,7 @@ pub fn router(app_state: Arc<AppState>) -> Router {
                 .head(http::blob_head),
         )
         .route(routes::WS, get(ws::handler))
-        .layer(DefaultBodyLimit::max(limit))
+        .layer(DefaultBodyLimit::max(SMALL_BODY_BYTES))
         .with_state(app_state)
 }
 
@@ -276,7 +275,6 @@ fn load_config() -> Config {
         pairing_ttl_secs: env_num("OBSINK_PAIRING_TTL_SECS", 900i64),
         audit_retention_secs: env_num("OBSINK_AUDIT_RETENTION_DAYS", 7i64) * 86400,
         audit_max_rows: env_num("OBSINK_AUDIT_MAX_ROWS", 100_000i64),
-        pair_max_fails: env_num("OBSINK_PAIR_MAX_FAILS", 10u32),
         max_frame_bytes: env_num("OBSINK_MAX_FRAME_MIB", 64usize) * 1024 * 1024,
         audit_max_page: env_num("OBSINK_AUDIT_MAX_PAGE", 5000i64),
         max_queued_events: env_num("OBSINK_MAX_QUEUED_EVENTS", 1000usize),
@@ -326,7 +324,7 @@ fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
             }
         }
         ["devices", "revoke", id] => {
-            if !db.delete_device(id) {
+            if !db.revoke_device(id) {
                 fail(&format!("error: no device {id}"), 1);
             }
             db.audit_add(now_secs(), id, AuditKind::Revoke, None, None, None, None);
@@ -399,7 +397,6 @@ async fn main() {
         db,
         cfg: config,
         tx: sender,
-        pair_fails: AtomicU32::new(0),
         auth,
         blob_lock: tokio::sync::Mutex::new(()),
     });
@@ -432,7 +429,6 @@ mod tests {
                 pairing_ttl_secs: 60,
                 audit_retention_secs: 60,
                 audit_max_rows: 100,
-                pair_max_fails: 10,
                 max_frame_bytes: 64 * 1024 * 1024,
                 audit_max_page: 5000,
                 max_queued_events: 1000,
@@ -440,7 +436,6 @@ mod tests {
                 challenge_ttl_secs: 30,
             },
             tx,
-            pair_fails: AtomicU32::new(0),
             auth: auth::Auth::from_env().await.unwrap(),
             blob_lock: tokio::sync::Mutex::new(()),
         });

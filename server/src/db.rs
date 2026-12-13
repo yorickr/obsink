@@ -7,7 +7,7 @@ use obsink_protocol::ids::FileType;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 #[allow(clippy::min_ident_chars)]
 pub struct Db(Mutex<Connection>);
@@ -51,7 +51,7 @@ pub struct PullResult {
 }
 
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL, pubkey TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL, pubkey TEXT, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS pairing(code_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS vault(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS docseq(doc_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
@@ -92,6 +92,9 @@ impl Db {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.execute_batch(SCHEMA)?;
+        if connection.prepare("SELECT revoked FROM devices").is_err() {
+            connection.execute("ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         connection.execute(
             "INSERT OR IGNORE INTO vault VALUES('epoch', ?)",
             params![random_epoch()],
@@ -113,7 +116,7 @@ impl Db {
 
     #[allow(clippy::min_ident_chars)]
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.0.lock().unwrap()
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn create_pairing(&self, code_hash: &str, expires: i64) {
@@ -137,32 +140,30 @@ impl Db {
             == 1
     }
 
-    pub fn clear_pairings(&self) {
-        self.c().execute("DELETE FROM pairing", []).unwrap();
-    }
-
     pub fn add_device(&self, id: &str, name: &str, pubkey: &str, now: i64) {
         self.c()
             .execute(
-                "INSERT INTO devices VALUES(?,?,'device_key',?,?)",
+                "INSERT INTO devices(id, name, method, pubkey, created) VALUES(?,?,'device_key',?,?)",
                 params![id, name, pubkey, now],
             )
             .unwrap();
     }
 
-    pub fn upsert_oidc_device(&self, id: &str, name: &str, now: i64) {
+    /// Returns false for a revoked device.
+    pub fn upsert_oidc_device(&self, id: &str, name: &str, now: i64) -> bool {
         self.c()
             .execute(
-                "INSERT INTO devices VALUES(?,?,'oidc',NULL,?) ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+                "INSERT INTO devices(id, name, method, created) VALUES(?,?,'oidc',?) ON CONFLICT(id) DO UPDATE SET name = excluded.name WHERE revoked = 0",
                 params![id, name, now],
             )
-            .unwrap();
+            .unwrap()
+            == 1
     }
 
     pub fn device_pubkey(&self, id: &str) -> Option<String> {
         self.c()
             .query_row(
-                "SELECT pubkey FROM devices WHERE id = ?",
+                "SELECT pubkey FROM devices WHERE id = ? AND revoked = 0",
                 params![id],
                 |row| row.get(0),
             )
@@ -174,7 +175,7 @@ impl Db {
     pub fn device_exists(&self, id: &str) -> bool {
         self.c()
             .query_row(
-                "SELECT 1 FROM devices WHERE id = ?",
+                "SELECT 1 FROM devices WHERE id = ? AND revoked = 0",
                 params![id],
                 |_| Ok(()),
             )
@@ -187,7 +188,7 @@ impl Db {
     pub fn list_devices(&self) -> Vec<(String, String, i64, String)> {
         let connection = self.c();
         let mut stmt = connection
-            .prepare("SELECT id, name, created, method FROM devices ORDER BY created, id")
+            .prepare("SELECT id, name, created, method FROM devices WHERE revoked = 0 ORDER BY created, id")
             .unwrap();
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
             .unwrap()
@@ -195,9 +196,9 @@ impl Db {
             .collect()
     }
 
-    pub fn delete_device(&self, id: &str) -> bool {
+    pub fn revoke_device(&self, id: &str) -> bool {
         self.c()
-            .execute("DELETE FROM devices WHERE id = ?", params![id])
+            .execute("UPDATE devices SET revoked = 1 WHERE id = ? AND revoked = 0", params![id])
             .unwrap()
             == 1
     }
@@ -964,5 +965,15 @@ mod tests {
         let v = d.blob_versions(&e.file);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].blob, b);
+    }
+
+    #[test]
+    fn a_failed_write_does_not_break_later_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("db")).unwrap();
+        db.c().execute("DROP TABLE pairing", []).unwrap();
+        let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| db.create_pairing("x", 1)));
+        assert!(write.is_err());
+        assert!(!db.device_exists("x"));
     }
 }

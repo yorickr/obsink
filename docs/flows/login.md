@@ -26,10 +26,8 @@ sequenceDiagram
     participant DB as SQLite
     P->>P: generateKey(ECDSA P-256, extractable: false)
     P->>S: POST /pair {code, name, pubkey} (no auth)
-    S->>S: pair_fails >= OBSINK_PAIR_MAX_FAILS? clear all codes, 429
     S->>DB: consume_pairing(sha256(code))
     alt code not valid
-        S->>S: pair_fails += 1
         S-->>P: 403
     else code valid (one use only)
         S->>DB: add_device(id, name, pubkey, "device_key")
@@ -89,7 +87,7 @@ sequenceDiagram
         I-->>A: {access_token, refresh_token?}
         A->>S: POST /auth/login {method: "oidc", access_token, device_id, name}
         S->>S: check device_id is 32 hex chars, JWT signature (JWKS), iss, aud, exp, nbf, sub allowlist
-        S->>DB: upsert device "oidc:<device_id>"
+        S->>DB: refuse a revoked device, else upsert device "oidc:<device_id>"
     end
     alt any check fails
         S-->>A: 401 (same body for every failure)

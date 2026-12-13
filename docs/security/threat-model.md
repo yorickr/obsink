@@ -42,7 +42,7 @@
   - The device logs in at the IdP and keeps only the refresh token.
   - The server accepts the JWT access token only with the configured issuer and audience, and a `sub` in the allowlist.
 - The database holds no secret that can log in.
-- **Pairing codes:** a code lasts `OBSINK_PAIRING_TTL_SECS` (default 900 s) and works once. The server clears all codes after `OBSINK_PAIR_MAX_FAILS` wrong tries (default 10).
+- **Pairing codes:** a code lasts `OBSINK_PAIRING_TTL_SECS` (default 900 s) and works once.
 - **Revoked device:** it loses its sessions at its next request.
 - **OIDC user removed at the IdP or from the allowlist:** loses access at the next session login, so within the session lifetime.
 
