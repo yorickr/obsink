@@ -109,6 +109,14 @@ export function extOf(path: string): string {
   return i <= 0 ? "" : base.slice(i + 1).toLowerCase();
 }
 
+/** The path without the characters that Obsidian refuses in a file name. */
+export function cleanPath(path: string): string {
+  return path
+    .split("/")
+    .map((part) => part.replace(/[*"\\<>:|?]/g, ""))
+    .join("/");
+}
+
 export function dirOf(path: string): string {
   const i = path.lastIndexOf("/");
 

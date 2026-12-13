@@ -54,6 +54,65 @@ describe("a failed write", () => {
   });
 });
 
+/** A vault that refuses a `?` in a name, like Obsidian, while `refuses` is true. */
+class PickyFS extends FakeFS {
+  refuses = true;
+
+  async write(p: string, c: string, base?: string): Promise<boolean> {
+    if (this.refuses && p.includes("?")) throw new Error("File name cannot contain ?");
+    return super.write(p, c, base);
+  }
+}
+
+describe("a failed note in a resync", () => {
+  async function setup() {
+    const a = await makeClient(cl.server, "A", cl.master);
+    cl.track(a);
+    a.fs.userWrite("why?.md", "question");
+    await waitFor(() => indexed(a, "why?.md"), "uploaded");
+    await settle(300);
+    const fs = new PickyFS();
+    const b = await makeClient(cl.server, "B", cl.master, { fs });
+    cl.track(b);
+    await waitFor(() => b.engine.pendingFailures().length === 1 && b.engine.summary().status === "connected", "the resync finished with one failure");
+    return { a, b, fs };
+  }
+
+  it("is listed and syncs on a new try", async () => {
+    const { b, fs } = await setup();
+    const [failure] = b.engine.pendingFailures();
+    expect(failure.path).toBe("why?.md");
+    expect(failure.message).toContain("cannot contain");
+    expect(b.engine.activity().some((e) => e.kind === "error" && e.path === "why?.md")).toBe(true);
+    expect(b.engine.summary().failed).toBe(1);
+    fs.refuses = false;
+    await b.engine.retryFailure(failure.file);
+    expect(fs.text("why?.md")).toBe("question");
+    expect(b.engine.pendingFailures()).toEqual([]);
+  });
+
+  it("is tried again after a restart", async () => {
+    const { b, fs } = await setup();
+    await b.stop();
+    fs.refuses = false;
+    const again = await makeClient(cl.server, "B", cl.master, { fs, vaultId: b.vaultId });
+    cl.track(again);
+    await waitFor(() => fs.text("why?.md") === "question", "written at the next connect");
+    expect(again.engine.pendingFailures()).toEqual([]);
+  });
+
+  it("can be renamed on all devices", async () => {
+    const { a, b, fs } = await setup();
+    const [failure] = b.engine.pendingFailures();
+    const name = b.engine.proposedName(failure.path);
+    expect(name).toBe("why.md");
+    await b.engine.renameFailure(failure.file, name);
+    expect(fs.text("why.md")).toBe("question");
+    expect(b.engine.pendingFailures()).toEqual([]);
+    await waitFor(() => a.fs.text("why.md") === "question" && !a.fs.files.has("why?.md"), "renamed on A");
+  });
+});
+
 describe("live deletes", () => {
   it("go through the mass delete check", async () => {
     const names = Array.from({ length: 25 }, (_, i) => `mass/n${i}.md`);

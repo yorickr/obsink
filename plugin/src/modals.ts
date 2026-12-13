@@ -1,6 +1,7 @@
 import { Modal, Notice, type App } from "obsidian";
-import type { ActivityEvent, ConflictChoice, FileInfo, PendingConflict, SyncEngine, VersionInfo } from "./engine";
+import type { ActivityEvent, ConflictChoice, Failure, FileInfo, PendingConflict, SyncEngine, VersionInfo } from "./engine";
 import { diffLines } from "./linediff";
+import { cleanPath } from "./paths";
 import { localDeletions, auditText, type AuditEntry } from "./audit";
 
 const MONOSPACE_FONT = "var(--font-monospace)";
@@ -532,7 +533,7 @@ export class ConflictModal extends Modal {
 
   constructor(
     app: App,
-    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "conflictInfo" | "resolveConflict">,
+    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "conflictInfo" | "resolveConflict" | "pendingFailures" | "retryFailure" | "proposedName" | "renameFailure">,
   ) {
     super(app);
   }
@@ -554,9 +555,12 @@ export class ConflictModal extends Modal {
 
     element.empty();
     const list = this.engine.pendingConflicts();
+    const failures = this.engine.pendingFailures();
+
+    this.renderFailures(element, failures);
 
     if (!list.length) {
-      element.createDiv({ text: "No pending conflicts" });
+      if (!failures.length) element.createDiv({ text: "No pending conflicts" });
 
       return;
     }
@@ -578,6 +582,37 @@ export class ConflictModal extends Modal {
     }
 
     await this.renderDiff(diffEl, chunk, token);
+  }
+
+  private renderFailures(element: HTMLElement, failures: Failure[]): void {
+    for (const failure of failures) {
+      const box = element.createDiv();
+
+      css(box, { marginBottom: "12px" });
+      box.createDiv({ text: `Failed: ${failure.path}` });
+      css(box.createDiv({ text: failure.message }), { color: ERROR_COLOR, fontSize: SMALLEST_FONT });
+      const row = box.createDiv({ cls: BUTTON_ROW_CLASS });
+
+      if (cleanPath(failure.path) !== failure.path) {
+        const input = row.createEl("input", { type: "text" });
+
+        input.value = this.engine.proposedName(failure.path);
+        css(input, { flex: "1" });
+        row.createEl("button", { text: "Rename" }).addEventListener("click", () => void this.act("Rename failed: ", () => this.engine.renameFailure(failure.file, input.value)));
+      }
+
+      row.createEl("button", { text: "Try again" }).addEventListener("click", () => void this.act("Try again failed: ", () => this.engine.retryFailure(failure.file)));
+    }
+  }
+
+  private async act(errorPrefix: string, run: () => Promise<void>): Promise<void> {
+    try {
+      await run();
+    } catch (error) {
+      new Notice(errorPrefix + (error as Error).message);
+    }
+
+    await this.render();
   }
 
   private async renderDiff(diffEl: HTMLElement, chunk: ReturnType<SyncEngine["pendingConflicts"]>[number], token: number): Promise<void> {
@@ -619,13 +654,7 @@ export class ConflictModal extends Modal {
   }
 
   private async resolve(conflict: PendingConflict, choice: ConflictChoice): Promise<void> {
-    try {
-      await this.engine.resolveConflict(conflict.file, choice);
-    } catch (error) {
-      new Notice("Resolve failed: " + (error as Error).message);
-    }
-
-    await this.render();
+    await this.act("Resolve failed: ", () => this.engine.resolveConflict(conflict.file, choice));
   }
 }
 

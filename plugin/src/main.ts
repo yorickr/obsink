@@ -126,7 +126,7 @@ export default class LiveVaultSync extends Plugin {
 
     this.statusEl = this.addStatusBarItem();
     this.statusEl.style.cursor = "pointer";
-    this.registerDomEvent(this.statusEl, "click", () => this.showActivity());
+    this.registerDomEvent(this.statusEl, "click", () => (this.engine?.summary().failed ? this.showConflicts() : this.showActivity()));
     this.renderStatus();
     this.tab = new SyncSettingTab(this.app, this);
     this.addSettingTab(this.tab);
@@ -463,6 +463,12 @@ export default class LiveVaultSync extends Plugin {
 
     if (this.status !== "connected") return LABELS[this.status];
 
+    return this.connectedLabel(sum);
+  }
+
+  private connectedLabel(sum: ReturnType<SyncEngine["summary"]>): string {
+    if (sum.failed > 0) return `Sync: ${sum.failed} ${sum.failed === 1 ? "file" : "files"} failed`;
+
     if (sum.unsynced > 0) return `Sync: ${sum.unsynced} unsynced`;
 
     if (!sum.lastSync) return LABELS[this.status];
@@ -505,7 +511,7 @@ export default class LiveVaultSync extends Plugin {
 
     if (!engine) return void new Notice(NOT_RUNNING);
 
-    if (!engine.pendingConflicts().length) return void new Notice("No pending conflicts");
+    if (!engine.pendingConflicts().length && !engine.pendingFailures().length) return void new Notice("No pending conflicts");
 
     new ConflictModal(this.app, engine).open();
   }
