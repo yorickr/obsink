@@ -20,22 +20,22 @@ import { AUDIT_QUEUE_LIMIT, BLOB_RETRY_MS, COLLISION_WAIT_MS, COMPACT_AGED_MIN_C
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
 import { isMassDelete, type MassDeleteRule, type VaultSettingsStore } from "./settings";
+import { BlobSync } from "./blobs";
+import { PluginBundles } from "./bundles";
+import { Conflicts } from "./conflicts";
 
-const UNKNOWN_FILE = "unknown file";
+export const UNKNOWN_FILE = "unknown file";
 const AUTH_FAILED = "authentication failed";
-const MANIFEST_FILE = "manifest.json";
-const CONFLICT_GONE = "conflict is gone";
-const BUNDLE_FAILED = "plugin bundle failed";
-const DOWNLOAD_FAILED = "blob download failed";
 
+export const MANIFEST_FILE = "manifest.json";
+export const BUNDLE_FAILED = "plugin bundle failed";
 const EVICT_TICK_MS = 5000;
 const EVICT_IDLE_MS = 30_000;
 const LOCAL_QUIET_MS = 150;
-const PLUGIN_QUIET_MS = 3000;
+
+export const PLUGIN_QUIET_MS = 3000;
 const RECONCILE_DEBOUNCE_MS = 60;
 const NEW_DOC_RECONCILE_MS = 1500;
-const COLLISION_RETRY_SLACK_MS = 50;
-const BUNDLE_DEBOUNCE_MS = 300;
 /** Live deletes within this time of each other are checked as one batch. */
 const LIVE_DELETE_WAIT_MS = 500;
 const COMPACT_WAIT_POLL_MS = 10;
@@ -192,10 +192,11 @@ interface BoundEditor {
 }
 
 const EMPTY_SV = YDoc.encodeStateVector(new YDoc.Doc());
-const dec = new TextDecoder();
+
+export const dec = new TextDecoder();
 const enc = new TextEncoder();
 
-function isDocType(fileType: FileType): boolean {
+export function isDocType(fileType: FileType): boolean {
   return fileType !== FileType.Blob;
 }
 
@@ -230,10 +231,6 @@ function encodeSv(vector: Map<number, number>): Uint8Array {
 
 type ScanFresh = { path: string; type: FileType; format: Format | null };
 
-function adoptsWithoutCompare(cur: FileRec): boolean {
-  return cur.type === FileType.Data || cur.type === FileType.Config || (cur.type === FileType.Blob && cur.rev === 0);
-}
-
 /** The union of two JSON arrays of plugin IDs, or null when one side is not an array. */
 function mergeIdLists(remote: string, local: string): string | null {
   try {
@@ -246,31 +243,32 @@ function mergeIdLists(remote: string, local: string): string | null {
 }
 
 export class SyncEngine {
+  readonly blobs = new BlobSync(this);
+  readonly bundles = new PluginBundles(this);
+  readonly conflicts = new Conflicts(this);
   // eslint-disable-next-line id-length
-  private o: EngineOptions;
-  private api: Api;
-  private transport: Transport;
+  o: EngineOptions;
+  api: Api;
+  transport: Transport;
   files = new Map<string, FileRec>();
-  private byPathKey = new Map<string, string>();
-  private cursors = new Map<string, number>();
-  private lastHash = new Map<string, string>();
-  private stats = new Map<string, { mtime: number; size: number }>();
+  byPathKey = new Map<string, string>();
+  cursors = new Map<string, number>();
+  lastHash = new Map<string, string>();
+  stats = new Map<string, { mtime: number; size: number }>();
   private seen = new Map<string, number>();
   private enrolledAt: number | undefined;
-  private pendingIdx = new Set<string>();
-  private pendingIdxVer = new Map<string, number>();
-  private dirty = new Set<string>();
-  private keptAfterDelete = new Set<string>();
+  pendingIdx = new Set<string>();
+  pendingIdxVer = new Map<string, number>();
+  dirty = new Set<string>();
+  keptAfterDelete = new Set<string>();
   private pendingOld = new Map<string, { file: string; type: FileType; format: Format | null }>();
   private deferredEntries = new Map<string, any>();
   private snapUpto = new Map<string, number>();
-  private docs = new Map<string, DocState>();
+  docs = new Map<string, DocState>();
   private locks = new Map<string, Promise<unknown>>();
   private tags = new Map<string, { hash: string; until: number }>();
   private selfOps = new Map<string, number>();
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Docs whose open editor ended before Obsidian saved it. Maps the doc to the disk hash at detach (null if no file). */
-  private dlFails = new Map<string, { blob: string; n: number }>();
+  timers = new Map<string, ReturnType<typeof setTimeout>>();
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
@@ -279,15 +277,11 @@ export class SyncEngine {
   private broken = new Set<string>();
   /** One entry for each `index_pull` without an answer, oldest first. */
   private indexWaiters: ((ok: boolean) => void)[] = [];
-  private conflicts = new Map<string, PendingConflict>();
-  private collisionHold = new Set<string>();
   private invalid = new Set<string>();
   /** Docs whose edit turns them into a blob. Their edit is not pushed. */
   private noPush = new Set<string>();
   /** Blobs on their way to a doc. */
-  private converting = new Set<string>();
-  private collisionSince = new Map<string, number>();
-  private undecided = new Map<string, string>();
+  converting = new Set<string>();
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
   /** Live index entries that wait behind a delete. */
@@ -295,7 +289,7 @@ export class SyncEngine {
   private readyRev: number | null = null;
   private readyEpoch: string | null = null;
   private epoch = 0;
-  private ready = false;
+  ready = false;
   private busy = 0;
   /** The running background work, and what each one does. */
   private tasks = new Map<Promise<unknown>, string>();
@@ -308,14 +302,9 @@ export class SyncEngine {
   private lastError: { time: number; message: string } | null = null;
   private status: Status = "offline";
   private evictTimer: ReturnType<typeof setInterval> | null = null;
-  private stopped = true;
+  stopped = true;
   private compacting = new Set<string>();
-  private blobState = new Map<string, { blob: string; plain: string }>();
-  private blobPending = new Set<string>();
-  private senders = new Map<string, string>();
-  private shared = new Set<string>();
-  private enabled = new Set<string>();
-  private bundleUploading = new Set<string>();
+  senders = new Map<string, string>();
 
   constructor(opts: EngineOptions) {
     // eslint-disable-next-line id-length
@@ -355,28 +344,11 @@ export class SyncEngine {
     return this.transport.connected;
   }
 
-  private get sharedPath(): string {
-    return sharedPluginsPath(this.o.settings().configDir);
-  }
-
-  private get enabledPath(): string {
-    return enabledPluginsPath(this.o.settings().configDir);
-  }
-
-  private pluginFile(path: string): { id: string; file: string } | null {
-    return pluginFileOf(path, this.o.settings().configDir);
-  }
-
-  /** Classifies a file on disk by its path and size. */
-  private manifestPath(id: string): string {
-    return `${this.o.settings().configDir}/plugins/${id}/manifest.json`;
-  }
-
-  private async classifyPath(path: string): Promise<Classified | null> {
+  async classifyPath(path: string): Promise<Classified | null> {
     return classify(path, this.o.settings(), (await this.o.fs.stat(path))?.size);
   }
 
-  private log(...logArguments: unknown[]): void {
+  log(...logArguments: unknown[]): void {
     this.o.log?.(...logArguments);
   }
 
@@ -411,7 +383,7 @@ export class SyncEngine {
     }
   }
 
-  private background(what: string, work: Promise<unknown>): void {
+  background(what: string, work: Promise<unknown>): void {
     const done: Promise<unknown> = work.catch((error) => this.log(what + " failed", error)).finally(() => this.tasks.delete(done));
 
     this.tasks.set(done, what);
@@ -435,7 +407,7 @@ export class SyncEngine {
     return this.pendingWork().length === 0;
   }
 
-  private emit(activityKind: ActivityKind, obj: { path?: string; size?: number; seq?: number; message?: string; pending?: boolean; oldCopy?: boolean } = {}): void {
+  emit(activityKind: ActivityKind, obj: { path?: string; size?: number; seq?: number; message?: string; pending?: boolean; oldCopy?: boolean } = {}): void {
     const activityEvent: ActivityEvent = { time: Date.now(), kind: activityKind, ...obj };
 
     this.events.push(activityEvent);
@@ -467,7 +439,7 @@ export class SyncEngine {
   }
 
   /** Queues an encrypted event for the shared audit log. A failure never blocks sync. */
-  private audit(auditKind: AuditKind, auditFields: AuditFields): void {
+  audit(auditKind: AuditKind, auditFields: AuditFields): void {
     this.auditQueue.push({ kind: auditKind, payload: sealAudit(this.o.codec, auditFields, this.o.appVersion) });
 
     if (this.auditQueue.length > AUDIT_QUEUE_LIMIT) this.auditQueue.splice(0, this.auditQueue.length - AUDIT_QUEUE_LIMIT);
@@ -518,7 +490,7 @@ export class SyncEngine {
   summary(): EngineSummary {
     const unsynced = new Set<string>();
 
-    for (const set of [this.dirty, this.pendingIdx, this.blobPending]) for (const id of set) if (this.files.has(id)) unsynced.add(id);
+    for (const set of [this.dirty, this.pendingIdx, this.blobs.blobPending]) for (const id of set) if (this.files.has(id)) unsynced.add(id);
 
     let known = 0;
 
@@ -530,7 +502,7 @@ export class SyncEngine {
   private fileState(fileRecord: FileRec): FileState {
     const id = fileRecord.file;
 
-    if (this.dirty.has(id) || this.pendingIdx.has(id) || this.blobPending.has(id) || fileRecord.rev === 0) return "unpushed edits";
+    if (this.dirty.has(id) || this.pendingIdx.has(id) || this.blobs.blobPending.has(id) || fileRecord.rev === 0) return "unpushed edits";
 
     if (isDocType(fileRecord.type) && !this.docs.has(id)) return "not loaded";
 
@@ -620,11 +592,11 @@ export class SyncEngine {
   private async loadPending(kvStore: KV): Promise<void> {
     for (const [storeKey] of await kvStore.entries(PREFIX.DIRTY)) this.dirty.add(unprefix(storeKey, PREFIX.DIRTY));
 
-    for (const [, conflict] of await kvStore.entries<PendingConflict>(PREFIX.CONFLICT)) this.conflicts.set(conflict.file, conflict);
+    for (const [, conflict] of await kvStore.entries<PendingConflict>(PREFIX.CONFLICT)) this.conflicts.pending.set(conflict.file, conflict);
 
-    for (const [storeKey, storedBlobState] of await kvStore.entries<{ blob: string; plain: string }>(PREFIX.BLOB_STATE)) this.blobState.set(unprefix(storeKey, PREFIX.BLOB_STATE), storedBlobState);
+    for (const [storeKey, storedBlobState] of await kvStore.entries<{ blob: string; plain: string }>(PREFIX.BLOB_STATE)) this.blobs.blobState.set(unprefix(storeKey, PREFIX.BLOB_STATE), storedBlobState);
 
-    for (const [storeKey] of await kvStore.entries(PREFIX.BLOB_PENDING)) this.blobPending.add(unprefix(storeKey, PREFIX.BLOB_PENDING));
+    for (const [storeKey] of await kvStore.entries(PREFIX.BLOB_PENDING)) this.blobs.blobPending.add(unprefix(storeKey, PREFIX.BLOB_PENDING));
 
     for (const [storeKey, upto] of await kvStore.entries<number>(PREFIX.SNAPSHOT)) this.snapUpto.set(unprefix(storeKey, PREFIX.SNAPSHOT), upto);
   }
@@ -643,8 +615,8 @@ export class SyncEngine {
     this.stopped = false;
     await this.loadState(this.o.kv);
 
-    this.shared = (await this.readIds(this.sharedPath)) ?? new Set();
-    this.enabled = (await this.readIds(this.enabledPath)) ?? new Set();
+    this.bundles.shared = (await this.bundles.readIds(this.bundles.sharedPath)) ?? new Set();
+    this.bundles.enabled = (await this.bundles.readIds(this.bundles.enabledPath)) ?? new Set();
     await this.reloadSettings();
 
     if (this.indexRev > 0) this.ready = true;
@@ -667,7 +639,7 @@ export class SyncEngine {
     while (this.pendingPromises().length) await Promise.all(this.pendingPromises());
 
     this.clearTimers();
-    this.dlFails.clear();
+    this.blobs.dlFails.clear();
 
     for (const docState of [...this.docs.values()]) {
       docState.bound?.handle.destroy();
@@ -733,7 +705,7 @@ export class SyncEngine {
     return id ? this.files.get(id) : undefined;
   }
 
-  private lock<T>(id: string, func: () => Promise<T>): Promise<T> {
+  lock<T>(id: string, func: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(id) ?? Promise.resolve();
     const next = prev.then(func, func);
     const tail = next.catch(() => {});
@@ -786,7 +758,7 @@ export class SyncEngine {
     });
   }
 
-  private setLastHash(id: string, contentHash: string | undefined): void {
+  setLastHash(id: string, contentHash: string | undefined): void {
     if (contentHash === undefined) {
       this.lastHash.delete(id);
       void this.o.kv.del(PREFIX.LAST_HASH + id);
@@ -798,7 +770,7 @@ export class SyncEngine {
     }
   }
 
-  private setStat(id: string, str: { mtime: number; size: number } | null): void {
+  setStat(id: string, str: { mtime: number; size: number } | null): void {
     if (str) {
       this.stats.set(id, str);
       this.seen.set(id, str.mtime);
@@ -810,7 +782,7 @@ export class SyncEngine {
     }
   }
 
-  private tag(path: string, content: string): void {
+  tag(path: string, content: string): void {
     this.tags.set(path, { hash: fastHash(content), until: Date.now() + SELF_WRITE_TTL_MS });
   }
 
@@ -830,7 +802,7 @@ export class SyncEngine {
 
   // ---------- documents ----------
 
-  private load(id: string): Promise<DocState> {
+  load(id: string): Promise<DocState> {
     const existing = this.docs.get(id);
 
     if (existing) {
@@ -861,7 +833,7 @@ export class SyncEngine {
     return docState.ready.then(() => docState);
   }
 
-  private async unload(docState: DocState): Promise<void> {
+  async unload(docState: DocState): Promise<void> {
     this.docs.delete(docState.id);
     docState.awareness?.destroy();
     await docState.persistence?.destroy();
@@ -1091,7 +1063,7 @@ export class SyncEngine {
 
     this.maybeCompact(docState);
 
-    if (this.undecided.has(match.doc)) this.retryCollision(match.doc);
+    if (this.conflicts.undecided.has(match.doc)) this.conflicts.retryCollision(match.doc);
   }
 
   /** A `seq` below the `after` of the pull means that the server lost updates (restored backup).
@@ -1123,7 +1095,7 @@ export class SyncEngine {
     }
   }
 
-  private startTimer(key: string, delayMs: number, run: () => void): void {
+  startTimer(key: string, delayMs: number, run: () => void): void {
     clearTimeout(this.timers.get(key));
     this.timers.set(
       key,
@@ -1147,7 +1119,7 @@ export class SyncEngine {
     ws?.forEach((resolve) => resolve(true));
   }
 
-  private pull(id: string): Promise<boolean> {
+  pull(id: string): Promise<boolean> {
     return new Promise((resolve) => {
       const list = this.pullWaiters.get(id) ?? [];
 
@@ -1197,13 +1169,13 @@ export class SyncEngine {
   /** Queues the live files that the server index does not have (rev 0, nothing queued yet), as if they were new. */
   private async queueUnknownFiles(): Promise<void> {
     for (const fileRecord of [...this.files.values()]) {
-      if (fileRecord.deleted || fileRecord.rev > 0 || this.pendingIdx.has(fileRecord.file) || this.blobPending.has(fileRecord.file)) continue;
+      if (fileRecord.deleted || fileRecord.rev > 0 || this.pendingIdx.has(fileRecord.file) || this.blobs.blobPending.has(fileRecord.file)) continue;
 
       if (!(await this.o.fs.stat(fileRecord.path))) continue;
 
       if (!isDocType(fileRecord.type)) {
         await this.lock(fileRecord.file, async () => {
-          if (await this.uploadBlob(fileRecord)) await this.markIndexPending(fileRecord);
+          if (await this.blobs.uploadBlob(fileRecord)) await this.markIndexPending(fileRecord);
         });
         continue;
       }
@@ -1239,7 +1211,7 @@ export class SyncEngine {
   }
 
   private auditUnpushed(): void {
-    const unpushed = new Set([...this.dirty, ...this.pendingIdx, ...this.blobPending]).size;
+    const unpushed = new Set([...this.dirty, ...this.pendingIdx, ...this.blobs.blobPending]).size;
 
     if (unpushed > 0) this.audit("resync", { message: `${unpushed} unpushed files after reconnect` });
   }
@@ -1250,7 +1222,7 @@ export class SyncEngine {
 
     if (!alive()) return false;
 
-    await this.flushBlobUploads();
+    await this.blobs.flushBlobUploads();
     await this.scan();
 
     if (!alive()) return false;
@@ -1289,9 +1261,9 @@ export class SyncEngine {
 
       if (!alive()) return;
 
-      await this.downloadMissingBlobs(alive);
+      await this.blobs.downloadMissingBlobs(alive);
 
-      if (alive()) await this.ensureSharedPlugins();
+      if (alive()) await this.bundles.ensureSharedPlugins();
 
       if (alive()) this.o.plugins?.caughtUp();
     } catch (error) {
@@ -1331,7 +1303,7 @@ export class SyncEngine {
     return ver;
   }
 
-  private async putIndex(fileRecord: FileRec): Promise<void> {
+  async putIndex(fileRecord: FileRec): Promise<void> {
     const ver = await this.markIndexPending(fileRecord);
 
     if (this.transport.connected) this.background("index put " + fileRecord.path, this.sendIndexPut(fileRecord, ver));
@@ -1347,7 +1319,7 @@ export class SyncEngine {
       });
 
       if (putReply.t === "reject") {
-        await this.onConflict(fileRecord, putReply.file);
+        await this.conflicts.onConflict(fileRecord, putReply.file);
 
         return;
       }
@@ -1372,7 +1344,7 @@ export class SyncEngine {
 
     this.indexRev = Math.max(this.indexRev, ackRev);
     await this.o.kv.set(META.INDEX_REV, this.indexRev);
-    const prefix = this.pluginFile(fileRecord.path);
+    const prefix = this.bundles.pluginFile(fileRecord.path);
 
     if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set(PREFIX.PREV_REV + prefix.id, ackRev);
 
@@ -1404,130 +1376,8 @@ export class SyncEngine {
     await Promise.all(jobs);
   }
 
-  private async onConflict(fileRecord: FileRec, otherId: string): Promise<void> {
-    const cur = this.files.get(fileRecord.file);
-
-    if (!cur) return;
-
-    await this.lock(cur.file, () => this.loseCollision(cur, otherId));
-  }
-
-  private collisionSettled(cur: FileRec, otherId: string): boolean {
-    return cur.deleted || this.files.get(cur.file) !== cur || this.conflicts.get(cur.file)?.other === otherId;
-  }
-
-  private async loseCollision(cur: FileRec, otherId: string): Promise<void> {
-    if (this.collisionSettled(cur, otherId)) return;
-
-    if (adoptsWithoutCompare(cur)) {
-      await this.adopt(cur, otherId);
-
-      return;
-    }
-
-    this.collisionHold.add(otherId);
-    let held = false;
-
-    try {
-      const verdict = await this.collisionVerdict(cur, otherId);
-
-      if (verdict === "adopt") {
-        await this.adopt(cur, otherId);
-
-        return;
-      }
-
-      if (verdict === "hold") {
-        held = true;
-
-        return;
-      }
-
-      await this.keepBoth(cur, otherId);
-    } finally {
-      if (!held) {
-        this.collisionHold.delete(otherId);
-        this.collisionSince.delete(cur.file);
-        this.undecided.delete(otherId);
-      }
-    }
-
-    await this.pullOther(otherId);
-  }
-
-  private async collisionVerdict(cur: FileRec, otherId: string): Promise<"adopt" | "hold" | "split"> {
-    if (cur.type !== FileType.Note && cur.type !== FileType.Canvas) return "split";
-
-    const same = await this.sameContent(cur, otherId);
-
-    if (same === "equal") return "adopt";
-
-    if (same !== "undecided") return "split";
-
-    return this.waitForDecision(cur, otherId);
-  }
-
-  /** Waits for the other file to finish loading. After the wait, both files stay. */
-  private waitForDecision(cur: FileRec, otherId: string): "hold" | "split" {
-    const wait = this.o.collisionWaitMs ?? COLLISION_WAIT_MS;
-    let since = this.collisionSince.get(cur.file);
-
-    if (since === undefined) {
-      since = Date.now();
-      this.collisionSince.set(cur.file, since);
-      this.startTimer("c:" + cur.file, wait + COLLISION_RETRY_SLACK_MS, () => this.retryCollision(otherId));
-    }
-
-    if (Date.now() - since >= wait) return "split";
-
-    this.undecided.set(otherId, cur.file);
-
-    return "hold";
-  }
-
-  private async keepBoth(cur: FileRec, otherId: string): Promise<void> {
-    const origPath = cur.path;
-    const newPath = this.uniquePath(cur.path);
-    const message = `same path as another file, renamed from ${cur.path}`;
-
-    this.emit("conflict", { path: newPath, message, pending: cur.type !== FileType.Blob });
-    this.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message });
-    await this.moveRec(cur, newPath);
-
-    if (cur.type !== FileType.Blob) await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
-  }
-
-  private async pullOther(otherId: string): Promise<void> {
-    const fileRecord = this.files.get(otherId);
-
-    if (!fileRecord || fileRecord.deleted) return;
-
-    if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
-
-    this.background("pull " + fileRecord.path, this.pull(otherId));
-    this.scheduleReconcile(otherId);
-  }
-
-  private retryCollision(otherId: string): void {
-    const mineId = this.undecided.get(otherId);
-
-    if (!mineId) return;
-
-    const mine = this.files.get(mineId);
-
-    if (!mine || mine.deleted) {
-      this.undecided.delete(otherId);
-      this.collisionSince.delete(mineId);
-      this.collisionHold.delete(otherId);
-
-      return;
-    }
-
-    this.background("collision " + mine.path, this.lock(mineId, () => this.loseCollision(mine, otherId)));
-  }
-
   /** Moves a file on disk and in the index to `newPath`. */
-  private async moveRec(fileRecord: FileRec, newPath: string): Promise<void> {
+  async moveRec(fileRecord: FileRec, newPath: string): Promise<void> {
     await this.renameLocal(fileRecord.path, newPath);
 
     if (this.byPathKey.get(fileRecord.pathKey) === fileRecord.file) this.byPathKey.delete(fileRecord.pathKey);
@@ -1539,146 +1389,14 @@ export class SyncEngine {
     await this.putIndex(fileRecord);
   }
 
-  /** Compares the local file `cur` with the live file `otherId`. Pulls the other file. */
-  private async sameContent(cur: FileRec, otherId: string): Promise<"equal" | "different" | "undecided"> {
-    await this.learn(otherId);
-    const fileRecord = this.files.get(otherId);
-
-    if (!fileRecord || fileRecord.deleted || fileRecord.type !== cur.type || !this.transport.connected) return "different";
-
-    const disk = (await this.o.fs.stat(cur.path)) ? await this.o.fs.read(cur.path) : null;
-
-    if (disk === null) return "different";
-
-    return this.compareRemote(fileRecord, disk);
-  }
-
-  private async compareRemote(fileRecord: FileRec, disk: string): Promise<"equal" | "different" | "undecided"> {
-    const fmt = fileRecord.format ?? Format.Text;
-
-    await this.pull(fileRecord.file);
-    const docState = await this.load(fileRecord.file);
-    const rendered = renderFile(docState.ydoc, fmt, null);
-
-    if ((this.cursors.get(fileRecord.file) ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
-
-    return contentEqual(fmt, rendered, disk) ? "equal" : "different";
-  }
-
   /** Makes the index entry of `id` known, from the server if needed. */
-  private async learn(id: string): Promise<void> {
+  async learn(id: string): Promise<void> {
     if (this.files.has(id)) return;
 
     await this.requestIndex(Math.max(0, this.indexRev - 1));
   }
 
-  private async addConflict(conflict: PendingConflict): Promise<void> {
-    this.conflicts.set(conflict.file, conflict);
-    await this.o.kv.set(PREFIX.CONFLICT + conflict.file, conflict);
-  }
-
-  private async clearConflictsOf(id: string): Promise<void> {
-    for (const conflict of [...this.conflicts.values()]) {
-      if (conflict.file !== id && conflict.other !== id) continue;
-
-      this.conflicts.delete(conflict.file);
-      await this.o.kv.del(PREFIX.CONFLICT + conflict.file);
-    }
-  }
-
-  /** The unresolved path conflicts whose conflict copy still exists. */
-  pendingConflicts(): (PendingConflict & { path: string })[] {
-    const out: (PendingConflict & { path: string })[] = [];
-
-    for (const conflict of this.conflicts.values()) {
-      const mine = this.files.get(conflict.file);
-
-      if (mine && !mine.deleted) out.push({ ...conflict, path: mine.path });
-    }
-
-    return out;
-  }
-
-  /** The text of the conflict copy and of the file at the original path. */
-  async conflictTexts(file: string): Promise<{ mine: string; theirs: string }> {
-    const conflict = this.conflicts.get(file);
-    const mine = this.files.get(file);
-    const theirs = conflict && this.files.get(conflict.other);
-
-    if (!conflict || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error(CONFLICT_GONE);
-
-    if (conflict.kind === "blob") throw new Error("not a text conflict");
-
-    return { mine: await this.currentText(mine.path), theirs: await this.currentText(theirs.path) };
-  }
-
-  private liveSides(file: string): { mine: FileRec; theirs: FileRec } {
-    const conflict = this.conflicts.get(file);
-    const mine = this.files.get(file);
-    const theirs = conflict && this.files.get(conflict.other);
-
-    if (!conflict || !mine || mine.deleted || !theirs || theirs.deleted) throw new Error(CONFLICT_GONE);
-
-    return { mine, theirs };
-  }
-
-  /** Device, time and size of the two sides of a conflict. The device of the remote side is not known. */
-  async conflictInfo(file: string): Promise<{ mine: { device: string; mtime: number; size: number }; theirs: { device: string | null; size: number } }> {
-    const { mine, theirs } = this.liveSides(file);
-    const fileStat = await this.o.fs.stat(mine.path);
-    const stamp = await this.o.fs.stat(theirs.path);
-
-    return {
-      mine: { device: this.o.deviceName, mtime: fileStat?.mtime ?? 0, size: fileStat?.size ?? 0 },
-      theirs: { device: null, size: stamp?.size ?? 0 },
-    };
-  }
-
-  private async dropLocal(fileRecord: FileRec): Promise<void> {
-    await this.lock(fileRecord.file, async () => {
-      await this.removeLocal(fileRecord);
-      await this.localDeleted(fileRecord);
-    });
-  }
-
-  /** Keeps my copy of a blob conflict: its bytes replace the other file. */
-  private async keepMineBlob(mine: FileRec | undefined, theirs: FileRec | undefined): Promise<void> {
-    if (!theirs || theirs.deleted || !mine || mine.deleted || !(await this.o.fs.stat(mine.path))) return;
-
-    const diskBytes = await this.o.fs.readBinary(mine.path);
-
-    await this.dropLocal(mine);
-    await this.lock(theirs.file, async () => {
-      await this.o.fs.writeBinary(theirs.path, diskBytes);
-
-      if (await this.uploadBlob(theirs)) await this.putIndex(theirs);
-    });
-  }
-
-  private async keepMineText(mine: FileRec | undefined, theirs: FileRec | undefined, origPath: string): Promise<void> {
-    if (theirs && !theirs.deleted) await this.dropLocal(theirs);
-
-    if (mine && !mine.deleted) await this.lock(mine.file, () => this.moveRec(mine, origPath));
-  }
-
-  async resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
-    const conflict = this.conflicts.get(file);
-
-    if (!conflict) throw new Error(CONFLICT_GONE);
-
-    const mine = this.files.get(file);
-    const theirs = this.files.get(conflict.other);
-
-    if (choice === "theirs" && mine && !mine.deleted) await this.dropLocal(mine);
-
-    if (choice === "mine" && conflict.kind === "blob") await this.keepMineBlob(mine, theirs);
-    else if (choice === "mine") await this.keepMineText(mine, theirs, conflict.origPath);
-
-    this.conflicts.delete(file);
-    await this.o.kv.del(PREFIX.CONFLICT + file);
-  }
-
-  private uniquePath(path: string): string {
+  uniquePath(path: string): string {
     const dir = dirOf(path);
     const base = baseOf(path);
     const ext = extOf(base);
@@ -1691,77 +1409,15 @@ export class SyncEngine {
     }
   }
 
-  /** Removes a file that never reached the server from every local table. */
-  private async forgetUnsynced(mine: FileRec): Promise<void> {
-    this.pendingIdx.delete(mine.file);
-    this.pendingIdxVer.delete(mine.file);
-    await this.o.kv.del(PREFIX.PENDING_INDEX + mine.file);
-    this.files.delete(mine.file);
-
-    if (this.byPathKey.get(mine.pathKey) === mine.file) this.byPathKey.delete(mine.pathKey);
-
-    await this.o.kv.del(PREFIX.INDEX + mine.file);
-    this.cursors.delete(mine.file);
-    await this.o.kv.del(PREFIX.CURSOR + mine.file);
-    this.dirty.delete(mine.file);
-    await this.o.kv.del(PREFIX.DIRTY + mine.file);
-    await this.o.kv.del(PREFIX.STATE_VECTOR + mine.file);
-    this.setLastHash(mine.file, undefined);
-    this.setBlobState(mine.file, null);
-    this.markBlobPending(mine.file, false);
-  }
-
-  private async adopt(mine: FileRec, otherId: string): Promise<void> {
-    // A reconcile of the other file before the merge would move the local file aside.
-    this.collisionHold.add(otherId);
-
-    try {
-      await this.replaceByOther(mine, otherId);
-    } finally {
-      this.collisionHold.delete(otherId);
-    }
-
-    if (this.files.has(otherId)) await this.reconcile(otherId);
-  }
-
-  /** Removes the local file record and takes the other file in its place. */
-  private async replaceByOther(mine: FileRec, otherId: string): Promise<void> {
-    this.emit("conflict", { path: mine.path, message: "adopted the remote file" });
-    this.audit("conflict", { path: mine.path, doc: mine.file, other: otherId, message: "adopted the remote file" });
-
-    if (mine.rev > 0) {
-      await this.tombstone(mine);
-    } else {
-      await this.forgetUnsynced(mine);
-    }
-
-    const docState = this.docs.get(mine.file);
-
-    if (docState) await this.unload(docState);
-
-    await this.learn(otherId);
-    const fileRecord = this.files.get(otherId);
-
-    if (!fileRecord) return;
-
-    const merge = mine.type === FileType.Data || mine.type === FileType.Config;
-
-    if (merge && !this.lastHash.has(otherId)) this.setLastHash(otherId, "adopted");
-
-    await this.pull(otherId);
-
-    if (merge) await this.mergeIntoDisk(fileRecord);
-  }
-
   /** Puts the keys of the file on disk into the shared document. The next reconcile writes the result to disk,
    *  also when a remote update arrives before it. */
-  private async mergeIntoDisk(fileRecord: FileRec): Promise<void> {
+  async mergeIntoDisk(fileRecord: FileRec): Promise<void> {
     if (!fileRecord.format || !(await this.o.fs.stat(fileRecord.path))) return;
 
     const disk = await this.o.fs.read(fileRecord.path);
     const docState = await this.load(fileRecord.file);
     const remote = renderFile(docState.ydoc, fileRecord.format, disk);
-    const merged = fileRecord.path === this.sharedPath ? mergeIdLists(remote, disk) : mergeData(fileRecord.format, remote, disk);
+    const merged = fileRecord.path === this.bundles.sharedPath ? mergeIdLists(remote, disk) : mergeData(fileRecord.format, remote, disk);
 
     if (merged === null) return;
 
@@ -1876,24 +1532,6 @@ export class SyncEngine {
     this.debounceLocal(old.path);
   }
 
-  private async keepEditedBlob(old: FileRec): Promise<void> {
-    this.setBlobState(old.file, null);
-    this.markBlobPending(old.file, false);
-    this.setStat(old.file, null);
-    this.debounceLocal(old.path);
-  }
-
-  private async deletePluginFile(old: FileRec, id: string): Promise<void> {
-    const over = this.o.pluginOverrides?.();
-
-    if (!over || over[id] === "off") return;
-
-    this.emit("delete", { path: old.path, message: "remote" });
-    await this.o.plugins?.removing(id);
-    await this.removeLocal(old);
-    this.o.plugins?.bundleWritten(id, null);
-  }
-
   private async onRemoteDelete(old: FileRec): Promise<void> {
     const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
 
@@ -1903,11 +1541,11 @@ export class SyncEngine {
 
     if (keepDoc) return this.keepEditedDoc(old);
 
-    if (old.type === FileType.Blob && (await this.blobEditedLocally(old))) return this.keepEditedBlob(old);
+    if (old.type === FileType.Blob && (await this.blobs.blobEditedLocally(old))) return this.blobs.keepEditedBlob(old);
 
-    const plugin = this.pluginFile(old.path);
+    const plugin = this.bundles.pluginFile(old.path);
 
-    if (plugin) return this.deletePluginFile(old, plugin.id);
+    if (plugin) return this.bundles.deletePluginFile(old, plugin.id);
 
     this.emit("delete", { path: old.path, message: "remote" });
     await this.removeLocal(old);
@@ -1923,19 +1561,6 @@ export class SyncEngine {
     } catch (error) {
       this.log("prune failed", old.path, error);
     }
-  }
-
-  /** Starts the collision handling when another live file of this device holds the path. Returns true for a doc. */
-  private startCollision(holder: FileRec | undefined, fileRecord: FileRec): boolean {
-    if (!holder || holder.deleted || !this.pendingIdx.has(holder.file)) return false;
-
-    const collided = isDocType(fileRecord.type);
-
-    if (collided) this.collisionHold.add(fileRecord.file);
-
-    this.background("collision " + holder.path, this.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)));
-
-    return collided;
   }
 
   /** Keeps the entry for later when this device has an index change of the file that is not sent yet. */
@@ -1973,7 +1598,7 @@ export class SyncEngine {
 
     if (!fileRecord.deleted) this.byPathKey.set(fileRecord.pathKey, fileRecord.file);
 
-    if (fileRecord.deleted) await this.clearConflictsOf(fileRecord.file);
+    if (fileRecord.deleted) await this.conflicts.clearConflictsOf(fileRecord.file);
 
     await this.persistRec(fileRecord);
 
@@ -1992,7 +1617,7 @@ export class SyncEngine {
     if (!fileRecord) return;
 
     await this.applyOld(old, fileRecord);
-    const collided = this.startCollision(await this.installRec(fileRecord), fileRecord);
+    const collided = this.conflicts.startCollision(await this.installRec(fileRecord), fileRecord);
 
     if (fileRecord.deleted) return;
 
@@ -2004,7 +1629,7 @@ export class SyncEngine {
   }
 
   private async afterApply(fileRecord: FileRec, old: FileRec | undefined): Promise<void> {
-    if (!isDocType(fileRecord.type)) return this.onRemoteBlob(fileRecord);
+    if (!isDocType(fileRecord.type)) return this.blobs.onRemoteBlob(fileRecord);
 
     if ((!old || old.deleted || !isDocType(old.type)) && this.transport.connected) this.background("pull " + fileRecord.path, this.pull(fileRecord.file));
   }
@@ -2022,19 +1647,7 @@ export class SyncEngine {
     return fastHash(await this.o.fs.read(fileRecord.path)) !== this.lastHash.get(fileRecord.file);
   }
 
-  private async blobEditedLocally(fileRecord: FileRec): Promise<boolean> {
-    if (!(await this.o.fs.stat(fileRecord.path))) return false;
-
-    if (this.blobPending.has(fileRecord.file)) return true;
-
-    const synced = this.blobState.get(fileRecord.file);
-
-    if (!synced) return false;
-
-    return (await sha256Hex(await this.o.fs.readBinary(fileRecord.path))) !== synced.plain;
-  }
-
-  private async removeLocal(fileRecord: FileRec): Promise<void> {
+  async removeLocal(fileRecord: FileRec): Promise<void> {
     this.selfOp("del:" + fileRecord.path);
 
     try {
@@ -2051,11 +1664,11 @@ export class SyncEngine {
 
     this.setLastHash(fileRecord.file, undefined);
     this.setStat(fileRecord.file, null);
-    this.setBlobState(fileRecord.file, null);
-    this.markBlobPending(fileRecord.file, false);
+    this.blobs.setBlobState(fileRecord.file, null);
+    this.blobs.markBlobPending(fileRecord.file, false);
   }
 
-  private async renameLocal(from: string, to: string): Promise<void> {
+  async renameLocal(from: string, to: string): Promise<void> {
     this.selfOp(`mv:${from}>${to}`);
 
     try {
@@ -2126,149 +1739,14 @@ export class SyncEngine {
    *  bundle file of a plugin that does not run here. For the bundle file it forgets the local copy, so that the
    *  next `applyBundle` downloads it again. */
   private skipExcluded(fileRecord: FileRec): boolean {
-    const prefix = this.pluginFile(fileRecord.path);
+    const prefix = this.bundles.pluginFile(fileRecord.path);
 
     if (!prefix || this.o.settings().pluginRuns(prefix.id)) return !this.synced(fileRecord.path);
 
-    this.setBlobState(fileRecord.file, null);
+    this.blobs.setBlobState(fileRecord.file, null);
     this.setStat(fileRecord.file, null);
 
     return true;
-  }
-
-  /** The IDs of the plugins with a `manifest.json` on the server. */
-  remotePlugins(): string[] {
-    const ids = new Set<string>();
-
-    for (const fileRecord of this.files.values()) {
-      const prefix = this.pluginFile(fileRecord.path);
-
-      if (!fileRecord.deleted && prefix?.file === MANIFEST_FILE) ids.add(prefix.id);
-    }
-
-    return [...ids];
-  }
-
-  /** Deletes all files of one plugin, `data.json` included, here and on the server, and removes it from the shared list.
-   *  Each device that syncs the plugin then removes it. */
-  async deletePlugin(id: string): Promise<void> {
-    await this.o.plugins?.removing(id);
-
-    for (const fileRecord of [...this.files.values()]) {
-      if (fileRecord.deleted || (this.pluginFile(fileRecord.path)?.id ?? pluginSettingsOf(fileRecord.path, this.o.settings().configDir)) !== id) continue;
-
-      await this.lock(fileRecord.file, async () => {
-        await this.removeLocal(fileRecord);
-        await this.localDeleted(fileRecord);
-      });
-    }
-
-    if (this.shared.has(id)) await this.setSharedPlugins([...this.shared].filter((item) => item !== id));
-  }
-
-  /** The plugin IDs in the local shared list. */
-  sharedPlugins(): ReadonlySet<string> {
-    return this.shared;
-  }
-
-  /** Writes the shared plugin list. It syncs to the other devices. */
-  async setSharedPlugins(ids: Iterable<string>): Promise<void> {
-    await this.o.fs.write(this.sharedPath, JSON.stringify([...new Set(ids)].sort(), null, 2));
-    await this.sharedWritten();
-  }
-
-  /** With plugin code sync on: creates the shared list from the local `community-plugins.json`
-   *  when neither the server nor the disk has it. */
-  async ensureSharedPlugins(): Promise<void> {
-    if (!this.o.pluginOverrides?.()) return;
-
-    const fileRecord = this.recByPath(this.sharedPath);
-
-    if ((fileRecord && !fileRecord.deleted) || (await this.o.fs.stat(this.sharedPath))) return;
-
-    const ids = (await this.readIds(this.enabledPath)) ?? new Set<string>();
-
-    ids.delete(PLUGIN_ID);
-    await this.setSharedPlugins(ids);
-  }
-
-  /** Writes `community-plugins.json` as Obsink's own write, so it does not change the shared list. */
-  async writeEnabled(ids: Iterable<string>): Promise<void> {
-    const want = new Set(ids);
-    const cur = await this.readIds(this.enabledPath);
-
-    this.enabled = want;
-
-    if (cur && cur.size === want.size && [...want].every((id) => cur.has(id))) return;
-
-    const listText = JSON.stringify([...want], null, 2);
-
-    this.tag(this.enabledPath, listText);
-    await this.o.fs.write(this.enabledPath, listText);
-  }
-
-  private async readIds(path: string): Promise<Set<string> | null> {
-    try {
-      const parsedIds = JSON.parse(await this.o.fs.read(path));
-
-      return Array.isArray(parsedIds) ? new Set(parsedIds.filter((item): item is string => typeof item === "string")) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** After a write of the shared list: installs the bundles that now run here and tells the app. */
-  private async sharedWritten(): Promise<void> {
-    const next = await this.readIds(this.sharedPath);
-
-    if (!next) return;
-
-    const changed = [...new Set([...next, ...this.shared])].filter((id) => next.has(id) !== this.shared.has(id));
-
-    if (!changed.length) return;
-
-    this.shared = next;
-    await this.pluginToggled(changed);
-    this.o.plugins?.sharedChanged();
-  }
-
-  /** A local write of `community-plugins.json` that Obsink did not make: plugins turned on or off without an override go to the shared list. */
-  private async enabledWritten(): Promise<void> {
-    const now = await this.readIds(this.enabledPath);
-
-    if (!now) return;
-
-    const prev = this.enabled;
-
-    this.enabled = now;
-    const over = this.o.pluginOverrides?.();
-
-    if (!over) return;
-
-    const next = this.sharedAfterToggle(prev, now, over);
-
-    if (next.size !== this.shared.size || [...next].some((id) => !this.shared.has(id))) await this.setSharedPlugins(next);
-  }
-
-  private sharedAfterToggle(prev: Set<string>, now: Set<string>, over: Record<string, string>): Set<string> {
-    const next = new Set(this.shared);
-
-    for (const id of now) if (!prev.has(id) && !over[id] && id !== PLUGIN_ID) next.add(id);
-
-    for (const id of prev) if (!now.has(id) && !over[id]) next.delete(id);
-
-    return next;
-  }
-
-  /** Call after the user turns plugin sync on or off. For each plugin that now syncs: uploads the local files and installs the server bundle. */
-  async pluginToggled(ids: string[]): Promise<void> {
-    const on = ids.filter((id) => this.o.settings().pluginRuns(id));
-
-    if (!on.length) return;
-
-    await this.scan();
-
-    for (const id of on) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log(BUNDLE_FAILED, id, error));
   }
 
   notifyRenamed(from: string, to: string): void {
@@ -2304,7 +1782,7 @@ export class SyncEngine {
     this.background("rename " + to, renamed);
   }
 
-  private debounceLocal(path: string): void {
+  debounceLocal(path: string): void {
     const pendingKey = "p:" + path;
     const timeout = this.timers.get(pendingKey);
 
@@ -2315,7 +1793,7 @@ export class SyncEngine {
       setTimeout(() => {
         this.timers.delete(pendingKey);
         this.background("local change " + path, this.localChanged(path));
-      }, this.pluginFile(path) ? (this.o.pluginQuietMs ?? PLUGIN_QUIET_MS) : (this.o.quietMs ?? LOCAL_QUIET_MS)),
+      }, this.bundles.pluginFile(path) ? (this.o.pluginQuietMs ?? PLUGIN_QUIET_MS) : (this.o.quietMs ?? LOCAL_QUIET_MS)),
     );
   }
 
@@ -2331,15 +1809,15 @@ export class SyncEngine {
   }
 
   private async localChanged(path: string): Promise<void> {
-    if (path === this.enabledPath && !this.stopped) return this.enabledWritten();
+    if (path === this.bundles.enabledPath && !this.stopped) return this.bundles.enabledWritten();
 
     const classified = await this.classifyPath(path);
 
     if (!classified || !this.active()) return;
 
-    const prefix = this.pluginFile(path);
+    const prefix = this.bundles.pluginFile(path);
 
-    if (prefix) return this.scheduleUpload(prefix.id);
+    if (prefix) return this.bundles.scheduleUpload(prefix.id);
 
     const known = this.recByPath(path);
 
@@ -2363,25 +1841,25 @@ export class SyncEngine {
     await this.createLocal(path, classified.type, classified.format);
   }
 
-  private async localDeleted(fileRecord: FileRec): Promise<void> {
+  async localDeleted(fileRecord: FileRec): Promise<void> {
     this.emit("delete", { path: fileRecord.path, message: "local" });
     this.audit("delete", { path: fileRecord.path, doc: fileRecord.file, message: "local", origin: "local" });
     await this.tombstone(fileRecord);
   }
 
   /** Marks the file deleted and sends the delete to the server. */
-  private async tombstone(fileRecord: FileRec): Promise<void> {
+  async tombstone(fileRecord: FileRec): Promise<void> {
     fileRecord.deleted = true;
     this.docs.get(fileRecord.file)?.bound?.handle.destroy();
-    await this.clearConflictsOf(fileRecord.file);
+    await this.conflicts.clearConflictsOf(fileRecord.file);
     this.clearDirty(fileRecord.file);
 
     if (this.byPathKey.get(fileRecord.pathKey) === fileRecord.file) this.byPathKey.delete(fileRecord.pathKey);
 
     this.setLastHash(fileRecord.file, undefined);
     this.setStat(fileRecord.file, null);
-    this.setBlobState(fileRecord.file, null);
-    this.markBlobPending(fileRecord.file, false);
+    this.blobs.setBlobState(fileRecord.file, null);
+    this.blobs.markBlobPending(fileRecord.file, false);
     await this.putIndex(fileRecord);
   }
 
@@ -2394,17 +1872,8 @@ export class SyncEngine {
     await this.createLocal(alt, type, format);
   }
 
-  /** A plugin file outside of an upload of its bundle, or a too large one, is not a new file. */
-  private async isUnsyncedPluginFile(path: string): Promise<boolean> {
-    const prefix = this.pluginFile(path);
-
-    if (!prefix) return false;
-
-    return !this.bundleUploading.has(prefix.id) || ((await this.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX;
-  }
-
-  private async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
-    if (await this.isUnsyncedPluginFile(path)) return;
+  async createLocal(path: string, type: FileType, format: Format | null): Promise<void> {
+    if (await this.bundles.isUnsyncedPluginFile(path)) return;
 
     const kept = this.keptAfterDelete.delete(path);
     const old = kept ? null : await this.oldCopy(path, type, format);
@@ -2449,7 +1918,7 @@ export class SyncEngine {
 
   /** Puts the content of a new local file into its doc, or uploads the blob. Returns false when the upload failed. */
   private async loadNewContent(fileRecord: FileRec, path: string, format: Format | null): Promise<boolean> {
-    if (!isDocType(fileRecord.type)) return this.uploadBlob(fileRecord);
+    if (!isDocType(fileRecord.type)) return this.blobs.uploadBlob(fileRecord);
 
     const raw = await this.o.fs.read(path);
     const docState = await this.load(fileRecord.file);
@@ -2554,7 +2023,7 @@ export class SyncEngine {
 
   private async sameAsRecord(fileRecord: FileRec, fmt: Format, disk: string, plain: string): Promise<boolean> {
     if (!isDocType(fileRecord.type)) {
-      const blobBytes = await this.downloadBlob(fileRecord);
+      const blobBytes = await this.blobs.downloadBlob(fileRecord);
 
       return !!blobBytes && (await sha256Hex(blobBytes)) === plain;
     }
@@ -2612,7 +2081,7 @@ export class SyncEngine {
     const byHash = new Map<string, FileRec[]>();
 
     for (const fileRecord of missing) {
-      const contentHash = isDocType(fileRecord.type) ? this.lastHash.get(fileRecord.file) : this.blobState.get(fileRecord.file)?.plain;
+      const contentHash = isDocType(fileRecord.type) ? this.lastHash.get(fileRecord.file) : this.blobs.blobState.get(fileRecord.file)?.plain;
 
       if (!contentHash) continue;
 
@@ -2641,7 +2110,7 @@ export class SyncEngine {
 
     const fileStat = await this.o.fs.stat(path);
     const cached = this.stats.get(fileRecord.file);
-    const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobState.has(fileRecord.file);
+    const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobs.blobState.has(fileRecord.file);
 
     if (fileStat && cached && cached.mtime === fileStat.mtime && cached.size === fileStat.size && known) return;
 
@@ -2660,7 +2129,7 @@ export class SyncEngine {
       if (!classified) continue;
 
       seen.add(path);
-      const prefix = this.pluginFile(path);
+      const prefix = this.bundles.pluginFile(path);
 
       if (prefix) bundles.add(prefix.id);
 
@@ -2681,7 +2150,7 @@ export class SyncEngine {
     const missingAll: FileRec[] = [];
 
     for (const fileRecord of [...this.files.values()]) {
-      const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobState.has(fileRecord.file);
+      const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobs.blobState.has(fileRecord.file);
 
       if (!fileRecord.deleted && known && !seen.has(fileRecord.path) && !(await this.o.fs.stat(fileRecord.path))) missingAll.push(fileRecord);
     }
@@ -2720,7 +2189,7 @@ export class SyncEngine {
       }
     }
 
-    for (const id of bundles) await this.uploadBundle(id).catch((error) => this.log("plugin upload failed", id, error));
+    for (const id of bundles) await this.bundles.uploadBundle(id).catch((error) => this.log("plugin upload failed", id, error));
 
     const missing = missingAll.filter((fileRecord) => !this.renamedInScan.has(fileRecord.file));
 
@@ -2735,7 +2204,7 @@ export class SyncEngine {
 
   // ---------- reconcile disk <-> CRDT ----------
 
-  private scheduleReconcile(id: string): void {
+  scheduleReconcile(id: string): void {
     const reconcileKey = "r:" + id;
     const timeout = this.timers.get(reconcileKey);
 
@@ -2755,7 +2224,7 @@ export class SyncEngine {
   }
 
   /** False for a path that this device leaves alone, on disk and on the server. */
-  private synced(path: string): boolean {
+  synced(path: string): boolean {
     return !!classify(path, this.o.settings());
   }
 
@@ -2766,9 +2235,9 @@ export class SyncEngine {
 
     if (!this.synced(fileRecord.path)) return;
 
-    if (!isDocType(fileRecord.type)) return this.reconcileBlob(fileRecord);
+    if (!isDocType(fileRecord.type)) return this.blobs.reconcileBlob(fileRecord);
 
-    if (this.collisionHold.has(fileRecord.file)) return;
+    if (this.conflicts.collisionHold.has(fileRecord.file)) return;
 
     const docState = await this.load(id);
 
@@ -2805,7 +2274,7 @@ export class SyncEngine {
 
     if (fileStat) this.setStat(id, fileStat);
 
-    if (fileRecord.path === this.sharedPath) this.background("shared plugin list", this.sharedWritten());
+    if (fileRecord.path === this.bundles.sharedPath) this.background("shared plugin list", this.bundles.sharedWritten());
 
     await this.pushDiff(docState);
   }
@@ -2988,11 +2457,11 @@ export class SyncEngine {
   private async convertToBlob(fileRecord: FileRec): Promise<void> {
     await this.dropDoc(fileRecord.file);
     Object.assign(fileRecord, { type: FileType.Blob, format: null, blob: null });
-    this.setBlobState(fileRecord.file, { blob: "", plain: "" });
-    this.markBlobPending(fileRecord.file, true);
+    this.blobs.setBlobState(fileRecord.file, { blob: "", plain: "" });
+    this.blobs.markBlobPending(fileRecord.file, true);
     await this.persistRec(fileRecord);
 
-    if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
+    if (await this.blobs.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
   }
 
   /** Puts the file into the doc that the server has for this ID. Without a connection, the next scan tries again.
@@ -3026,13 +2495,13 @@ export class SyncEngine {
     if (!isText || !applyFile(docState.ydoc, target.format!, disk, LOCAL)) {
       await this.dropDoc(id);
 
-      if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
+      if (await this.blobs.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
 
       return;
     }
 
-    this.setBlobState(id, null);
-    this.markBlobPending(id, false);
+    this.blobs.setBlobState(id, null);
+    this.blobs.markBlobPending(id, false);
     Object.assign(fileRecord, target, { blob: null });
     this.setLastHash(id, fastHash(disk));
     this.setStat(id, fileStat);
@@ -3042,479 +2511,28 @@ export class SyncEngine {
   /** An entry turned a doc into a blob, or back. A local edit stays as a conflict copy. */
   private async receiveConversion(old: FileRec, fileRecord: FileRec): Promise<void> {
     const id = old.file;
-    const edited = isDocType(old.type) ? await this.docEditedLocally(old) : await this.blobEditedLocally(old);
+    const edited = isDocType(old.type) ? await this.docEditedLocally(old) : await this.blobs.blobEditedLocally(old);
 
     await this.dropDoc(id);
-    this.setBlobState(id, null);
-    this.markBlobPending(id, false);
+    this.blobs.setBlobState(id, null);
+    this.blobs.markBlobPending(id, false);
     this.setStat(id, null);
 
-    if (edited) return this.keepBlobCopy(old);
+    if (edited) return this.blobs.keepBlobCopy(old);
 
     if (!(await this.o.fs.stat(old.path))) return;
 
     if (isDocType(fileRecord.type)) this.setLastHash(id, fastHash(await this.o.fs.read(old.path)));
     // An empty synced blob differs from the new one, so the download replaces the unchanged file.
-    else this.setBlobState(id, { blob: "", plain: await sha256Hex(await this.o.fs.readBinary(old.path)) });
+    else this.blobs.setBlobState(id, { blob: "", plain: await sha256Hex(await this.o.fs.readBinary(old.path)) });
   }
 
-  // ---------- blobs ----------
-
-  private async localManifestVersion(id: string): Promise<string | null> {
-    try {
-      return JSON.parse(await this.o.fs.read(this.manifestPath(id))).version ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  private setBlobState(id: string, blobState: { blob: string; plain: string } | null): void {
-    if (blobState) {
-      this.blobState.set(id, blobState);
-      void this.o.kv.set(PREFIX.BLOB_STATE + id, blobState);
-    } else {
-      this.blobState.delete(id);
-      void this.o.kv.del(PREFIX.BLOB_STATE + id);
-    }
-  }
-
-  private markBlobPending(id: string, on: boolean): void {
-    if (on) {
-      this.blobPending.add(id);
-      void this.o.kv.set(PREFIX.BLOB_PENDING + id, true);
-    } else {
-      this.blobPending.delete(id);
-      void this.o.kv.del(PREFIX.BLOB_PENDING + id);
-    }
-  }
-
-  private async uploadBlob(fileRecord: FileRec): Promise<boolean> {
-    const prefix = this.pluginFile(fileRecord.path);
-
-    if (prefix && (((await this.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.localManifestVersion(prefix.id)))) return false;
-
-    const diskBytes = await this.o.fs.readBinary(fileRecord.path);
-    const plain = await sha256Hex(diskBytes);
-    const sealed = this.o.codec.seal("blob", fileRecord.file, diskBytes);
-    const blobHash = await sha256Hex(sealed);
-
-    try {
-      await this.api.putBlob(blobHash, sealed);
-    } catch (error) {
-      this.log("blob upload deferred", fileRecord.path, error);
-      this.markBlobPending(fileRecord.file, true);
-      this.setBlobState(fileRecord.file, { blob: "", plain });
-
-      return false;
-    }
-
-    fileRecord.blob = blobHash;
-    this.markBlobPending(fileRecord.file, false);
-    this.setBlobState(fileRecord.file, { blob: blobHash, plain });
-    const fileStat = await this.o.fs.stat(fileRecord.path);
-
-    if (fileStat) this.setStat(fileRecord.file, fileStat);
-
-    return true;
-  }
-
-  private async flushBlobUploads(): Promise<void> {
-    for (const id of [...this.blobPending]) {
-      const fileRecord = this.files.get(id);
-
-      if (!fileRecord || fileRecord.deleted) {
-        this.markBlobPending(id, false);
-        continue;
-      }
-
-      await this.lock(id, async () => {
-        if (!(await this.o.fs.stat(fileRecord.path))) return;
-
-        if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
-      });
-    }
-  }
-
-  private async downloadBlob(fileRecord: FileRec): Promise<Uint8Array | null> {
-    if (!fileRecord.blob) return null;
-
-    try {
-      const sealed = await this.api.getBlob(fileRecord.blob);
-
-      if ((await sha256Hex(sealed)) !== fileRecord.blob) throw new Error("blob hash mismatch");
-
-      return this.o.codec.open("blob", fileRecord.file, sealed);
-    } catch (error) {
-      this.log(DOWNLOAD_FAILED, fileRecord.path, error);
-
-      return null;
-    }
-  }
-
-  private async writeBlobLocal(fileRecord: FileRec, blobBytes: Uint8Array): Promise<void> {
-    const plain = await sha256Hex(blobBytes);
-
-    await this.o.fs.writeBinary(fileRecord.path, blobBytes);
-    this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
-    const fileStat = await this.o.fs.stat(fileRecord.path);
-
-    if (fileStat) this.setStat(fileRecord.file, fileStat);
-  }
-
-  private async onRemoteBlob(fileRecord: FileRec): Promise<void> {
-    const synced = this.blobState.get(fileRecord.file);
-
-    if (!this.synced(fileRecord.path) || (synced && synced.blob === fileRecord.blob)) return;
-
-    const prefix = this.pluginFile(fileRecord.path);
-
-    if (prefix) return this.scheduleBundle(prefix.id);
-
-    const exists = !!(await this.o.fs.stat(fileRecord.path));
-
-    await this.lock(fileRecord.file, async () => {
-      if (exists !== !!synced) return this.reconcileBlob(fileRecord);
-
-      const blobBytes = await this.downloadBlob(fileRecord);
-
-      if (!blobBytes) return this.scheduleDownloadRetry(fileRecord);
-
-      this.dlFails.delete(fileRecord.file);
-      await this.installBlob(fileRecord, blobBytes, exists);
-    });
-  }
-
-  /** Writes a downloaded blob. A local edit of the file stays as a copy, unless it is the same content. */
-  private async installBlob(fileRecord: FileRec, blobBytes: Uint8Array, exists: boolean): Promise<void> {
-    if (exists && (await this.blobEditedLocally(fileRecord))) {
-      const plain = await sha256Hex(blobBytes);
-
-      if ((await sha256Hex(await this.o.fs.readBinary(fileRecord.path))) === plain) {
-        this.markBlobPending(fileRecord.file, false);
-        this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
-        const fileStat = await this.o.fs.stat(fileRecord.path);
-
-        if (fileStat) this.setStat(fileRecord.file, fileStat);
-
-        return;
-      }
-
-      await this.keepBlobCopy(fileRecord);
-    }
-
-    await this.writeBlobLocal(fileRecord, blobBytes);
-  }
-
-  private scheduleDownloadRetry(fileRecord: FileRec): void {
-    if (this.stopped) return;
-
-    const prev = this.dlFails.get(fileRecord.file);
-    const func = prev && prev.blob === fileRecord.blob ? prev : { blob: fileRecord.blob!, "n": 0 };
-
-    if (func.n === 0) this.emit("error", { path: fileRecord.path, message: "blob download failed, retrying" });
-
-    const delay = BLOB_RETRY_MS[Math.min(func.n, BLOB_RETRY_MS.length - 1)];
-
-    func.n++;
-    this.dlFails.set(fileRecord.file, func);
-    const deleteKey = "d:" + fileRecord.file;
-    const timeout = this.timers.get(deleteKey);
-
-    if (timeout) clearTimeout(timeout);
-
-    this.timers.set(
-      deleteKey,
-      setTimeout(() => {
-        this.timers.delete(deleteKey);
-        const cur = this.files.get(fileRecord.file);
-
-        if (this.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== func.blob || this.blobState.get(cur.file)?.blob === cur.blob) {
-          this.dlFails.delete(fileRecord.file);
-
-          return;
-        }
-
-        this.background("blob download " + cur.path, this.onRemoteBlob(cur));
-      }, delay),
-    );
-  }
-
-  /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `fileRecord`. */
-  private async keepBlobCopy(fileRecord: FileRec): Promise<void> {
-    const alt = this.uniquePath(fileRecord.path);
-
-    this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}`, pending: true });
-    this.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment changed on both sides, renamed from ${fileRecord.path}` });
-    await this.renameLocal(fileRecord.path, alt);
-    this.markBlobPending(fileRecord.file, false);
-    this.keptAfterDelete.add(alt);
-    const classified = await this.classifyPath(alt);
-
-    await this.createLocal(alt, classified?.type ?? FileType.Blob, classified?.format ?? null);
-    this.keptAfterDelete.delete(alt);
-    const copy = this.recByPath(alt);
-
-    if (copy && !copy.deleted) await this.addConflict({ file: copy.file, other: fileRecord.file, origPath: fileRecord.path, kind: "blob" });
-  }
-
-  private missingBlob(fileRecord: FileRec): boolean {
-    if (fileRecord.deleted || fileRecord.type !== FileType.Blob || !fileRecord.blob || this.blobPending.has(fileRecord.file)) return false;
-
-    return this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob;
-  }
-
-  private async downloadMissingBlobs(alive: () => boolean): Promise<void> {
-    const bundles = new Set<string>();
-
-    for (const fileRecord of [...this.files.values()]) {
-      if (!alive()) return;
-
-      if (!this.missingBlob(fileRecord)) continue;
-
-      const prefix = this.pluginFile(fileRecord.path);
-
-      if (prefix) bundles.add(prefix.id);
-      else await this.onRemoteBlob(fileRecord).catch((error) => this.log(DOWNLOAD_FAILED, fileRecord.path, error));
-    }
-
-    for (const id of bundles) if (alive()) await this.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.log(BUNDLE_FAILED, id, error));
-  }
-
-  // ---------- plugin bundles ----------
-
-  private scheduleBundle(id: string): void {
-    const bundleKey = "b:" + id;
-    const timeout = this.timers.get(bundleKey);
-
-    if (timeout) clearTimeout(timeout);
-
-    this.timers.set(
-      bundleKey,
-      setTimeout(() => {
-        this.timers.delete(bundleKey);
-        this.background("plugin bundle " + id, this.lock("bundle:" + id, () => this.applyBundle(id)));
-      }, BUNDLE_DEBOUNCE_MS),
-    );
-  }
-
-  private scheduleUpload(id: string): void {
-    const uploadKey = "u:" + id;
-    const timeout = this.timers.get(uploadKey);
-
-    if (timeout) clearTimeout(timeout);
-
-    this.timers.set(
-      uploadKey,
-      setTimeout(() => {
-        this.timers.delete(uploadKey);
-        this.background("plugin upload " + id, this.uploadBundle(id));
-      }, this.o.pluginQuietMs ?? PLUGIN_QUIET_MS),
-    );
-  }
-
-  /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
-  private async serverManifestVersion(id: string): Promise<string | null> {
-    const man = [...this.files.values()].find((fileRecord) => !fileRecord.deleted && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id && this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
-
-    if (!man) return null;
-
-    const cached = await this.o.kv.get<string>(PREFIX.MANIFEST_VERSION + man.blob);
-
-    if (cached != null) return cached;
-
-    const blobBytes = await this.downloadBlob(man);
-
-    if (!blobBytes) throw new Error("cannot read the server manifest of " + id);
-
-    let version = "";
-
-    try {
-      version = String(JSON.parse(dec.decode(blobBytes)).version ?? "");
-    } catch {}
-
-    await this.o.kv.set(PREFIX.MANIFEST_VERSION + man.blob, version);
-
-    return version;
-  }
-
-  /** True when the local plugin is newer than the server copy, or the server has none. */
-  private async uploadAllowed(id: string): Promise<boolean> {
-    const local = await this.localManifestVersion(id);
-
-    if (!local) return false;
-
-    const server = await this.serverManifestVersion(id);
-
-    return server === null || cmpVersion(local, server) > 0;
-  }
-
-  private async uploadBundleFiles(id: string, paths: string[], man: string): Promise<void> {
-    this.bundleUploading.add(id);
-
-    try {
-      for (const path of [...paths.filter((candidate) => candidate !== man), ...paths.filter((candidate) => candidate === man)]) {
-        const fileRecord = this.recByPath(path);
-
-        if (fileRecord && !fileRecord.deleted) await this.reconcile(fileRecord.file);
-        else if (await this.o.fs.stat(path)) await this.createLocal(path, FileType.Blob, null);
-      }
-    } finally {
-      this.bundleUploading.delete(id);
-    }
-  }
-
-  /** Uploads the local files of one plugin, `manifest.json` last, when the local version is newer than the server version. */
-  private uploadBundle(id: string): Promise<void> {
-    return this.lock("bundle:" + id, async () => {
-      if (this.stopped || !this.ready || !this.o.settings().pluginSync(id)) return;
-
-      if (!(await this.uploadAllowed(id))) return;
-
-      const version = (await this.localManifestVersion(id))!;
-      const man = this.manifestPath(id);
-      const paths = (await this.o.fs.list()).filter((path) => this.pluginFile(path)?.id === id && classify(path, this.o.settings()));
-
-      await this.uploadBundleFiles(id, paths, man);
-
-      const fileRecord = this.recByPath(man);
-
-      if (fileRecord?.blob) await this.o.kv.set(PREFIX.MANIFEST_VERSION + fileRecord.blob, version);
-    });
-  }
-
-  /** Writes all changed files of one plugin after all of them are downloaded, `manifest.json` last.
-   *  Refuses an older version unless its index `rev` is newer than the last applied one. */
-  private async applyBundle(id: string): Promise<void> {
-    if (!this.o.settings().pluginRuns(id) || this.stopped) return;
-
-    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id);
-    const man = recs.find((fileRecord) => this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
-    const todo = recs.filter((fileRecord) => this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob && !this.blobPending.has(fileRecord.file));
-
-    if (!man || !todo.length) return;
-
-    const got = new Map<FileRec, Uint8Array>();
-
-    for (const fileRecord of todo) {
-      const blobBytes = await this.downloadBlob(fileRecord);
-
-      if (!blobBytes) return;
-
-      got.set(fileRecord, blobBytes);
-    }
-
-    await this.installBundle(id, man, got);
-  }
-
-  private refuseOlder(man: FileRec, id: string, version: string, installed: string): void {
-    this.emit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
-    this.audit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
-  }
-
-  private async bundleVersion(man: FileRec, got: Map<FileRec, Uint8Array>): Promise<string | null> {
-    try {
-      return String(JSON.parse(dec.decode(got.get(man) ?? (await this.o.fs.readBinary(man.path)))).version);
-    } catch {
-      return null;
-    }
-  }
-
-  /** Checks the version of a downloaded bundle and writes its files. */
-  private async installBundle(id: string, man: FileRec, got: Map<FileRec, Uint8Array>): Promise<void> {
-    const version = await this.bundleVersion(man, got);
-
-    if (version === null) return;
-
-    const installed = await this.localManifestVersion(id);
-    const lastRev = (await this.o.kv.get<number>(PREFIX.PREV_REV + id)) ?? 0;
-
-    if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev) return this.refuseOlder(man, id, version, installed);
-
-    for (const fileRecord of [...got.keys()].sort((leftId, rightId) => Number(leftId === man) - Number(rightId === man))) {
-      await this.lock(fileRecord.file, () => this.writeBlobLocal(fileRecord, got.get(fileRecord)!));
-    }
-
-    await this.o.kv.set(PREFIX.PREV_REV + id, Math.max(lastRev, man.rev));
-    this.announceBundle(man, id, version, installed);
-  }
-
-  private announceBundle(man: FileRec, id: string, version: string, installed: string | null): void {
-    const from = this.senders.get(man.file) ?? null;
-
-    this.emit("plugin", { path: man.path, message: `${installed ? "updated" : "installed"} ${id} ${version}${from ? " from " + from : ""}` });
-    this.o.plugins?.bundleWritten(id, { version, from, update: !!installed });
-  }
-
-  /** A new local file at the path of a synced blob: the same content is adopted, other content moves aside. */
-  private async adoptRemoteBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }): Promise<void> {
-    const remote = await this.downloadBlob(fileRecord);
-
-    if (!remote) return;
-
-    if ((await sha256Hex(remote)) === plain) {
-      this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
-      this.setStat(fileRecord.file, str);
-
-      return;
-    }
-
-    const alt = this.uniquePath(fileRecord.path);
-
-    this.emit("conflict", { path: alt, message: `renamed from ${fileRecord.path}` });
-    this.audit("conflict", { path: alt, doc: fileRecord.file, message: `attachment differs from the synced file, renamed from ${fileRecord.path}` });
-    await this.renameLocal(fileRecord.path, alt);
-    this.debounceLocal(alt);
-    await this.writeBlobLocal(fileRecord, remote);
-  }
-
-  private async reconcileBlob(fileRecord: FileRec): Promise<void> {
-    if (this.converting.has(fileRecord.file)) return;
-
-    const fileStat = await this.o.fs.stat(fileRecord.path);
-    const synced = this.blobState.get(fileRecord.file);
-
-    if (!fileStat) {
-      if (synced) await this.localDeleted(fileRecord);
-
-      return;
-    }
-
-    const cached = this.stats.get(fileRecord.file);
-
-    if (synced && cached && cached.mtime === fileStat.mtime && cached.size === fileStat.size) return;
-
-    const plain = await sha256Hex(await this.o.fs.readBinary(fileRecord.path));
-
-    if (synced && synced.plain === plain) {
-      this.setStat(fileRecord.file, fileStat);
-
-      return;
-    }
-
-    await this.publishBlob(fileRecord, plain, fileStat, !!synced);
-  }
-
-  /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */
-  private async publishBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }, known: boolean): Promise<void> {
-    const prefix = this.pluginFile(fileRecord.path);
-
-    if (prefix && !this.bundleUploading.has(prefix.id)) {
-      if (!known && fileRecord.blob && this.o.settings().pluginRuns(prefix.id)) this.scheduleBundle(prefix.id);
-
-      return;
-    }
-
-    if (!known && fileRecord.blob && !prefix) return this.adoptRemoteBlob(fileRecord, plain, str);
-
-    await this.publishEdit(fileRecord, known && !prefix);
-  }
-
-  private async publishEdit(fileRecord: FileRec, mayConvert: boolean): Promise<void> {
+  async publishEdit(fileRecord: FileRec, mayConvert: boolean): Promise<void> {
     const target = mayConvert ? await this.conversion(fileRecord) : null;
 
     if (target) return this.convertType(fileRecord, target);
 
-    if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
+    if (await this.blobs.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
   }
 
   // ---------- editor ----------
@@ -3736,40 +2754,6 @@ export class SyncEngine {
     return out.sort((left, right) => left.path.localeCompare(right.path));
   }
 
-  private async blobVersionList(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
-    const blobVersionsReply = expectReply(await this.transport.request({ "t": "blob_versions", file }), "blob_versions", "blob versions failed");
-
-    return blobVersionsReply.list.map((value: WireBlobVersion) => {
-      let device: string | null = null;
-
-      try {
-        const meta = JSON.parse(dec.decode(this.o.codec.open("meta", file, b64dec(value.meta))));
-
-        if (typeof meta.dev === "string") device = meta.dev;
-      } catch {
-        device = null;
-      }
-
-      return { rev: value.rev, blob: value.blob, created: value.created, device, size: value.size };
-    });
-  }
-
-  async listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
-    const fileRecord = this.recByPath(path);
-
-    if (!fileRecord || fileRecord.deleted) return [];
-
-    return (await this.blobVersionList(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
-  }
-
-  private async fetchBlobVersion(file: string, blobHash: string): Promise<Uint8Array> {
-    const sealed = await this.api.getBlob(blobHash);
-
-    if ((await sha256Hex(sealed)) !== blobHash) throw new Error("blob hash mismatch");
-
-    return this.o.codec.open("blob", file, sealed);
-  }
-
   /** Brings a deleted file back. Returns the path it has now. */
   async restoreDeleted(file: string): Promise<string> {
     const fileRecord = this.files.get(file);
@@ -3784,11 +2768,11 @@ export class SyncEngine {
 
       if (!(await this.pull(file))) throw new Error("cannot load the file from the server");
     } else {
-      const newest = (await this.blobVersionList(file))[0];
+      const newest = (await this.blobs.blobVersionList(file))[0];
 
       if (!newest) throw new Error("the server has no copy of this file any more");
 
-      blobBytes = await this.fetchBlobVersion(file, newest.blob);
+      blobBytes = await this.blobs.fetchBlobVersion(file, newest.blob);
       blob = newest.blob;
     }
 
@@ -3808,7 +2792,7 @@ export class SyncEngine {
 
       if (blobBytes) {
         cur.blob = blob;
-        await this.writeBlobLocal(cur, blobBytes);
+        await this.blobs.writeBlobLocal(cur, blobBytes);
       }
 
       await this.putIndex(cur);
@@ -3823,33 +2807,58 @@ export class SyncEngine {
     return cur.path;
   }
 
-  async restoreBlobVersion(path: string, rev: number): Promise<void> {
-    const fileRecord = this.recByPath(path);
-
-    if (!fileRecord || fileRecord.deleted) throw new Error(UNKNOWN_FILE);
-
-    const blobVersion = (await this.blobVersionList(fileRecord.file)).find((elem) => elem.rev === rev);
-
-    if (!blobVersion) throw new Error("version is gone");
-
-    const blobBytes = await this.fetchBlobVersion(fileRecord.file, blobVersion.blob);
-
-    // A blob from before the file became a doc goes to disk as a local edit.
-    if (isDocType(fileRecord.type)) {
-      await this.o.fs.writeBinary(path, blobBytes);
-      await this.reconcile(fileRecord.file);
-    } else {
-      await this.lock(fileRecord.file, async () => {
-        fileRecord.blob = blobVersion.blob;
-        await this.writeBlobLocal(fileRecord, blobBytes);
-
-        if (await this.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
-      });
-    }
-
-    this.emit("restore", { path: fileRecord.path, size: blobBytes.length });
-    this.audit("restore", { path: fileRecord.path, doc: fileRecord.file, message: `restored version ${rev}` });
+  pendingConflicts(): (PendingConflict & { path: string })[] {
+    return this.conflicts.pendingConflicts();
   }
+
+  conflictTexts(file: string): Promise<{ mine: string; theirs: string }> {
+    return this.conflicts.conflictTexts(file);
+  }
+
+  conflictInfo(file: string): Promise<{ mine: { device: string; mtime: number; size: number }; theirs: { device: string | null; size: number } }> {
+    return this.conflicts.conflictInfo(file);
+  }
+
+  resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
+    return this.conflicts.resolveConflict(file, choice);
+  }
+
+  remotePlugins(): string[] {
+    return this.bundles.remotePlugins();
+  }
+
+  deletePlugin(id: string): Promise<void> {
+    return this.bundles.deletePlugin(id);
+  }
+
+  sharedPlugins(): ReadonlySet<string> {
+    return this.bundles.sharedPlugins();
+  }
+
+  setSharedPlugins(ids: Iterable<string>): Promise<void> {
+    return this.bundles.setSharedPlugins(ids);
+  }
+
+  ensureSharedPlugins(): Promise<void> {
+    return this.bundles.ensureSharedPlugins();
+  }
+
+  writeEnabled(ids: Iterable<string>): Promise<void> {
+    return this.bundles.writeEnabled(ids);
+  }
+
+  pluginToggled(ids: string[]): Promise<void> {
+    return this.bundles.pluginToggled(ids);
+  }
+
+  listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
+    return this.blobs.listBlobVersions(path);
+  }
+
+  restoreBlobVersion(path: string, rev: number): Promise<void> {
+    return this.blobs.restoreBlobVersion(path, rev);
+  }
+
 }
 
 function hexToBytes(hexText: string): Uint8Array {

@@ -134,7 +134,7 @@ Device-local config, not synced:
 
 ## Conflicts on paths
 
-- Two devices create the same path while apart. The files have different file IDs, so the CRDT does not merge them. The server rejects the second `index_put` with `path_conflict`, or the device sees the other entry first. The device that finds the clash (`lose_collision` in the CLI, `loseCollision` in the plugin) decides:
+- Two devices create the same path while apart. The files have different file IDs, so the CRDT does not merge them. The server rejects the second `index_put` with `path_conflict`, or the device sees the other entry first. The device that finds the clash (`lose_collision` in `cli/src/engine/conflicts.rs`, `loseCollision` in `plugin/src/conflicts.ts`) decides:
   - Note or canvas with identical content (`content_equal` / `contentEqual` of the local file and the other doc): the device adopts the other file. No conflict copy.
   - Note or canvas, and the other doc has no content yet (the other device has not pushed): the answer is not decided. The device keeps its file and holds the reconcile of the other file. It decides again when the other doc has content (the CLI sends the pending `index_put` again every 5 s, the plugin decides again when the other doc receives an update). After 30 s without content, the files are treated as different.
   - Note or canvas with different content: both files are kept. The local file is renamed to `name (conflict <device>).md` and the clash is stored as a pending conflict.
@@ -142,7 +142,7 @@ Device-local config, not synced:
   - Blobs: the local file is adopted when it was never uploaded, otherwise both are kept without a pending conflict.
   - Same file ID: the CRDT merges. There is no conflict.
   - Adopting a file that was already uploaded (`rev > 0`) also sends a delete for its file ID, so other devices do not keep a stale copy.
-- A blob edited on this device and changed on another device while apart: the plugin (and the CLI, `keep_copy` in `engine.rs`) renames the local file to `name (conflict <device>).ext`, downloads the remote blob to the original path, and stores a pending conflict with `kind: "blob"` (`onRemoteBlob` and `keepBlobCopy` in the plugin). The dialog shows device, time and size, not a diff. Keep mine uploads the conflict copy as the new blob of the original file and deletes the copy, keep theirs deletes the copy, keep both keeps both files.
+- A blob edited on this device and changed on another device while apart: the plugin (and the CLI, `keep_copy` in `engine/blobs.rs`) renames the local file to `name (conflict <device>).ext`, downloads the remote blob to the original path, and stores a pending conflict with `kind: "blob"` (`onRemoteBlob` and `keepBlobCopy` in `plugin/src/blobs.ts`). The dialog shows device, time and size, not a diff. Keep mine uploads the conflict copy as the new blob of the original file and deletes the copy, keep theirs deletes the copy, keep both keeps both files.
 - A pending conflict stores the file ID of the conflict copy, the file ID at the original path and the original path. Only the device that found the clash holds it (CLI: table `conflicts` in `state.db`, plugin: kv keys `conflict:<file>`). It ends when either file is deleted, locally or by another device, or when the user resolves it. Sync of other files continues while a conflict is pending.
 - Resolve, with "mine" = the conflict copy and "theirs" = the file at the original path:
   - Keep mine: the file at the original path is deleted, the conflict copy is renamed back to the original path.
@@ -215,25 +215,25 @@ One log for all devices, kept on the server. It shows what happened and which de
 
 ### Shared list and per-device override
 
-- Shared list: `<config folder>/obsink-plugins.json` is a JSON array of the plugin IDs that run on all devices. It syncs as a config file, and a root array of strings merges as a set. The engine reads it from the disk (`sharedPlugins` in `plugin/src/engine.ts`).
+- Shared list: `<config folder>/obsink-plugins.json` is a JSON array of the plugin IDs that run on all devices. It syncs as a config file, and a root array of strings merges as a set. The engine reads it from the disk (`sharedPlugins` in `plugin/src/bundles.ts`).
 - `<config folder>/community-plugins.json` is per device and does not sync. With the toggle on, Obsink writes it on each device.
 - Per-device override: `pluginOverrides` in obsink's `data.json` maps a plugin ID to `"on"` ("Always on here") or `"off"` ("Always off here"). An ID that is not in the record follows the shared list. Obsink's `data.json` does not sync.
 - `runsHere` (`plugin/src/classify.ts`): a plugin runs on a device when its override is `"on"`, or when it has no override and its ID is in the shared list. Mobile never runs a plugin with `isDesktopOnly`. `pluginSync(id)` is true when the toggle is on (upload). `pluginRuns(id)` is true when the toggle is on and the plugin runs here (download, write).
 - After each write of the shared list, local or remote, the engine calls `pluginToggled` for the changed IDs and the `sharedChanged` hook, which runs `syncEnabled`.
-- A local write of `community-plugins.json` that Obsink did not make (for example from Obsidian's Community plugins tab) changes the shared list: a plugin that turned on or off and has no override on this device is added to or removed from the list (`enabledWritten` in `plugin/src/engine.ts`).
+- A local write of `community-plugins.json` that Obsink did not make (for example from Obsidian's Community plugins tab) changes the shared list: a plugin that turned on or off and has no override on this device is added to or removed from the list (`enabledWritten` in `plugin/src/bundles.ts`).
 - First start: with the toggle on, when neither the server nor the disk has `<config folder>/obsink-plugins.json`, `ensureSharedPlugins` makes it from the IDs in the local `community-plugins.json`, without obsink.
-- Turn plugin sync on, or change the shared list or an override: `pluginToggled` (`plugin/src/engine.ts`) runs `scan` and then `applyBundle` for each plugin that now syncs. The settings tab then runs `loadManifests` and redraws the list.
+- Turn plugin sync on, or change the shared list or an override: `pluginToggled` (`plugin/src/bundles.ts`) runs `scan` and then `applyBundle` for each plugin that now syncs. The settings tab then runs `loadManifests` and redraws the list.
 
 ### Settings tab
 
 - With the toggle on, the tab shows one row for each plugin that is installed on the device, has a `manifest.json` on the server, or is in the shared list. Each row has a toggle "Enabled on all devices" (the shared list), a dropdown "On this device" (the override), and the "Delete" button. The list redraws through `ObsidianInternals.onPluginsChanged`.
-- Delete a plugin: the "Delete" button calls `deletePlugin` (`plugin/src/engine.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `ObsidianInternals.uninstall` to remove the folder.
+- Delete a plugin: the "Delete" button calls `deletePlugin` (`plugin/src/bundles.ts`). It disables the plugin, then deletes all its files, `data.json` included, here and on the server, and removes the ID from the shared list. The tab asks for confirmation in an Obsidian modal, and removes the override. Each device with the toggle on disables and removes it, also when the plugin does not run there. A device with the override `"off"` keeps its files. The tab then calls `ObsidianInternals.uninstall` to remove the folder.
 - Section "Synced settings": `addSyncedSetting` (`plugin/src/main.ts`) adds one field for each key of `VaultSettings` (`plugin/src/settings.ts`). A valid value goes into `obsink-settings.json` (`VaultSettingsStore.save`). An invalid value shows a notice and is not saved.
 
 ### Send and receive
 
-- Send: `uploadBundle` (`plugin/src/engine.ts`) uploads the files of one plugin after they have not changed for 3 s, `manifest.json` last. It uploads only when the local `manifest.json` parses and has a `version`, and the server has no `manifest.json` for the plugin or an older `version` (`cmpVersion`). The same version with other bytes does not upload. `serverManifestVersion` keeps the server version per blob hash in the kv store (`mv:<blob>`).
-- Receive: `applyBundle` (`plugin/src/engine.ts`) downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
+- Send: `uploadBundle` (`plugin/src/bundles.ts`) uploads the files of one plugin after they have not changed for 3 s, `manifest.json` last. It uploads only when the local `manifest.json` parses and has a `version`, and the server has no `manifest.json` for the plugin or an older `version` (`cmpVersion`). The same version with other bytes does not upload. `serverManifestVersion` keeps the server version per blob hash in the kv store (`mv:<blob>`).
+- Receive: `applyBundle` (`plugin/src/bundles.ts`) downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
 - Rollback check: a bundle with a lower `version` than the installed one is applied only when the `rev` of its `manifest.json` entry is higher than the last applied `rev` (`prev:<id>`).
 
 ### Diagram: plugin bundle send and receive
@@ -260,7 +260,7 @@ flowchart TD
 `PluginReloader` (`plugin/src/plugins.ts`) applies the changes through `ObsidianInternals` (`plugin/src/obsidian-internals.ts`):
 
 - New bundle: `loadManifests`, then a reload (`disablePlugin`, `enablePlugin`) of a running plugin, or `syncEnabled`.
-- Enabled set (`syncEnabled`): with plugin code sync on, each installed plugin that runs here is enabled and each other plugin is disabled. Then it writes `community-plugins.json` with the running set and obsink through `writeEnabled` (`plugin/src/engine.ts`), which tags the write so that it does not change the shared list, and sets `app.plugins.enabledPlugins` to the same set. With plugin code sync off, it does nothing. It runs after catch-up, after a change in the settings tab, after a new bundle, and after a write of the shared list.
+- Enabled set (`syncEnabled`): with plugin code sync on, each installed plugin that runs here is enabled and each other plugin is disabled. Then it writes `community-plugins.json` with the running set and obsink through `writeEnabled` (`plugin/src/bundles.ts`), which tags the write so that it does not change the shared list, and sets `app.plugins.enabledPlugins` to the same set. With plugin code sync off, it does nothing. It runs after catch-up, after a change in the settings tab, after a new bundle, and after a write of the shared list.
 - Remote delete of plugin files: `disablePlugin` first.
 - `data.json`: a reload of the plugin 1 s after the write. It waits while the settings tab of that plugin is open. After 3 reloads in 5 minutes the plugin gets no more reloads and the user gets a "restart" notice.
 - `core-plugins.json`, `app.json`, `appearance.json`, `hotkeys.json`: command `app:reload` when Obsidian is in the background or the user did no input for 60 s. Otherwise a notice with a "Reload now" button.
