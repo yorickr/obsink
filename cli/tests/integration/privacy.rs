@@ -1,3 +1,7 @@
+use diesel::prelude::*;
+use diesel::sql_query;
+use diesel::sql_types::{Binary, Nullable};
+use diesel::sqlite::SqliteConnection;
 use super::common::*;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
@@ -55,27 +59,14 @@ fn server_database_holds_no_path_and_no_content() {
     {
         hay.push(std::fs::read(f.path()).unwrap());
     }
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    let tables: Vec<String> = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
+    let mut db = open_db(s.db_path());
+    let tables = texts(&mut db, "SELECT name AS value FROM sqlite_master WHERE type = 'table'");
     for t in &tables {
-        let mut st = db.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
-        let n = st.column_count();
-        let mut rows = st.query([]).unwrap();
-        while let Some(r) = rows.next().unwrap() {
-            for i in 0..n {
-                match r.get_ref(i).unwrap() {
-                    rusqlite::types::ValueRef::Text(b) | rusqlite::types::ValueRef::Blob(b) => {
-                        hay.push(b.to_vec())
-                    }
-                    _ => {}
-                }
-            }
+        for column in texts(&mut db, &format!("SELECT name AS value FROM pragma_table_info('{t}')")) {
+            let cells = sql_query(format!("SELECT CAST(\"{column}\" AS BLOB) AS value FROM \"{t}\""))
+                .load::<Cell>(&mut db)
+                .unwrap();
+            hay.extend(cells.into_iter().filter_map(|cell| cell.value));
         }
     }
     assert!(!tables.is_empty());
@@ -169,4 +160,10 @@ fn remote_path_traversal_is_rejected_and_nothing_escapes() {
     let _ = std::fs::remove_file(&outside);
     assert!(b.exists("ok.md"));
     assert!(!outside.exists());
+}
+
+#[derive(QueryableByName)]
+struct Cell {
+    #[diesel(sql_type = Nullable<Binary>)]
+    value: Option<Vec<u8>>,
 }

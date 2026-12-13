@@ -20,9 +20,13 @@ ARG VERSION
 COPY protocol/src ./protocol/src
 COPY server/src ./server/src
 COPY cli/src ./cli/src
+COPY server/build.rs ./server/
+COPY cli/build.rs ./cli/
+COPY server/migrations ./server/migrations
+COPY cli/migrations ./cli/migrations
 RUN sed -i "0,/^version = /s/^version = .*/version = \"$VERSION\"/" server/Cargo.toml cli/Cargo.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    find protocol/src server/src cli/src -name '*.rs' -exec touch {} + \
+    find protocol/src server/src cli/src server/build.rs cli/build.rs -name '*.rs' -exec touch {} + \
     && mkdir /out \
     && cargo build --release -p obsink-server -p obsink \
     && cp target/release/obsink-server target/release/obsink /out/

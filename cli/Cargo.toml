@@ -34,7 +34,6 @@ rand = "0.10.4"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json", "form"] }
 rpassword = "7.5.5"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.3"
@@ -47,6 +46,9 @@ unicode-normalization = "0.1.26"
 yaml-rust2 = "0.13.2"
 yaml-splice = "0.5.0"
 yrs = "0.28.2"
+diesel = { version = "2.4", features = ["sqlite"] }
+diesel_migrations = { version = "2.4.0", features = ["sqlite"] }
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 
 [dev-dependencies]
 obsink-protocol = { path = "../protocol", features = ["testkit"] }

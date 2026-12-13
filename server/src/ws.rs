@@ -341,7 +341,7 @@ fn handle_pull(context: &Ctx, doc: String, after: i64) {
         return err(context.sender, "", BAD_DOC_ID);
     }
     let pulled = context.app_state.db.pull(&doc, after);
-    if let Some((upto, data)) = pulled.snapshot {
+    if let Some(crate::db::Snapshot { upto, data }) = pulled.snapshot {
         send(
             context.sender,
             &ServerMsg::Snapshot {
@@ -351,7 +351,7 @@ fn handle_pull(context: &Ctx, doc: String, after: i64) {
             },
         );
     }
-    for (seq, data) in pulled.updates {
+    for crate::db::Update { seq, data } in pulled.updates {
         send(
             context.sender,
             &ServerMsg::Update {

@@ -1,4 +1,5 @@
 use super::common::*;
+use diesel::connection::SimpleConnection;
 use std::time::Duration;
 
 #[test]
@@ -809,8 +810,8 @@ fn entry_with_an_unknown_type_is_skipped_and_reported_once() {
     a.write("good.md", "good");
     a.write("odd.canvas", "{}");
     a.once();
-    let db = rusqlite::Connection::open(server.db_path()).unwrap();
-    db.execute("UPDATE files SET type = 'folder' WHERE type = 'canvas'", [])
+    open_db(server.db_path())
+        .batch_execute("UPDATE files SET type = 'folder' WHERE type = 'canvas'")
         .unwrap();
     b.once();
     b.expect_file("good.md", "good");
@@ -825,20 +826,15 @@ fn log_skips_and_reports_a_row_of_an_unknown_kind() {
     let (server, a, _b) = pair();
     a.write("good.md", "good");
     a.once();
-    let db = rusqlite::Connection::open(server.db_path()).unwrap();
-    db.execute(
-        "INSERT INTO audit(time, device, kind) VALUES(strftime('%s','now'), 'dev', 'bogus')",
-        [],
-    )
-    .unwrap();
+    let mut db = open_db(server.db_path());
+    db.batch_execute("INSERT INTO audit(time, device, kind) VALUES(strftime('%s','now'), 'dev', 'bogus')")
+        .unwrap();
     let out = a.cmd().arg("log").output().unwrap();
     assert!(out.status.success());
     let log = String::from_utf8_lossy(&out.stdout);
     assert!(log.contains("  push  "), "{log}");
     assert!(!log.contains("bogus"), "{log}");
-    let errors: i64 = db
-        .query_row("SELECT COUNT(*) FROM audit WHERE kind = 'error'", [], |row| row.get(0))
-        .unwrap();
+    let errors = int(&mut db, "SELECT COUNT(*) AS value FROM audit WHERE kind = 'error'");
     assert_eq!(errors, 1);
 }
 
@@ -866,13 +862,8 @@ fn big_note() -> String {
 }
 
 fn live_files_of_type(server: &Server, ftype: &str) -> i64 {
-    let db = rusqlite::Connection::open(server.db_path()).unwrap();
-    db.query_row(
-        "SELECT count(*) FROM files WHERE type = ? AND deleted = 0",
-        [ftype],
-        |row| row.get(0),
-    )
-    .unwrap()
+    let query = format!("SELECT count(*) AS value FROM files WHERE type = '{ftype}' AND deleted = 0");
+    int(&mut open_db(server.db_path()), &query)
 }
 
 #[test]
@@ -905,13 +896,9 @@ const SETTINGS: &str = ".obsidian/obsink-settings.json";
 
 /// The ID and the type of the only live file that is not a config file.
 fn the_file(server: &Server) -> (String, String) {
-    let db = rusqlite::Connection::open(server.db_path()).unwrap();
-    db.query_row(
-        "SELECT file, type FROM files WHERE type != 'config' AND deleted = 0",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .unwrap_or_default()
+    let query = "SELECT file || ' ' || type AS value FROM files WHERE type != 'config' AND deleted = 0";
+    let rows = texts(&mut open_db(server.db_path()), query);
+    rows.first().map(|row| split_row(row)).unwrap_or_default()
 }
 
 fn wait_type(server: &Server, ftype: &str) -> String {
@@ -1013,12 +1000,17 @@ fn expect_ids(device: &Dev, path: &str, ids: &[&str]) {
     });
 }
 
+/// Splits "<file ID> <type>".
+fn split_row(row: &str) -> (String, String) {
+    let (file, ftype) = row.split_once(' ').unwrap();
+    (file.into(), ftype.into())
+}
+
 /// The IDs and the types of the live files.
 fn live_files(server: &Server) -> Vec<(String, String)> {
-    let db = rusqlite::Connection::open(server.db_path()).unwrap();
-    let mut statement = db.prepare("SELECT file, type FROM files WHERE deleted = 0 ORDER BY file").unwrap();
-    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-    rows.map(Result::unwrap).collect()
+    let query = "SELECT file || ' ' || type AS value FROM files WHERE deleted = 0 ORDER BY file";
+    let rows = texts(&mut open_db(server.db_path()), query);
+    rows.iter().map(|row| split_row(row)).collect()
 }
 
 const OWN_SETTINGS: &str = "config/obsink-settings.json";
@@ -1133,9 +1125,9 @@ fn a_failed_pull_of_a_new_allowlist_waits_before_the_next_try() {
     a.once();
     b.start();
     b.wait_contains("n.md", "one");
-    let db = rusqlite::Connection::open(find_file(b.cfg.path(), "state.db").unwrap()).unwrap();
-    let id: String = db.query_row("SELECT file FROM files WHERE path='n.md'", [], |row| row.get(0)).unwrap();
-    db.execute_batch(&format!(
+    let mut db = open_db(find_file(b.cfg.path(), "state.db").unwrap());
+    let id = texts(&mut db, "SELECT file AS value FROM files WHERE path = 'n.md'").remove(0);
+    db.batch_execute(&format!(
         "CREATE TRIGGER boom BEFORE INSERT ON docs WHEN NEW.doc='{id}' BEGIN SELECT RAISE(ABORT,'boom'); END;"
     ))
     .unwrap();

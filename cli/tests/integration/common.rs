@@ -1,4 +1,9 @@
 #![allow(dead_code)]
+use diesel::connection::SimpleConnection;
+use diesel::prelude::*;
+use diesel::sql_query;
+use diesel::sql_types::{BigInt, Text};
+use diesel::sqlite::SqliteConnection;
 use obsink_protocol::testkit::{ServerProc, build_if_missing, workspace_target};
 use serde_json::Value;
 use std::ops::{Deref, DerefMut};
@@ -48,8 +53,7 @@ impl Server {
     }
 
     pub fn wipe_vault(&self) {
-        let db = rusqlite::Connection::open(self.db_path()).unwrap();
-        db.execute("DELETE FROM vault", []).unwrap();
+        open_db(self.db_path()).batch_execute("DELETE FROM vault").unwrap();
     }
 
     /// Copies the data folder. Stop the server first.
@@ -380,3 +384,32 @@ pub fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
 }
 
 pub const T: Duration = Duration::from_secs(15);
+
+pub fn open_db(path: impl AsRef<std::path::Path>) -> SqliteConnection {
+    let mut db = SqliteConnection::establish(path.as_ref().to_str().unwrap()).unwrap();
+    db.batch_execute("PRAGMA busy_timeout = 5000").unwrap();
+    db
+}
+
+#[derive(QueryableByName)]
+struct IntRow {
+    #[diesel(sql_type = BigInt)]
+    value: i64,
+}
+
+/// Runs a query that returns one integer in the column `value`.
+pub fn int(db: &mut SqliteConnection, query: &str) -> i64 {
+    sql_query(query).get_result::<IntRow>(db).unwrap().value
+}
+
+#[derive(QueryableByName)]
+struct TextRow {
+    #[diesel(sql_type = Text)]
+    value: String,
+}
+
+/// Runs a query that returns text in the column `value`.
+pub fn texts(db: &mut SqliteConnection, query: &str) -> Vec<String> {
+    let rows = sql_query(query).load::<TextRow>(db).unwrap();
+    rows.into_iter().map(|row| row.value).collect()
+}

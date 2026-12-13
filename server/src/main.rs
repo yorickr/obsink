@@ -319,7 +319,7 @@ fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
         [] => return false,
         ["pairing-code"] => println!("{}", new_pairing_code(db, config.pairing_ttl_secs)),
         ["devices", "list"] => {
-            for (id, name, created, method) in db.list_devices() {
+            for db::DeviceRow { id, name, created, method } in db.list_devices() {
                 println!("{id}\t{name}\t{}\t{method}", fmt_utc(created));
             }
         }
