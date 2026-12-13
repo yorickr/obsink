@@ -124,14 +124,14 @@ describe("bad update from the server", () => {
     await settle(300);
     const doc = fileId(a, "bad.md");
     const eng = a.engine as any;
-    eng.cursors.set(doc, 0);
+    eng.state.doc(doc).cursor = 0;
     await a.kv.set(PREFIX.CURSOR + doc, 0);
     frames.reset();
     eng.enqueue({ t: "update", doc, seq: 1, data: b64enc(crypto.getRandomValues(new Uint8Array(64))) });
     eng.enqueue({ t: "synced", doc, seq: 1 });
     await settle(500);
     expect(await a.kv.get(PREFIX.CURSOR + doc)).not.toBe(1);
-    expect(eng.cursors.get(doc)).not.toBe(1);
+    expect(eng.state.doc(doc).cursor).not.toBe(1);
     expect(frames.sent["snapshot"] ?? 0).toBe(0);
   });
 });

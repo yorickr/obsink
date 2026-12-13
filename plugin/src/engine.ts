@@ -8,6 +8,7 @@ import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
+import { Connection, SyncState, type DocState } from "./state";
 import { META, PREFIX, unprefix } from "./keys";
 import { expectReply, type ServerMessage, type ServerMsgOf, type WireBlobVersion } from "./messages";
 import type { Codec } from "./codec";
@@ -182,23 +183,6 @@ export interface EngineOptions {
   notice?: (message: string) => void;
 }
 
-interface DocState {
-  id: string;
-  ydoc: YDoc.Doc;
-  persistence: IndexeddbPersistence | null;
-  ready: Promise<void>;
-  last: number;
-  bound: BoundEditor | null;
-  acked: Uint8Array;
-  awareness: awarenessProtocol.Awareness | null;
-  ver: number;
-  pushingDiff: boolean;
-}
-
-interface BoundEditor {
-  handle: NoteBindingHandle;
-}
-
 const EMPTY_SV = YDoc.encodeStateVector(new YDoc.Doc());
 
 export const dec = new TextDecoder();
@@ -258,42 +242,14 @@ export class SyncEngine {
   o: EngineOptions;
   api: Api;
   transport: Transport;
-  files = new Map<string, FileRec>();
-  byPathKey = new Map<string, string>();
-  cursors = new Map<string, number>();
-  lastHash = new Map<string, string>();
-  stats = new Map<string, { mtime: number; size: number }>();
-  private seen = new Map<string, number>();
+  readonly state = new SyncState(() => this.o.kv);
   private enrolledAt: number | undefined;
-  pendingIdx = new Set<string>();
-  pendingIdxVer = new Map<string, number>();
-  dirty = new Set<string>();
-  keptAfterDelete = new Set<string>();
   private pendingOld = new Map<string, { file: string; type: FileType; format: Format | null }>();
-  private deferredEntries = new Map<string, any>();
-  private snapUpto = new Map<string, number>();
-  docs = new Map<string, DocState>();
   private locks = new Map<string, Promise<unknown>>();
   private tags = new Map<string, { hash: string; until: number }>();
   private selfOps = new Map<string, number>();
   timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
-  private pullDirty = new Set<string>();
-  private pulling = new Set<string>();
-  /** The message of the last failure of each file. */
-  private failures = new Map<string, string>();
-  /** The failures that already show in the activity of this run. */
-  private reported = new Map<string, string>();
-  /** The `after` of each sent `pull` without an answer, oldest first. */
-  private pullsSent = new Map<string, number[]>();
-  private broken = new Set<string>();
-  /** One entry for each `index_pull` without an answer, oldest first. */
-  private indexWaiters: ((ok: boolean) => void)[] = [];
-  private invalid = new Set<string>();
-  /** Docs whose edit turns them into a blob. Their edit is not pushed. */
-  private noPush = new Set<string>();
-  /** Blobs on their way to a doc. */
-  converting = new Set<string>();
+  keptAfterDelete = new Set<string>();
   private inbox: Promise<void> = Promise.resolve();
   private indexRev = 0;
   /** Live index entries that wait behind a delete. */
@@ -302,10 +258,8 @@ export class SyncEngine {
   private readyEpoch: string | null = null;
   private epoch = 0;
   ready = false;
-  private busy = 0;
   /** The running background work, and what each one does. */
   private tasks = new Map<Promise<unknown>, string>();
-  private working = new Map<string, number>();
   private events: ActivityEvent[] = [];
   private auditQueue: { kind: AuditKind; payload: string }[] = [];
   private auditFlushing = false;
@@ -315,8 +269,6 @@ export class SyncEngine {
   private status: Status = "offline";
   private evictTimer: ReturnType<typeof setInterval> | null = null;
   stopped = true;
-  private compacting = new Set<string>();
-  senders = new Map<string, string>();
 
   constructor(opts: EngineOptions) {
     // eslint-disable-next-line id-length
@@ -335,7 +287,7 @@ export class SyncEngine {
           this.readyEpoch = typeof serverMessage.epoch === "string" ? serverMessage.epoch : null;
         }
 
-        if (serverMessage.t === "synced") serverMessage.after = this.pullsSent.get(serverMessage.doc)?.shift();
+        if (serverMessage.t === "synced") serverMessage.after = this.state.conn.pullsSent.get(serverMessage.doc)?.shift();
 
         this.enqueue(serverMessage);
       },
@@ -346,6 +298,18 @@ export class SyncEngine {
       },
       onClose: (authFailed) => this.onClose(authFailed),
     });
+  }
+
+  get files(): SyncState["files"] {
+    return this.state.files;
+  }
+
+  get docs(): SyncState["docs"] {
+    return this.state.docs;
+  }
+
+  get byPathKey(): Map<string, string> {
+    return this.state.byPathKey;
   }
 
   get apiClient(): Api {
@@ -372,24 +336,28 @@ export class SyncEngine {
   }
 
   private begin(id?: string): void {
-    this.busy++;
+    const conn = this.state.conn;
 
-    if (id) this.working.set(id, (this.working.get(id) ?? 0) + 1);
+    conn.busy++;
+
+    if (id) conn.working.set(id, (conn.working.get(id) ?? 0) + 1);
 
     this.setStatus("syncing");
   }
 
   private end(id?: string): void {
-    this.busy = Math.max(0, this.busy - 1);
+    const conn = this.state.conn;
+
+    conn.busy = Math.max(0, conn.busy - 1);
 
     if (id) {
-      const num = (this.working.get(id) ?? 0) - 1;
+      const num = (conn.working.get(id) ?? 0) - 1;
 
-      if (num > 0) this.working.set(id, num);
-      else this.working.delete(id);
+      if (num > 0) conn.working.set(id, num);
+      else conn.working.delete(id);
     }
 
-    if (this.busy === 0 && this.transport.connected) {
+    if (conn.busy === 0 && this.transport.connected) {
       this.lastSync = Date.now();
       this.setStatus("connected");
     }
@@ -402,14 +370,14 @@ export class SyncEngine {
   }
 
   private pendingPromises(): Promise<unknown>[] {
-    return [...this.tasks.keys(), ...this.locks.values(), ...this.cursorWrites.values()];
+    return [...this.tasks.keys(), ...this.locks.values(), ...this.state.cursorWrites.values()];
   }
 
   /** The work that is queued or running. The waits before a download retry ("d:") and a collision retry ("c:") are not work. */
   pendingWork(): string[] {
     const timers = [...this.timers.keys()].filter((key) => !key.startsWith("d:") && !key.startsWith("c:"));
     const locks = [...this.locks.keys()].map((id) => "lock " + this.pathOf(id));
-    const cursors = [...this.cursorWrites.keys()].map((id) => "cursor " + this.pathOf(id));
+    const cursors = [...this.state.cursorWrites.keys()].map((id) => "cursor " + this.pathOf(id));
     const connecting = this.transport.connecting ? ["connecting"] : [];
 
     return [...this.tasks.values(), ...timers.map((key) => "timer " + key), ...locks, ...cursors, ...connecting];
@@ -500,21 +468,19 @@ export class SyncEngine {
   }
 
   summary(): EngineSummary {
-    const unsynced = new Set<string>();
-
-    for (const set of [this.dirty, this.pendingIdx, this.blobs.blobPending]) for (const id of set) if (this.files.has(id)) unsynced.add(id);
+    const unsynced = [...this.state.unpushedIds()].filter((id) => this.files.has(id)).length;
 
     let known = 0;
 
     for (const fileRecord of this.files.values()) if (!fileRecord.deleted) known++;
 
-    return { status: this.status, working: this.working.size, unsynced: unsynced.size, known, lastSync: this.lastSync, lastError: this.lastError, failed: this.pendingFailures().length };
+    return { status: this.status, working: this.state.conn.working.size, unsynced, known, lastSync: this.lastSync, lastError: this.lastError, failed: this.pendingFailures().length };
   }
 
   private fileState(fileRecord: FileRec): FileState {
     const id = fileRecord.file;
 
-    if (this.dirty.has(id) || this.pendingIdx.has(id) || this.blobs.blobPending.has(id) || fileRecord.rev === 0) return "unpushed edits";
+    if (this.state.unpushedIds().has(id) || fileRecord.rev === 0) return "unpushed edits";
 
     if (isDocType(fileRecord.type) && !this.docs.has(id)) return "not loaded";
 
@@ -544,7 +510,7 @@ export class SyncEngine {
       .filter((activityEvent) => activityEvent.path === fileRecord.path)
       .slice(0, FILE_EVENTS);
 
-    return { path: fileRecord.path, type: fileRecord.type, state: fileState, cursor: this.cursors.get(id) ?? null, snapshot: this.snapUpto.get(id) ?? null, versions, versionsError, events };
+    return { path: fileRecord.path, type: fileRecord.type, state: fileState, cursor: this.state.doc(id).cursor ?? null, snapshot: this.state.doc(id).snapUpto ?? null, versions, versionsError, events };
   }
 
   async currentText(path: string): Promise<string> {
@@ -581,38 +547,12 @@ export class SyncEngine {
   private async loadState(kvStore: KV): Promise<void> {
     const reformatted = await this.loadRecords(kvStore);
 
-    for (const [storeKey, cursor] of await kvStore.entries<number>(PREFIX.CURSOR)) this.cursors.set(unprefix(storeKey, PREFIX.CURSOR), cursor);
-
-    for (const [storeKey, storedHash] of await kvStore.entries<string>(PREFIX.LAST_HASH)) this.lastHash.set(unprefix(storeKey, PREFIX.LAST_HASH), storedHash);
-
-    for (const [storeKey, storedStat] of await kvStore.entries<{ mtime: number; size: number }>(PREFIX.STAT)) this.stats.set(unprefix(storeKey, PREFIX.STAT), storedStat);
+    await this.state.load();
 
     // Without a cached stat, the scan reconciles these files with their new format.
-    for (const id of reformatted) this.stats.delete(id);
+    for (const id of reformatted) this.state.file(id).stat = undefined;
 
-    for (const [storeKey, seenAt] of await kvStore.entries<number>(PREFIX.SEEN)) this.seen.set(unprefix(storeKey, PREFIX.SEEN), seenAt);
-
-    for (const [storeKey, version] of await kvStore.entries<number>(PREFIX.PENDING_INDEX)) {
-      this.pendingIdx.add(unprefix(storeKey, PREFIX.PENDING_INDEX));
-      this.pendingIdxVer.set(unprefix(storeKey, PREFIX.PENDING_INDEX), version);
-    }
-
-    await this.loadPending(kvStore);
     await this.loadMeta(kvStore);
-  }
-
-  private async loadPending(kvStore: KV): Promise<void> {
-    for (const [storeKey] of await kvStore.entries(PREFIX.DIRTY)) this.dirty.add(unprefix(storeKey, PREFIX.DIRTY));
-
-    for (const [, conflict] of await kvStore.entries<PendingConflict>(PREFIX.CONFLICT)) this.conflicts.pending.set(conflict.file, conflict);
-
-    for (const [storeKey, message] of await kvStore.entries<string>(PREFIX.FAILED)) this.failures.set(unprefix(storeKey, PREFIX.FAILED), message);
-
-    for (const [storeKey, storedBlobState] of await kvStore.entries<{ blob: string; plain: string }>(PREFIX.BLOB_STATE)) this.blobs.blobState.set(unprefix(storeKey, PREFIX.BLOB_STATE), storedBlobState);
-
-    for (const [storeKey] of await kvStore.entries(PREFIX.BLOB_PENDING)) this.blobs.blobPending.add(unprefix(storeKey, PREFIX.BLOB_PENDING));
-
-    for (const [storeKey, upto] of await kvStore.entries<number>(PREFIX.SNAPSHOT)) this.snapUpto.set(unprefix(storeKey, PREFIX.SNAPSHOT), upto);
   }
 
   private async loadMeta(kvStore: KV): Promise<void> {
@@ -653,7 +593,8 @@ export class SyncEngine {
     while (this.pendingPromises().length) await Promise.all(this.pendingPromises());
 
     this.clearTimers();
-    this.blobs.dlFails.clear();
+
+    for (const entry of this.state.entries.values()) entry.download = undefined;
 
     for (const docState of [...this.docs.values()]) {
       docState.bound?.handle.destroy();
@@ -683,13 +624,9 @@ export class SyncEngine {
     this.epoch++;
     this.failIndexWaiters();
 
-    for (const [, ws] of this.pullWaiters) for (const resolve of ws) resolve(false);
+    for (const [, ws] of this.state.conn.pullWaiters) for (const resolve of ws) resolve(false);
 
-    this.pullWaiters.clear();
-    this.pulling.clear();
-    this.pullsSent.clear();
-    this.busy = 0;
-    this.working.clear();
+    this.state.conn = new Connection();
 
     if (authFailed) {
       this.emit("error", { message: AUTH_FAILED });
@@ -732,68 +669,13 @@ export class SyncEngine {
     return next;
   }
 
-  private async persistRec(fileRecord: FileRec): Promise<void> {
-    await this.o.kv.set(PREFIX.INDEX + fileRecord.file, fileRecord);
-  }
-
-  private cursorWrites = new Map<string, Promise<void>>();
-
-  private setCursor(id: string, num: number): void {
-    this.cursors.set(id, num);
-    const docState = this.docs.get(id);
-    const prev = this.cursorWrites.get(id) ?? Promise.resolve();
-    const next = prev.then(async () => {
-      if (docState?.persistence) await this.awaitStored(docState);
-
-      if (this.cursors.get(id) !== num) return;
-
-      await this.o.kv.set(PREFIX.CURSOR + id, num);
-    });
-    const tail = next.catch(() => {});
-
-    this.cursorWrites.set(id, tail);
-    void tail.then(() => {
-      if (this.cursorWrites.get(id) === tail) this.cursorWrites.delete(id);
-    });
-  }
-
-  /** Resolves after every earlier write of the doc to its y-indexeddb database is complete. */
-  private awaitStored(docState: DocState): Promise<void> {
-    return new Promise((resolve) => {
-      try {
-        const transaction = docState.persistence!.db!.transaction("updates", "readwrite");
-
-        transaction.oncomplete = () => resolve();
-        transaction.onerror = () => resolve();
-        transaction.onabort = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-  }
-
   setLastHash(id: string, contentHash: string | undefined): void {
-    if (contentHash === undefined) {
-      this.lastHash.delete(id);
-      void this.o.kv.del(PREFIX.LAST_HASH + id);
-    } else {
+    if (contentHash !== undefined) {
       clearTimeout(this.timers.get("s:" + id));
       this.timers.delete("s:" + id);
-      this.lastHash.set(id, contentHash);
-      void this.o.kv.set(PREFIX.LAST_HASH + id, contentHash);
     }
-  }
 
-  setStat(id: string, str: { mtime: number; size: number } | null): void {
-    if (str) {
-      this.stats.set(id, str);
-      this.seen.set(id, str.mtime);
-      void this.o.kv.set(PREFIX.STAT + id, str);
-      void this.o.kv.set(PREFIX.SEEN + id, str.mtime);
-    } else {
-      this.stats.delete(id);
-      void this.o.kv.del(PREFIX.STAT + id);
-    }
+    this.state.setLastHash(id, contentHash);
   }
 
   tag(path: string, content: string): void {
@@ -836,8 +718,8 @@ export class SyncEngine {
       docState.persistence = persistence;
       docState.acked = (await this.o.kv.get<Uint8Array>(PREFIX.STATE_VECTOR + id)) ?? EMPTY_SV;
 
-      if (ydoc.store.clients.size === 0 && (this.cursors.get(id) ?? 0) > 0) {
-        this.setCursor(id, 0);
+      if (ydoc.store.clients.size === 0 && (this.state.doc(id).cursor ?? 0) > 0) {
+        this.state.setCursor(id, 0);
         docState.acked = EMPTY_SV;
       }
 
@@ -847,17 +729,14 @@ export class SyncEngine {
     return docState.ready.then(() => docState);
   }
 
-  async unload(docState: DocState): Promise<void> {
-    this.docs.delete(docState.id);
-    docState.awareness?.destroy();
-    await docState.persistence?.destroy();
-    docState.ydoc.destroy();
+  unload(docState: DocState): Promise<void> {
+    return this.state.closeDoc(docState);
   }
 
   private async evictIdle(): Promise<void> {
     const limit = this.o.evictMs ?? EVICT_IDLE_MS;
 
-    for (const docState of [...this.docs.values()]) {
+    for (const docState of this.docs.values()) {
       if (docState.bound || Date.now() - docState.last < limit || this.locks.has(docState.id) || this.timers.has("r:" + docState.id)) continue;
 
       if (this.dirtyUnpushed(docState)) continue;
@@ -875,13 +754,12 @@ export class SyncEngine {
   private canPush(id: string): boolean {
     const fileRecord = this.files.get(id);
 
-    return this.transport.connected && !!fileRecord && fileRecord.rev > 0 && !this.pendingIdx.has(id) && !this.noPush.has(id);
+    return this.transport.connected && !!fileRecord && fileRecord.rev > 0 && this.state.file(id).pendingVer === undefined && !this.state.file(id).noPush;
   }
 
   private onDocUpdate(docState: DocState, updateBytes: Uint8Array, origin: unknown): void {
     if (origin === REMOTE) {
-      docState.acked = svMerge(docState.acked, YDoc.encodeStateVectorFromUpdate(updateBytes));
-      void this.o.kv.set(PREFIX.STATE_VECTOR + docState.id, docState.acked);
+      void this.state.setAcked(docState, svMerge(docState.acked, YDoc.encodeStateVectorFromUpdate(updateBytes)));
 
       return;
     }
@@ -889,8 +767,7 @@ export class SyncEngine {
     if (!LOCAL_ORIGINS.has(origin)) return;
 
     docState.ver++;
-    this.dirty.add(docState.id);
-    void this.o.kv.set(PREFIX.DIRTY + docState.id, true);
+    void this.state.setDirty(docState.id, true);
 
     if (this.canPush(docState.id)) this.background("push " + this.pathOf(docState.id), this.sendPush(docState, updateBytes));
   }
@@ -907,13 +784,9 @@ export class SyncEngine {
     try {
       const pushReply = expectReply(await this.transport.request({ "t": "push", doc: docState.id, data }), "ack", "push failed");
 
-      docState.acked = svMerge(docState.acked, covered);
-      void this.o.kv.set(PREFIX.STATE_VECTOR + docState.id, docState.acked);
+      void this.state.setAcked(docState, svMerge(docState.acked, covered));
 
-      if (docState.ver === ver) {
-        this.dirty.delete(docState.id);
-        void this.o.kv.del(PREFIX.DIRTY + docState.id);
-      }
+      if (docState.ver === ver) void this.state.setDirty(docState.id, false);
 
       this.emit("push", { path: this.pathOf(docState.id), size: updateBytes.length, seq: pushReply.seq });
       this.noteSeq(docState.id, pushReply.seq!);
@@ -926,7 +799,7 @@ export class SyncEngine {
   }
 
   private async pushDiff(docState: DocState): Promise<void> {
-    if (!this.canPush(docState.id) || !this.dirty.has(docState.id) || docState.pushingDiff) return;
+    if (!this.canPush(docState.id) || !this.state.doc(docState.id).dirty || docState.pushingDiff) return;
 
     docState.pushingDiff = true;
 
@@ -938,7 +811,7 @@ export class SyncEngine {
   }
 
   private noteSeq(id: string, seq: number): void {
-    if (seq === (this.cursors.get(id) ?? 0) + 1) this.setCursor(id, seq);
+    if (seq === (this.state.doc(id).cursor ?? 0) + 1) this.state.setCursor(id, seq);
 
     const docState = this.docs.get(id);
 
@@ -963,7 +836,7 @@ export class SyncEngine {
   }
 
   private async onIndex(indexMessage: ServerMsgOf<"index">): Promise<void> {
-    if (await this.applyIndex(indexMessage.entries, indexMessage.rev)) this.indexWaiters.shift()?.(true);
+    if (await this.applyIndex(indexMessage.entries, indexMessage.rev)) this.state.conn.indexWaiters.shift()?.(true);
   }
 
   /** A live delete waits for the next ones, so that the mass delete check sees them together. */
@@ -1004,12 +877,12 @@ export class SyncEngine {
     return new Promise((resolve) => {
       if (!this.transport.send({ "t": "index_pull", after })) return resolve(false);
 
-      this.indexWaiters.push(resolve);
+      this.state.conn.indexWaiters.push(resolve);
     });
   }
 
   private failIndexWaiters(): void {
-    for (const resolve of this.indexWaiters.splice(0)) resolve(false);
+    for (const resolve of this.state.conn.indexWaiters.splice(0)) resolve(false);
   }
 
   private async handle(serverMessage: ServerMessage): Promise<void> {
@@ -1038,14 +911,14 @@ export class SyncEngine {
   }
 
   private advanceCursor(match: { t: string; doc: string; seq?: number; upto?: number }): void {
-    const cur = this.cursors.get(match.doc) ?? 0;
+    const cur = this.state.doc(match.doc).cursor ?? 0;
 
     if (match.t === "snapshot") {
-      this.setCursor(match.doc, match.upto!);
-      this.setSnap(match.doc, match.upto!);
+      this.state.setCursor(match.doc, match.upto!);
+      this.state.setSnap(match.doc, match.upto!);
     } else if (match.seq === cur + 1) {
-      this.setCursor(match.doc, match.seq!);
-    } else if (match.seq! > cur + 1 && !this.pulling.has(match.doc)) {
+      this.state.setCursor(match.doc, match.seq!);
+    } else if (match.seq! > cur + 1 && !this.state.conn.pulling.has(match.doc)) {
       this.background("pull " + this.pathOf(match.doc), this.pull(match.doc));
     }
   }
@@ -1058,12 +931,12 @@ export class SyncEngine {
       plain = this.o.codec.open(kind, docState.id, b64dec(data));
       YDoc.applyUpdate(docState.ydoc, plain, REMOTE);
     } catch (error) {
-      this.broken.add(docState.id);
+      this.state.doc(docState.id).broken = true;
 
       throw error;
     }
 
-    if (kind === "snapshot") this.broken.delete(docState.id);
+    if (kind === "snapshot") this.state.doc(docState.id).broken = false;
 
     return plain.length;
   }
@@ -1087,31 +960,31 @@ export class SyncEngine {
 
     this.log("remote", fileRecord.path, match.t, match.seq ?? match.upto);
     this.emit("pull", { path: fileRecord.path, size, seq: match.seq ?? match.upto, message: match.t === "snapshot" ? "snapshot" : undefined });
-    this.pullDirty.add(match.doc);
+    this.state.doc(match.doc).changed = true;
     this.advanceCursor(match);
 
-    if (!this.pulling.has(match.doc)) this.scheduleReconcile(match.doc);
+    if (!this.state.conn.pulling.has(match.doc)) this.scheduleReconcile(match.doc);
 
     this.maybeCompact(docState);
 
-    if (this.conflicts.undecided.has(match.doc)) this.conflicts.retryCollision(match.doc);
+    if (this.state.file(match.doc).loser) this.conflicts.retryCollision(match.doc);
   }
 
   /** A `seq` below the `after` of the pull means that the server lost updates (restored backup).
    *  A `seq` below the cursor only can also mean that a live update passed the answer of the pull. */
   private async moveCursorToSynced(doc: string, seq: number, after: number | undefined): Promise<void> {
-    if (this.broken.has(doc)) return;
+    if (this.state.doc(doc).broken) return;
 
     const lost = after !== undefined && seq < after;
 
-    this.setCursor(doc, lost ? seq : Math.max(seq, this.cursors.get(doc) ?? 0));
+    this.state.setCursor(doc, lost ? seq : Math.max(seq, this.state.doc(doc).cursor ?? 0));
 
     if (!lost) return;
 
     const docState = await this.load(doc);
 
     docState.acked = EMPTY_SV;
-    this.dirty.add(doc);
+    this.state.doc(doc).dirty = true;
   }
 
   private async reconcileAfterSync(doc: string, seq: number, was: boolean): Promise<void> {
@@ -1119,9 +992,9 @@ export class SyncEngine {
 
     if (!fileRecord || fileRecord.deleted) return;
 
-    if (seq === 0 && !this.lastHash.has(doc)) {
+    if (seq === 0 && this.state.doc(doc).lastHash === undefined) {
       this.startTimer("s:" + doc, NEW_DOC_RECONCILE_MS, () => this.background("reconcile " + this.pathOf(doc), this.reconcile(doc)));
-    } else if (was || !this.lastHash.has(doc)) {
+    } else if (was || this.state.doc(doc).lastHash === undefined) {
       await this.reconcile(doc);
     }
   }
@@ -1142,45 +1015,47 @@ export class SyncEngine {
 
     try {
       await this.moveCursorToSynced(doc, seq, after);
-      this.pulling.delete(doc);
-      const was = this.pullDirty.delete(doc);
+      this.state.conn.pulling.delete(doc);
+      const was = this.state.doc(doc).changed;
+
+      this.state.doc(doc).changed = false;
 
       await this.reconcileAfterSync(doc, seq, was);
       synced = true;
     } finally {
-      const ws = this.pullWaiters.get(doc);
+      const ws = this.state.conn.pullWaiters.get(doc);
 
-      this.pulling.delete(doc);
-      this.pullWaiters.delete(doc);
+      this.state.conn.pulling.delete(doc);
+      this.state.conn.pullWaiters.delete(doc);
       ws?.forEach((resolve) => resolve(synced));
     }
   }
 
   pull(id: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const list = this.pullWaiters.get(id) ?? [];
+      const list = this.state.conn.pullWaiters.get(id) ?? [];
 
       list.push(resolve);
-      this.pullWaiters.set(id, list);
-      this.pulling.add(id);
+      this.state.conn.pullWaiters.set(id, list);
+      this.state.conn.pulling.add(id);
 
       const fail = () => {
-        this.pulling.delete(id);
-        const ws = this.pullWaiters.get(id);
+        this.state.conn.pulling.delete(id);
+        const ws = this.state.conn.pullWaiters.get(id);
 
-        this.pullWaiters.delete(id);
+        this.state.conn.pullWaiters.delete(id);
         ws?.forEach((resolve) => resolve(false));
       };
 
       this.load(id).then(
         () => {
-          if (!this.pulling.has(id)) return;
+          if (!this.state.conn.pulling.has(id)) return;
 
-          const after = this.cursors.get(id) ?? 0;
+          const after = this.state.doc(id).cursor ?? 0;
 
           if (!this.transport.send({ "t": "pull", doc: id, after })) return fail();
 
-          this.pullsSent.set(id, [...(this.pullsSent.get(id) ?? []), after]);
+          this.state.conn.pullsSent.set(id, [...(this.state.conn.pullsSent.get(id) ?? []), after]);
         },
         fail,
       );
@@ -1197,7 +1072,7 @@ export class SyncEngine {
 
     for (const fileRecord of this.files.values()) {
       fileRecord.rev = 0;
-      await this.persistRec(fileRecord);
+      await this.state.saveRec(fileRecord);
 
       if (fileRecord.deleted) await this.markIndexPending(fileRecord);
     }
@@ -1205,8 +1080,10 @@ export class SyncEngine {
 
   /** Queues the live files that the server index does not have (rev 0, nothing queued yet), as if they were new. */
   private async queueUnknownFiles(): Promise<void> {
-    for (const fileRecord of [...this.files.values()]) {
-      if (fileRecord.deleted || fileRecord.rev > 0 || this.pendingIdx.has(fileRecord.file) || this.blobs.blobPending.has(fileRecord.file)) continue;
+    for (const fileRecord of this.files.values()) {
+      const entry = this.state.file(fileRecord.file);
+
+      if (fileRecord.deleted || fileRecord.rev > 0 || entry.pendingVer !== undefined || entry.blobPending) continue;
 
       if (!(await this.o.fs.stat(fileRecord.path))) continue;
 
@@ -1217,13 +1094,9 @@ export class SyncEngine {
         continue;
       }
 
-      if (this.lastHash.has(fileRecord.file)) {
-        const docState = await this.load(fileRecord.file);
-
-        docState.acked = EMPTY_SV;
-        await this.o.kv.set(PREFIX.STATE_VECTOR + fileRecord.file, EMPTY_SV);
-        this.dirty.add(fileRecord.file);
-        await this.o.kv.set(PREFIX.DIRTY + fileRecord.file, true);
+      if (this.state.doc(fileRecord.file).lastHash !== undefined) {
+        await this.state.setAcked(await this.load(fileRecord.file), EMPTY_SV);
+        await this.state.setDirty(fileRecord.file, true);
       }
 
       await this.markIndexPending(fileRecord);
@@ -1248,7 +1121,7 @@ export class SyncEngine {
   }
 
   private auditUnpushed(): void {
-    const unpushed = new Set([...this.dirty, ...this.pendingIdx, ...this.blobs.blobPending]).size;
+    const unpushed = this.state.unpushedIds().size;
 
     if (unpushed > 0) this.audit("resync", { message: `${unpushed} unpushed files after reconnect` });
   }
@@ -1264,7 +1137,7 @@ export class SyncEngine {
 
     if (!alive()) return false;
 
-    for (const id of [...this.dirty]) {
+    for (const id of this.state.dirtyIds()) {
       const fileRecord = this.files.get(id);
 
       if (!fileRecord || fileRecord.deleted) continue;
@@ -1323,7 +1196,7 @@ export class SyncEngine {
   }
 
   private async pullAll(alive: () => boolean): Promise<void> {
-    const recs = [...this.files.values()].filter((fileRecord) => !fileRecord.deleted && isDocType(fileRecord.type));
+    const recs = this.files.values().filter((fileRecord) => !fileRecord.deleted && isDocType(fileRecord.type));
 
     recs.sort((fileRecord, otherRecord) => Number(this.docs.has(otherRecord.file)) - Number(this.docs.has(fileRecord.file)));
     const batch = this.o.pullBatch ?? PULL_BATCH;
@@ -1340,12 +1213,10 @@ export class SyncEngine {
   }
 
   private async markIndexPending(fileRecord: FileRec): Promise<number> {
-    await this.persistRec(fileRecord);
-    const ver = (this.pendingIdxVer.get(fileRecord.file) ?? 0) + 1;
+    await this.state.saveRec(fileRecord);
+    const ver = (this.state.file(fileRecord.file).pendingVer ?? 0) + 1;
 
-    this.pendingIdxVer.set(fileRecord.file, ver);
-    this.pendingIdx.add(fileRecord.file);
-    await this.o.kv.set(PREFIX.PENDING_INDEX + fileRecord.file, ver);
+    await this.state.setPendingIndex(fileRecord.file, ver);
 
     return ver;
   }
@@ -1386,7 +1257,7 @@ export class SyncEngine {
 
     if (cur) {
       cur.rev = Math.max(cur.rev, ackRev);
-      await this.persistRec(cur);
+      await this.state.saveRec(cur);
     }
 
     await this.bumpIndexRev(ackRev);
@@ -1394,18 +1265,16 @@ export class SyncEngine {
 
     if (prefix?.file === MANIFEST_FILE && !fileRecord.deleted) await this.o.kv.set(PREFIX.PREV_REV + prefix.id, ackRev);
 
-    if (this.pendingIdxVer.get(fileRecord.file) === ver) await this.clearPendingIndex(fileRecord.file, ackRev);
+    if (this.state.file(fileRecord.file).pendingVer === ver) await this.clearPendingIndex(fileRecord.file, ackRev);
 
     if (cur && !cur.deleted && isDocType(cur.type)) await this.pushDiff(await this.load(cur.file));
   }
 
   private async clearPendingIndex(file: string, ackRev: number): Promise<void> {
-    this.pendingIdx.delete(file);
-    this.pendingIdxVer.delete(file);
-    await this.o.kv.del(PREFIX.PENDING_INDEX + file);
-    const deferred = this.deferredEntries.get(file);
+    await this.state.setPendingIndex(file, undefined);
+    const deferred = this.state.file(file).deferred;
 
-    this.deferredEntries.delete(file);
+    this.state.file(file).deferred = undefined;
 
     if (deferred && deferred.rev > ackRev) this.queueInbox("deferred entry", () => this.applyEntry(deferred));
   }
@@ -1413,10 +1282,10 @@ export class SyncEngine {
   private async sendPendingIndex(): Promise<void> {
     const jobs: Promise<void>[] = [];
 
-    for (const id of [...this.pendingIdx]) {
+    for (const id of this.state.fileIds((entry) => entry.pendingVer !== undefined)) {
       const fileRecord = this.files.get(id);
 
-      if (fileRecord) jobs.push(this.sendIndexPut(fileRecord, this.pendingIdxVer.get(id) ?? 1));
+      if (fileRecord) jobs.push(this.sendIndexPut(fileRecord, this.state.file(id).pendingVer!));
     }
 
     await Promise.all(jobs);
@@ -1508,7 +1377,7 @@ export class SyncEngine {
     this.setLastHash(fileRecord.file, fastHash(merged));
     const fileStat = await this.o.fs.stat(fileRecord.path);
 
-    if (fileStat) this.setStat(fileRecord.file, fileStat);
+    if (fileStat) this.state.setStat(fileRecord.file, fileStat);
 
     await this.pushDiff(docState);
 
@@ -1565,7 +1434,7 @@ export class SyncEngine {
 
       path = meta.path;
 
-      if (typeof meta.dev === "string") this.senders.set(entry.file, meta.dev);
+      if (typeof meta.dev === "string") this.state.file(entry.file).sender = meta.dev;
     } catch (error) {
       this.log("cannot decrypt index entry", entry.file, error);
 
@@ -1588,7 +1457,7 @@ export class SyncEngine {
   private async keepEditedDoc(old: FileRec): Promise<void> {
     this.keptAfterDelete.add(old.path);
     this.setLastHash(old.file, undefined);
-    this.setStat(old.file, null);
+    this.state.setStat(old.file, null);
     const docState = this.docs.get(old.file);
 
     if (docState?.bound) docState.bound.handle.destroy();
@@ -1599,7 +1468,7 @@ export class SyncEngine {
   private async onRemoteDelete(old: FileRec): Promise<void> {
     const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
 
-    this.clearDirty(old.file);
+    void this.state.setDirty(old.file, false);
 
     if (!this.synced(old.path)) return;
 
@@ -1629,11 +1498,11 @@ export class SyncEngine {
 
   /** Keeps the entry for later when this device has an index change of the file that is not sent yet. */
   private deferEntry(entry: any): boolean {
-    if (!this.pendingIdx.has(entry.file)) return false;
+    const file = this.state.file(entry.file);
 
-    const deferred = this.deferredEntries.get(entry.file);
+    if (file.pendingVer === undefined) return false;
 
-    if (!deferred || entry.rev > deferred.rev) this.deferredEntries.set(entry.file, entry);
+    if (!file.deferred || entry.rev > file.deferred.rev) file.deferred = entry;
 
     return true;
   }
@@ -1664,7 +1533,7 @@ export class SyncEngine {
 
     if (fileRecord.deleted) await this.conflicts.clearConflictsOf(fileRecord.file);
 
-    await this.persistRec(fileRecord);
+    await this.state.saveRec(fileRecord);
 
     return holder;
   }
@@ -1698,17 +1567,12 @@ export class SyncEngine {
     if ((!old || old.deleted || !isDocType(old.type)) && this.transport.connected) this.background("pull " + fileRecord.path, this.pull(fileRecord.file));
   }
 
-  private clearDirty(id: string): void {
-    this.dirty.delete(id);
-    void this.o.kv.del(PREFIX.DIRTY + id);
-  }
-
   private async docEditedLocally(fileRecord: FileRec): Promise<boolean> {
-    if (this.dirty.has(fileRecord.file)) return true;
+    if (this.state.doc(fileRecord.file).dirty) return true;
 
     if (!(await this.o.fs.stat(fileRecord.path))) return false;
 
-    return fastHash(await this.o.fs.read(fileRecord.path)) !== this.lastHash.get(fileRecord.file);
+    return fastHash(await this.o.fs.read(fileRecord.path)) !== this.state.doc(fileRecord.file).lastHash;
   }
 
   async removeLocal(fileRecord: FileRec): Promise<void> {
@@ -1726,10 +1590,15 @@ export class SyncEngine {
 
     if (docState?.bound) docState.bound.handle.destroy();
 
-    this.setLastHash(fileRecord.file, undefined);
-    this.setStat(fileRecord.file, null);
-    this.blobs.setBlobState(fileRecord.file, null);
-    this.blobs.markBlobPending(fileRecord.file, false);
+    this.forgetContent(fileRecord.file);
+  }
+
+  /** Forgets what this device knows of the content of a file. */
+  private forgetContent(id: string): void {
+    this.setLastHash(id, undefined);
+    this.state.setStat(id, null);
+    this.state.setBlobState(id, null);
+    this.state.markBlobPending(id, false);
   }
 
   async renameLocal(from: string, to: string): Promise<void> {
@@ -1807,8 +1676,8 @@ export class SyncEngine {
 
     if (!prefix || this.o.settings().pluginRuns(prefix.id)) return !this.synced(fileRecord.path);
 
-    this.blobs.setBlobState(fileRecord.file, null);
-    this.setStat(fileRecord.file, null);
+    this.state.setBlobState(fileRecord.file, null);
+    this.state.setStat(fileRecord.file, null);
 
     return true;
   }
@@ -1912,14 +1781,11 @@ export class SyncEngine {
     fileRecord.deleted = true;
     this.docs.get(fileRecord.file)?.bound?.handle.destroy();
     await this.conflicts.clearConflictsOf(fileRecord.file);
-    this.clearDirty(fileRecord.file);
+    void this.state.setDirty(fileRecord.file, false);
 
     if (this.byPathKey.get(fileRecord.pathKey) === fileRecord.file) this.byPathKey.delete(fileRecord.pathKey);
 
-    this.setLastHash(fileRecord.file, undefined);
-    this.setStat(fileRecord.file, null);
-    this.blobs.setBlobState(fileRecord.file, null);
-    this.blobs.markBlobPending(fileRecord.file, false);
+    this.forgetContent(fileRecord.file);
     await this.putIndex(fileRecord);
   }
 
@@ -1962,8 +1828,8 @@ export class SyncEngine {
 
     // Take the lock before the first await: a reconcile of this file must find its content.
     await this.lock(id, async () => {
-      await this.persistRec(fileRecord);
-      this.setCursor(id, 0);
+      await this.state.saveRec(fileRecord);
+      this.state.setCursor(id, 0);
       ok = await this.loadNewContent(fileRecord, path, format);
     });
 
@@ -1984,7 +1850,7 @@ export class SyncEngine {
     this.setLastHash(fileRecord.file, fastHash(raw));
     const fileStat = await this.o.fs.stat(path);
 
-    if (fileStat) this.setStat(fileRecord.file, fileStat);
+    if (fileStat) this.state.setStat(fileRecord.file, fileStat);
 
     return true;
   }
@@ -2061,7 +1927,7 @@ export class SyncEngine {
 
   /** A deleted record at the same path, from before this device saw the local file. */
   private deletedMatches(fileRecord: FileRec, pathKey: string, mtime: number): boolean {
-    const seenAt = this.seen.get(fileRecord.file);
+    const seenAt = this.state.file(fileRecord.file).seenAt;
     const since = seenAt !== undefined && seenAt > 0 ? seenAt : this.enrolledAt;
 
     if (since !== undefined && mtime > since) return false;
@@ -2085,11 +1951,11 @@ export class SyncEngine {
       return !!blobBytes && (await sha256Hex(blobBytes)) === plain;
     }
 
-    if (!this.cursors.has(fileRecord.file)) await this.pull(fileRecord.file);
+    if (this.state.doc(fileRecord.file).cursor === undefined) await this.pull(fileRecord.file);
 
     const docState = await this.load(fileRecord.file);
 
-    return this.cursors.has(fileRecord.file) && contentEqual(fmt, renderFile(docState.ydoc, fmt, disk), disk);
+    return this.state.doc(fileRecord.file).cursor !== undefined && contentEqual(fmt, renderFile(docState.ydoc, fmt, disk), disk);
   }
 
   private renamedInScan = new Set<string>();
@@ -2138,7 +2004,7 @@ export class SyncEngine {
     const byHash = new Map<string, FileRec[]>();
 
     for (const fileRecord of missing) {
-      const contentHash = isDocType(fileRecord.type) ? this.lastHash.get(fileRecord.file) : this.blobs.blobState.get(fileRecord.file)?.plain;
+      const contentHash = isDocType(fileRecord.type) ? this.state.doc(fileRecord.file).lastHash : this.state.file(fileRecord.file).blobState?.plain;
 
       if (!contentHash) continue;
 
@@ -2162,8 +2028,8 @@ export class SyncEngine {
     if (fileRecord.path !== path && paths.includes(fileRecord.path)) return this.createFoldedName(path, cell.type, cell.format);
 
     const fileStat = await this.o.fs.stat(path);
-    const cached = this.stats.get(fileRecord.file);
-    const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobs.blobState.has(fileRecord.file);
+    const cached = this.state.file(fileRecord.file).stat;
+    const known = isDocType(fileRecord.type) ? this.state.doc(fileRecord.file).lastHash !== undefined : !!this.state.file(fileRecord.file).blobState;
 
     if (fileStat && cached && cached.mtime === fileStat.mtime && cached.size === fileStat.size && known) return;
 
@@ -2202,8 +2068,8 @@ export class SyncEngine {
   private async findMissing(seen: Set<string>): Promise<FileRec[]> {
     const missingAll: FileRec[] = [];
 
-    for (const fileRecord of [...this.files.values()]) {
-      const known = isDocType(fileRecord.type) ? this.lastHash.has(fileRecord.file) : this.blobs.blobState.has(fileRecord.file);
+    for (const fileRecord of this.files.values()) {
+      const known = isDocType(fileRecord.type) ? this.state.doc(fileRecord.file).lastHash !== undefined : !!this.state.file(fileRecord.file).blobState;
 
       if (!fileRecord.deleted && known && !seen.has(fileRecord.path) && !(await this.o.fs.stat(fileRecord.path))) missingAll.push(fileRecord);
     }
@@ -2290,26 +2156,22 @@ export class SyncEngine {
 
     this.log("file failed", fileRecord?.path ?? id, error);
 
-    if (!fileRecord || this.reported.get(id) === error.message) return;
+    if (!fileRecord || this.state.file(id).reported === error.message) return;
 
-    this.reported.set(id, error.message);
-    this.failures.set(id, error.message);
-    void this.o.kv.set(PREFIX.FAILED + id, error.message);
+    this.state.setFailure(id, error.message);
     this.emit("error", { path: fileRecord.path, message: error.message });
     this.audit("error", { path: fileRecord.path, doc: id, message: error.message });
   }
 
   clearFailure(id: string): void {
-    this.reported.delete(id);
-
-    if (this.failures.delete(id)) void this.o.kv.del(PREFIX.FAILED + id);
+    this.state.clearFailure(id);
   }
 
   pendingFailures(): Failure[] {
-    return [...this.failures].flatMap(([file, message]) => {
-      const fileRecord = this.files.get(file);
+    return this.files.values().flatMap((fileRecord) => {
+      const message = this.state.file(fileRecord.file).failure;
 
-      return fileRecord && !fileRecord.deleted ? [{ file, path: fileRecord.path, message }] : [];
+      return message !== undefined && !fileRecord.deleted ? [{ file: fileRecord.file, path: fileRecord.path, message }] : [];
     });
   }
 
@@ -2332,7 +2194,7 @@ export class SyncEngine {
     await this.blobs.onRemoteBlob(fileRecord);
 
     // The download is done, so a failed upload of a local change is what remains.
-    if (!fileRecord.blob || this.blobs.blobState.get(id)?.blob === fileRecord.blob) await this.reconcile(id);
+    if (!fileRecord.blob || this.state.file(id).blobState?.blob === fileRecord.blob) await this.reconcile(id);
   }
 
   /** A free name for `path` that Obsidian accepts. */
@@ -2383,7 +2245,7 @@ export class SyncEngine {
 
     if (!isDocType(fileRecord.type)) return this.blobs.reconcileBlob(fileRecord);
 
-    if (this.conflicts.collisionHold.has(fileRecord.file)) return;
+    if (this.state.file(fileRecord.file).held) return;
 
     const docState = await this.load(id);
 
@@ -2402,7 +2264,7 @@ export class SyncEngine {
     if (!fileStat) return;
 
     this.setLastHash(fileRecord.file, fastHash(await this.o.fs.read(fileRecord.path)));
-    this.setStat(fileRecord.file, fileStat);
+    this.state.setStat(fileRecord.file, fileStat);
     this.clearFailure(fileRecord.file);
   }
 
@@ -2419,7 +2281,7 @@ export class SyncEngine {
 
     const fileStat = await this.o.fs.stat(fileRecord.path);
 
-    if (fileStat) this.setStat(id, fileStat);
+    if (fileStat) this.state.setStat(id, fileStat);
 
     if (fileRecord.path === this.bundles.sharedPath) this.background("shared plugin list", this.bundles.sharedWritten());
 
@@ -2432,7 +2294,7 @@ export class SyncEngine {
     const id = fileRecord.file;
     const target = disk !== null && this.editedOnDisk(id, disk) ? await this.conversion(fileRecord) : null;
 
-    if (target && !isDocType(target.type)) this.noPush.add(id);
+    if (target && !isDocType(target.type)) this.state.file(id).noPush = true;
 
     try {
       if (!(await this.syncDisk(fileRecord, docState, disk))) return false;
@@ -2441,7 +2303,7 @@ export class SyncEngine {
 
       return !target;
     } finally {
-      this.noPush.delete(id);
+      this.state.file(id).noPush = false;
     }
   }
 
@@ -2449,14 +2311,16 @@ export class SyncEngine {
   private editedOnDisk(id: string, disk: string): boolean {
     const contentHash = fastHash(disk);
 
-    return this.lastHash.has(id) && contentHash !== this.lastHash.get(id);
+    const last = this.state.doc(id).lastHash;
+
+    return last !== undefined && contentHash !== last;
   }
 
   /** Merges the disk text and the doc. Returns false when the reconcile must end here. */
   private async syncDisk(fileRecord: FileRec, docState: DocState, disk: string | null): Promise<boolean> {
     const id = fileRecord.file;
     const format = fileRecord.format ?? Format.Text;
-    const merged = await this.mergeDisk(fileRecord, docState, format, disk, !this.lastHash.has(id));
+    const merged = await this.mergeDisk(fileRecord, docState, format, disk, this.state.doc(id).lastHash === undefined);
 
     if (merged.stop) return false;
 
@@ -2465,11 +2329,13 @@ export class SyncEngine {
 
   /** Decides whether a doc is reconciled now, skipped, or its missing file is a local delete. */
   private reconcileGate(id: string, exists: boolean): "go" | "skip" | "delete" {
-    if (!exists && this.lastHash.has(id)) return "delete";
+    const doc = this.state.doc(id);
 
-    if (!this.cursors.has(id)) return "skip";
+    if (!exists && doc.lastHash !== undefined) return "delete";
 
-    if (exists && !this.lastHash.has(id) && this.pulling.has(id)) return "skip";
+    if (doc.cursor === undefined) return "skip";
+
+    if (exists && doc.lastHash === undefined && this.state.conn.pulling.has(id)) return "skip";
 
     return "go";
   }
@@ -2478,7 +2344,7 @@ export class SyncEngine {
   private async mergeDisk(fileRecord: FileRec, docState: DocState, format: Format, disk: string | null, unknownHash: boolean): Promise<{ stop: boolean; disk: string | null }> {
     const id = fileRecord.file;
 
-    if (disk === null || fastHash(disk) === this.lastHash.get(id)) return { stop: false, disk };
+    if (disk === null || fastHash(disk) === this.state.doc(id).lastHash) return { stop: false, disk };
 
     const remote = renderFile(docState.ydoc, format, disk);
 
@@ -2491,13 +2357,13 @@ export class SyncEngine {
     this.log("apply disk", fileRecord.path);
 
     if (applyFile(docState.ydoc, format, disk, LOCAL)) {
-      this.invalid.delete(id);
+      this.state.doc(id).invalid = false;
 
       return { stop: false, disk };
     }
 
-    if (!this.invalid.has(id)) {
-      this.invalid.add(id);
+    if (!this.state.doc(id).invalid) {
+      this.state.doc(id).invalid = true;
       this.emit("error", { path: fileRecord.path, message: "file is not valid, not synced until it is" });
     }
 
@@ -2525,7 +2391,7 @@ export class SyncEngine {
       return true;
     }
 
-    if (rendered === "" && disk !== null && disk !== "" && this.lastHash.has(id)) return false;
+    if (rendered === "" && disk !== null && disk !== "" && this.state.doc(id).lastHash !== undefined) return false;
 
     return this.writeDisk(fileRecord, docState, format, disk, rendered);
   }
@@ -2569,19 +2435,7 @@ export class SyncEngine {
     const docState = await this.load(id);
 
     docState.bound?.handle.destroy();
-    await this.cursorWrites.get(id);
-    this.docs.delete(id);
-    docState.awareness?.destroy();
-    await docState.persistence?.clearData();
-    docState.ydoc.destroy();
-    this.cursors.delete(id);
-    this.snapUpto.delete(id);
-    this.invalid.delete(id);
-    this.broken.delete(id);
-    this.clearDirty(id);
-    this.setLastHash(id, undefined);
-
-    for (const prefix of [PREFIX.CURSOR, PREFIX.SNAPSHOT, PREFIX.STATE_VECTOR]) await this.o.kv.del(prefix + id);
+    await this.state.dropDoc(id);
   }
 
   /** Changes the type of a file after a local edit. The file keeps its ID. */
@@ -2600,9 +2454,9 @@ export class SyncEngine {
   private async convertToBlob(fileRecord: FileRec): Promise<void> {
     await this.dropDoc(fileRecord.file);
     Object.assign(fileRecord, { type: FileType.Blob, format: null, blob: null });
-    this.blobs.setBlobState(fileRecord.file, { blob: "", plain: "" });
-    this.blobs.markBlobPending(fileRecord.file, true);
-    await this.persistRec(fileRecord);
+    this.state.setBlobState(fileRecord.file, { blob: "", plain: "" });
+    this.state.markBlobPending(fileRecord.file, true);
+    await this.state.saveRec(fileRecord);
 
     if (await this.blobs.uploadBlob(fileRecord)) await this.putIndex(fileRecord);
   }
@@ -2612,9 +2466,9 @@ export class SyncEngine {
   private convertFromBlob(fileRecord: FileRec, target: Classified): void {
     const id = fileRecord.file;
 
-    if (!this.transport.connected || this.converting.has(id)) return;
+    if (!this.transport.connected || this.state.file(id).converting) return;
 
-    this.converting.add(id);
+    this.state.file(id).converting = true;
 
     const work = async () => {
       await this.dropDoc(id);
@@ -2622,7 +2476,7 @@ export class SyncEngine {
       if (await this.pull(id)) await this.lock(id, () => this.pushAsDoc(fileRecord, target));
     };
 
-    this.background("convert " + fileRecord.path, work().finally(() => this.converting.delete(id)));
+    this.background("convert " + fileRecord.path, work().finally(() => (this.state.file(id).converting = false)));
   }
 
   private async pushAsDoc(fileRecord: FileRec, target: Classified): Promise<void> {
@@ -2643,11 +2497,11 @@ export class SyncEngine {
       return;
     }
 
-    this.blobs.setBlobState(id, null);
-    this.blobs.markBlobPending(id, false);
+    this.state.setBlobState(id, null);
+    this.state.markBlobPending(id, false);
     Object.assign(fileRecord, target, { blob: null });
     this.setLastHash(id, fastHash(disk));
-    this.setStat(id, fileStat);
+    this.state.setStat(id, fileStat);
     await this.putIndex(fileRecord);
   }
 
@@ -2657,9 +2511,9 @@ export class SyncEngine {
     const edited = isDocType(old.type) ? await this.docEditedLocally(old) : await this.blobs.blobEditedLocally(old);
 
     await this.dropDoc(id);
-    this.blobs.setBlobState(id, null);
-    this.blobs.markBlobPending(id, false);
-    this.setStat(id, null);
+    this.state.setBlobState(id, null);
+    this.state.markBlobPending(id, false);
+    this.state.setStat(id, null);
 
     if (edited) return this.blobs.keepBlobCopy(old);
 
@@ -2667,7 +2521,7 @@ export class SyncEngine {
 
     if (isDocType(fileRecord.type)) this.setLastHash(id, fastHash(await this.o.fs.read(old.path)));
     // An empty synced blob differs from the new one, so the download replaces the unchanged file.
-    else this.blobs.setBlobState(id, { blob: "", plain: await sha256Hex(await this.o.fs.readBinary(old.path)) });
+    else this.state.setBlobState(id, { blob: "", plain: await sha256Hex(await this.o.fs.readBinary(old.path)) });
   }
 
   async publishEdit(fileRecord: FileRec, mayConvert: boolean): Promise<void> {
@@ -2767,35 +2621,30 @@ export class SyncEngine {
 
   // ---------- compaction and history ----------
 
-  private snapAt = new Map<string, number>();
-
-  private setSnap(id: string, upto: number): void {
-    this.snapUpto.set(id, upto);
-    this.snapAt.set(id, Date.now());
-    void this.o.kv.set(PREFIX.SNAPSHOT + id, upto);
-  }
-
   private compactBlocked(id: string, cur: number | undefined): boolean {
-    if (cur === undefined || this.broken.has(id) || !this.transport.connected) return true;
+    const doc = this.state.doc(id);
 
-    return this.compacting.has(id) || this.pulling.has(id) || this.dirty.has(id);
+    if (cur === undefined || doc.broken || !this.transport.connected) return true;
+
+    return doc.compacting || this.state.conn.pulling.has(id) || doc.dirty;
   }
 
   private compactDue(id: string, cur: number): boolean {
-    const since = cur - (this.snapUpto.get(id) ?? 0);
+    const doc = this.state.doc(id);
+    const since = cur - (doc.snapUpto ?? 0);
     const threshold = this.o.compactAfter ?? DEFAULT_COMPACT_AFTER;
-    const aged = since >= COMPACT_AGED_MIN_CHANGES && Date.now() - (this.snapAt.get(id) ?? 0) >= COMPACT_AGED_MS;
+    const aged = since >= COMPACT_AGED_MIN_CHANGES && Date.now() - (doc.snapAt ?? 0) >= COMPACT_AGED_MS;
 
     return since >= threshold || aged;
   }
 
   private maybeCompact(docState: DocState): void {
     const id = docState.id;
-    const cur = this.cursors.get(id);
+    const cur = this.state.doc(id).cursor;
 
     if (cur === undefined || !this.compactDue(id, cur) || this.compactBlocked(id, cur)) return;
 
-    this.compacting.add(id);
+    this.state.doc(id).compacting = true;
     this.background("snapshot " + this.pathOf(id), this.sendSnapshot(docState, cur));
   }
 
@@ -2807,7 +2656,7 @@ export class SyncEngine {
       const snapshotReply = await this.transport.request({ "t": "snapshot", doc: id, upto: cur, data: b64enc(sealed) });
 
       if (snapshotReply.t === "ack") {
-        this.setSnap(id, cur);
+        this.state.setSnap(id, cur);
         this.emit("snapshot", { path: this.pathOf(id), size: sealed.length, seq: cur });
         this.audit("compact", { path: this.pathOf(id), doc: id, upto: cur });
       }
@@ -2816,7 +2665,7 @@ export class SyncEngine {
       this.emit("error", { path: this.pathOf(id), message: "compaction failed: " + (error as Error).message });
       this.audit("error", { path: this.pathOf(id), doc: id, message: "compaction failed: " + (error as Error).message });
     } finally {
-      this.compacting.delete(id);
+      this.state.doc(id).compacting = false;
     }
   }
 
@@ -2829,11 +2678,11 @@ export class SyncEngine {
     const saved = this.o.compactAfter;
 
     this.o.compactAfter = 1;
-    this.snapAt.set(fileRecord.file, 0);
+    this.state.doc(fileRecord.file).snapAt = 0;
     this.maybeCompact(docState);
     this.o.compactAfter = saved;
 
-    while (this.compacting.has(fileRecord.file)) await new Promise((resolve) => setTimeout(resolve, COMPACT_WAIT_POLL_MS));
+    while (this.state.doc(fileRecord.file).compacting) await new Promise((resolve) => setTimeout(resolve, COMPACT_WAIT_POLL_MS));
 
     return true;
   }
@@ -2907,7 +2756,7 @@ export class SyncEngine {
     let blob: string | null = null;
 
     if (isDocType(fileRecord.type)) {
-      this.setCursor(file, 0);
+      this.state.setCursor(file, 0);
 
       if (!(await this.pull(file))) throw new Error("cannot load the file from the server");
     } else {

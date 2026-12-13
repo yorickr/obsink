@@ -2,26 +2,22 @@
 
 use super::*;
 
-/// The transfers that run, and the downloads that wait for a retry.
+/// The channel and the limits of the transfers.
 pub(super) struct Blobs {
-    pub(super) inflight: HashSet<String>,
-    pub(super) sender: mpsc::UnboundedSender<BlobDone>,
+        pub(super) sender: mpsc::UnboundedSender<BlobDone>,
     pub(super) receiver: Option<mpsc::UnboundedReceiver<BlobDone>>,
     budget: Arc<Semaphore>,
     slots: Arc<Semaphore>,
-    fails: HashMap<String, DlFail>,
 }
 
 impl Blobs {
     pub(super) fn new(max_parallel: usize) -> Blobs {
         let (sender, receiver) = mpsc::unbounded_channel();
         Blobs {
-            inflight: HashSet::new(),
             sender,
             receiver: Some(receiver),
             budget: Arc::new(Semaphore::new(BLOB_BUDGET_KB)),
             slots: Arc::new(Semaphore::new(max_parallel.max(1))),
-            fails: HashMap::new(),
         }
     }
 }
@@ -53,7 +49,7 @@ pub enum BlobDone {
 pub(super) struct DlFail {
     blob: String,
     n: usize,
-    next: Instant,
+    pub(super) next: Instant,
 }
 
 /// Downloads an attachment, checks its hash and decrypts it. Returns the hash of the content and the content.
@@ -130,10 +126,9 @@ impl Engine {
     }
 
     pub(super) fn spawn_upload(&mut self, id: &str) {
-        if !self.blobs.inflight.insert(format!("up:{id}")) {
+        if !self.files.start_upload(id) {
             return;
         }
-        self.blobs.inflight.insert(id.to_string());
         let Some(file_record) = self.files.get(id) else {
             return;
         };
@@ -223,8 +218,7 @@ impl Engine {
                 stat: file_stat,
             } => self.on_uploaded(file, blob, plain, file_stat).await,
             BlobDone::UploadFailed { file, err: error } => {
-                self.blobs.inflight.remove(&format!("up:{file}"));
-                self.blobs.inflight.remove(&file);
+                self.files.end_upload(&file);
                 tracing::warn!("blob upload deferred: {error}");
                 self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
                 self.retry_at = Instant::now() + PENDING_RETRY;
@@ -251,8 +245,7 @@ impl Engine {
         plain: String,
         stat: Option<Stat>,
     ) -> Result<()> {
-        self.blobs.inflight.remove(&format!("up:{file}"));
-        self.blobs.inflight.remove(&file);
+        self.files.end_upload(&file);
         self.store.del_pending(keys::PENDING_BLOB_UP, &file)?;
         let Some(file_record) = self.files.get_mut(&file) else {
             return Ok(());
@@ -276,9 +269,8 @@ impl Engine {
         tmp: PathBuf,
         expect_local: Option<String>,
     ) -> Result<()> {
-        self.blobs.inflight.remove(&format!("down:{file}"));
-        self.blobs.inflight.remove(&file);
-        self.blobs.fails.remove(&file);
+        self.files.set_downloading(&file, false);
+        *self.files.failed_download(&file) = None;
         let Some(file_record) = self.files.get(&file).cloned() else {
             let _ = std::fs::remove_file(&tmp);
             return Ok(());
@@ -315,13 +307,12 @@ impl Engine {
     }
 
     pub(super) fn on_download_failed(&mut self, file: String, error: &str) {
-        self.blobs.inflight.remove(&format!("down:{file}"));
-        self.blobs.inflight.remove(&file);
+        self.files.set_downloading(&file, false);
         let Some(blob) = self.files.get(&file).and_then(|file_record| file_record.blob.clone()) else {
-            self.blobs.fails.remove(&file);
+            *self.files.failed_download(&file) = None;
             return;
         };
-        let fails = match self.blobs.fails.get(&file) {
+        let fails = match self.files.failed_download(&file) {
             Some(prev) if prev.blob == blob => prev.n,
             _ => 0,
         };
@@ -331,18 +322,15 @@ impl Engine {
             debug_msg(format_args!("blob download failed again: {error}"));
         }
         let delay = BLOB_RETRY[fails.min(BLOB_RETRY.len() - 1)];
-        self.blobs.fails.insert(
-            file,
-            DlFail {
-                blob,
-                n: fails + 1,
-                next: Instant::now() + delay,
-            },
-        );
+        *self.files.failed_download(&file) = Some(DlFail {
+            blob,
+            n: fails + 1,
+            next: Instant::now() + delay,
+        });
     }
 
     pub(super) fn spawn_download(&mut self, id: &str, expect_local: Option<String>) -> Result<()> {
-        if self.blobs.inflight.contains(&format!("down:{id}")) {
+        if self.files.is_downloading(id) {
             return Ok(());
         }
         let Some(file_record) = self.files.get(id) else {
@@ -352,8 +340,7 @@ impl Engine {
             return Ok(());
         };
         let tmp = self.root.tmp_in(&file_record.path)?;
-        self.blobs.inflight.insert(format!("down:{id}"));
-        self.blobs.inflight.insert(id.to_string());
+        self.files.set_downloading(id, true);
         let codec = self.cfg.codec.clone();
         let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
         let sender = self.blobs.sender.clone();
@@ -503,24 +490,18 @@ impl Engine {
     }
 
     pub(super) async fn retry_failed_downloads(&mut self, now: Instant) {
-        let due: Vec<String> = self
-            .blobs.fails
-            .iter()
-            .filter(|(_, fail)| now >= fail.next)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in due {
-            let live = self
+        for id in self.files.due_downloads(now) {
+            let blob = self
                 .files
                 .get(&id)
-                .is_some_and(|file_record| !file_record.deleted && file_record.blob.is_some() && file_record.synced_blob != file_record.blob)
-                && self.files.get(&id).and_then(|file_record| file_record.blob.as_ref())
-                    == self.blobs.fails.get(&id).map(|fail| &fail.blob);
-            if !live {
-                self.blobs.fails.remove(&id);
+                .filter(|file_record| !file_record.deleted && file_record.synced_blob != file_record.blob)
+                .and_then(|file_record| file_record.blob.clone());
+            let fail = self.files.failed_download(&id);
+            if fail.as_ref().map(|fail| &fail.blob) != blob.as_ref() {
+                *fail = None;
                 continue;
             }
-            if let Some(fail) = self.blobs.fails.get_mut(&id) {
+            if let Some(fail) = fail {
                 fail.next = now + DOWNLOAD_HOLD;
             }
             if let Err(error) = self.on_remote_blob(&id).await {

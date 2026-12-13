@@ -51,9 +51,9 @@ describe("invalid file", () => {
     await a.engine.reconcile(id);
     await settle(300);
     expect(warns()).toBe(1);
-    expect((a.engine as any).invalid.has(id)).toBe(true);
+    expect(a.engine.state.doc(id).invalid).toBe(true);
     a.fs.userWrite("bad.json", '{"a":2}');
-    await waitFor(() => !(a.engine as any).invalid.has(id), "state cleared");
+    await waitFor(() => !a.engine.state.doc(id).invalid, "state cleared");
     expect(warns()).toBe(1);
   });
 });
@@ -86,7 +86,7 @@ describe("long-offline device", () => {
     b.fs.userRemove("del.md");
     a.fs.userWrite("del.md", "base plus offline edit of A");
     await settle(300);
-    expect((a.engine as any).dirty.has(id)).toBe(true);
+    expect(a.engine.state.doc(id).dirty).toBe(true);
     a.engine.resume();
     await waitFor(() => b.fs.text("del.md") === "base plus offline edit of A", "edit on B as new file");
     expect(a.fs.text("del.md")).toBe("base plus offline edit of A");
@@ -100,7 +100,7 @@ describe("long-offline device", () => {
     const id = fileId(b, "rev.md");
     await cl.offline(b);
     a.fs.userRemove("rev.md");
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.file === id && r.deleted && r.rev > 0), "tombstone indexed");
+    await waitFor(() => a.engine.files.values().some((r) => r.file === id && r.deleted && r.rev > 0), "tombstone indexed");
     b.fs.userWrite("rev.md", "base plus offline edit of B");
     await settle(300);
     b.engine.resume();
@@ -134,10 +134,10 @@ describe("long-offline device", () => {
     gate.down = true;
     const mine = new Uint8Array(3000).fill(1);
     a.fs.userWrite("att/pic.png", mine);
-    await waitFor(() => (a.engine as any).blobs.blobPending.size > 0, "A blob pending");
+    await waitFor(() => a.engine.state.fileIds((e) => e.blobPending).length > 0, "A blob pending");
     const theirs = new Uint8Array(3500).fill(2);
     b.fs.userWrite("att/pic.png", theirs);
-    await waitFor(() => [...b.engine.files.values()].some((r) => r.path === "att/pic.png" && r.rev > 0 && r.blob && !(b.engine as any).blobs.blobPending.size), "B replaced");
+    await waitFor(() => b.engine.files.values().some((r) => r.path === "att/pic.png" && r.rev > 0 && r.blob && !b.engine.state.fileIds((e) => e.blobPending).length), "B replaced");
     await settle(300);
     gate.down = false;
     a.engine.resume();

@@ -12,50 +12,23 @@ const DOWNLOAD_FAILED = "blob download failed";
 export class BlobSync {
   constructor(private engine: SyncEngine) {}
 
-  /** Docs whose open editor ended before Obsidian saved it. Maps the doc to the disk hash at detach (null if no file). */
-  private downloadErrors = new Map<string, string>();
-  dlFails = new Map<string, { blob: string; n: number }>();
-  blobState = new Map<string, { blob: string; plain: string }>();
-  blobPending = new Set<string>();
-
   async keepEditedBlob(old: FileRec): Promise<void> {
-    this.setBlobState(old.file, null);
-    this.markBlobPending(old.file, false);
-    this.engine.setStat(old.file, null);
+    this.engine.state.setBlobState(old.file, null);
+    this.engine.state.markBlobPending(old.file, false);
+    this.engine.state.setStat(old.file, null);
     this.engine.debounceLocal(old.path);
   }
 
   async blobEditedLocally(fileRecord: FileRec): Promise<boolean> {
     if (!(await this.engine.o.fs.stat(fileRecord.path))) return false;
 
-    if (this.blobPending.has(fileRecord.file)) return true;
+    if (this.engine.state.file(fileRecord.file).blobPending) return true;
 
-    const synced = this.blobState.get(fileRecord.file);
+    const synced = this.engine.state.file(fileRecord.file).blobState;
 
     if (!synced) return false;
 
     return (await sha256Hex(await this.engine.o.fs.readBinary(fileRecord.path))) !== synced.plain;
-  }
-
-  setBlobState(id: string, blobState: { blob: string; plain: string } | null): void {
-    if (blobState) {
-      this.engine.clearFailure(id);
-      this.blobState.set(id, blobState);
-      void this.engine.o.kv.set(PREFIX.BLOB_STATE + id, blobState);
-    } else {
-      this.blobState.delete(id);
-      void this.engine.o.kv.del(PREFIX.BLOB_STATE + id);
-    }
-  }
-
-  markBlobPending(id: string, on: boolean): void {
-    if (on) {
-      this.blobPending.add(id);
-      void this.engine.o.kv.set(PREFIX.BLOB_PENDING + id, true);
-    } else {
-      this.blobPending.delete(id);
-      void this.engine.o.kv.del(PREFIX.BLOB_PENDING + id);
-    }
   }
 
   async uploadBlob(fileRecord: FileRec): Promise<boolean> {
@@ -72,28 +45,28 @@ export class BlobSync {
       await this.engine.api.putBlob(blobHash, sealed);
     } catch (error) {
       this.engine.log("blob upload deferred", fileRecord.path, error);
-      this.markBlobPending(fileRecord.file, true);
-      this.setBlobState(fileRecord.file, { blob: "", plain });
+      this.engine.state.markBlobPending(fileRecord.file, true);
+      this.engine.state.setBlobState(fileRecord.file, { blob: "", plain });
 
       return false;
     }
 
     fileRecord.blob = blobHash;
-    this.markBlobPending(fileRecord.file, false);
-    this.setBlobState(fileRecord.file, { blob: blobHash, plain });
+    this.engine.state.markBlobPending(fileRecord.file, false);
+    this.engine.state.setBlobState(fileRecord.file, { blob: blobHash, plain });
     const fileStat = await this.engine.o.fs.stat(fileRecord.path);
 
-    if (fileStat) this.engine.setStat(fileRecord.file, fileStat);
+    if (fileStat) this.engine.state.setStat(fileRecord.file, fileStat);
 
     return true;
   }
 
   async flushBlobUploads(): Promise<void> {
-    for (const id of [...this.blobPending]) {
+    for (const id of this.engine.state.fileIds((entry) => entry.blobPending)) {
       const fileRecord = this.engine.files.get(id);
 
       if (!fileRecord || fileRecord.deleted) {
-        this.markBlobPending(id, false);
+        this.engine.state.markBlobPending(id, false);
         continue;
       }
 
@@ -112,7 +85,7 @@ export class BlobSync {
       return await this.fetchBlob(fileRecord.file, fileRecord.blob);
     } catch (error) {
       this.engine.log(DOWNLOAD_FAILED, fileRecord.path, error);
-      this.downloadErrors.set(fileRecord.file, (error as Error).message);
+      this.engine.state.file(fileRecord.file).downloadError = (error as Error).message;
 
       return null;
     }
@@ -122,10 +95,10 @@ export class BlobSync {
     const plain = await sha256Hex(blobBytes);
 
     await this.engine.o.fs.writeBinary(fileRecord.path, blobBytes);
-    this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
+    this.engine.state.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
     const fileStat = await this.engine.o.fs.stat(fileRecord.path);
 
-    if (fileStat) this.engine.setStat(fileRecord.file, fileStat);
+    if (fileStat) this.engine.state.setStat(fileRecord.file, fileStat);
   }
 
   /** A failure is recorded and does not stop the caller. */
@@ -138,7 +111,7 @@ export class BlobSync {
   }
 
   private async applyRemoteBlob(fileRecord: FileRec): Promise<void> {
-    const synced = this.blobState.get(fileRecord.file);
+    const synced = this.engine.state.file(fileRecord.file).blobState;
 
     if (!this.engine.synced(fileRecord.path) || (synced && synced.blob === fileRecord.blob)) return;
 
@@ -155,7 +128,7 @@ export class BlobSync {
 
       if (!blobBytes) return this.scheduleDownloadRetry(fileRecord);
 
-      this.dlFails.delete(fileRecord.file);
+      this.engine.state.file(fileRecord.file).download = undefined;
       await this.installBlob(fileRecord, blobBytes, exists);
     });
   }
@@ -166,11 +139,11 @@ export class BlobSync {
       const plain = await sha256Hex(blobBytes);
 
       if ((await sha256Hex(await this.engine.o.fs.readBinary(fileRecord.path))) === plain) {
-        this.markBlobPending(fileRecord.file, false);
-        this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
+        this.engine.state.markBlobPending(fileRecord.file, false);
+        this.engine.state.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
         const fileStat = await this.engine.o.fs.stat(fileRecord.path);
 
-        if (fileStat) this.engine.setStat(fileRecord.file, fileStat);
+        if (fileStat) this.engine.state.setStat(fileRecord.file, fileStat);
 
         return;
       }
@@ -184,15 +157,16 @@ export class BlobSync {
   private scheduleDownloadRetry(fileRecord: FileRec): void {
     if (this.engine.stopped) return;
 
-    const prev = this.dlFails.get(fileRecord.file);
+    const entry = this.engine.state.file(fileRecord.file);
+    const prev = entry.download;
     const func = prev && prev.blob === fileRecord.blob ? prev : { blob: fileRecord.blob!, "n": 0 };
 
-    this.engine.fileFailed(fileRecord.file, new Error(`blob download failed, retrying: ${this.downloadErrors.get(fileRecord.file)}`));
+    this.engine.fileFailed(fileRecord.file, new Error(`blob download failed, retrying: ${entry.downloadError}`));
 
     const delay = BLOB_RETRY_MS[Math.min(func.n, BLOB_RETRY_MS.length - 1)];
 
     func.n++;
-    this.dlFails.set(fileRecord.file, func);
+    entry.download = func;
     const deleteKey = "d:" + fileRecord.file;
     const timeout = this.engine.timers.get(deleteKey);
 
@@ -204,8 +178,8 @@ export class BlobSync {
         this.engine.timers.delete(deleteKey);
         const cur = this.engine.files.get(fileRecord.file);
 
-        if (this.engine.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== func.blob || this.blobState.get(cur.file)?.blob === cur.blob) {
-          this.dlFails.delete(fileRecord.file);
+        if (this.engine.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== func.blob || this.engine.state.file(cur.file).blobState?.blob === cur.blob) {
+          this.engine.state.file(fileRecord.file).download = undefined;
 
           return;
         }
@@ -219,7 +193,7 @@ export class BlobSync {
   async keepBlobCopy(fileRecord: FileRec): Promise<void> {
     const alt = await this.engine.moveToConflictCopy(fileRecord.path, "attachment changed on both sides", { doc: fileRecord.file, pending: true });
 
-    this.markBlobPending(fileRecord.file, false);
+    this.engine.state.markBlobPending(fileRecord.file, false);
     this.engine.keptAfterDelete.add(alt);
     const classified = await this.engine.classifyPath(alt);
 
@@ -231,15 +205,15 @@ export class BlobSync {
   }
 
   private missingBlob(fileRecord: FileRec): boolean {
-    if (fileRecord.deleted || fileRecord.type !== FileType.Blob || !fileRecord.blob || this.blobPending.has(fileRecord.file)) return false;
+    if (fileRecord.deleted || fileRecord.type !== FileType.Blob || !fileRecord.blob || this.engine.state.file(fileRecord.file).blobPending) return false;
 
-    return this.blobState.get(fileRecord.file)?.blob !== fileRecord.blob;
+    return this.engine.state.file(fileRecord.file).blobState?.blob !== fileRecord.blob;
   }
 
   async downloadMissingBlobs(alive: () => boolean): Promise<void> {
     const bundles = new Set<string>();
 
-    for (const fileRecord of [...this.engine.files.values()]) {
+    for (const fileRecord of this.engine.files.values()) {
       if (!alive()) return;
 
       if (!this.missingBlob(fileRecord)) continue;
@@ -260,8 +234,8 @@ export class BlobSync {
     if (!remote) return;
 
     if ((await sha256Hex(remote)) === plain) {
-      this.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
-      this.engine.setStat(fileRecord.file, str);
+      this.engine.state.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
+      this.engine.state.setStat(fileRecord.file, str);
 
       return;
     }
@@ -271,10 +245,10 @@ export class BlobSync {
   }
 
   async reconcileBlob(fileRecord: FileRec): Promise<void> {
-    if (this.engine.converting.has(fileRecord.file)) return;
+    if (this.engine.state.file(fileRecord.file).converting) return;
 
     const fileStat = await this.engine.o.fs.stat(fileRecord.path);
-    const synced = this.blobState.get(fileRecord.file);
+    const synced = this.engine.state.file(fileRecord.file).blobState;
 
     if (!fileStat) {
       if (synced) await this.engine.localDeleted(fileRecord);
@@ -282,14 +256,14 @@ export class BlobSync {
       return;
     }
 
-    const cached = this.engine.stats.get(fileRecord.file);
+    const cached = this.engine.state.file(fileRecord.file).stat;
 
     if (synced && cached && cached.mtime === fileStat.mtime && cached.size === fileStat.size) return;
 
     const plain = await sha256Hex(await this.engine.o.fs.readBinary(fileRecord.path));
 
     if (synced && synced.plain === plain) {
-      this.engine.setStat(fileRecord.file, fileStat);
+      this.engine.state.setStat(fileRecord.file, fileStat);
 
       return;
     }

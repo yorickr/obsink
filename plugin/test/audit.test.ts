@@ -83,7 +83,7 @@ describe("shared audit log", () => {
     b.fs.userWrite("Secret Folder/needle-title.md", "other-body");
     await settle(300);
     a.engine.resume();
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.rev > 0), "A indexed");
+    await waitFor(() => a.engine.files.values().some((r) => r.rev > 0), "A indexed");
     b.engine.resume();
     await waitFor(async () => (await a.engine.auditLog()).some((e) => e.kind === "conflict"), "conflict logged");
     expect(Number(sql(cl.server, "SELECT COUNT(*) FROM audit WHERE payload IS NOT NULL"))).toBeGreaterThan(0);

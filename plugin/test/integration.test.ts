@@ -20,11 +20,11 @@ describe("two clients and the real server", () => {
     await settle();
     const engine = a.engine as any;
     const doc = fileId(a, "late.md");
-    expect(engine.cursors.get(doc)).toBe(1);
+    expect(engine.state.doc(doc).cursor).toBe(1);
     frames.reset();
     engine.enqueue({ t: "synced", doc, seq: 0, after: 0 });
     await settle();
-    expect(engine.cursors.get(doc)).toBe(1);
+    expect(engine.state.doc(doc).cursor).toBe(1);
     expect(frames.sent["push"] ?? 0).toBe(0);
   });
 
@@ -309,7 +309,7 @@ describe("reconnect and recovery", () => {
     await b1.stop();
     const bytes = new Uint8Array(4000).map((_, i) => (i * 3) % 256);
     a.fs.userWrite("files/lonely.pdf", bytes);
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "files/lonely.pdf" && r.rev > 0 && !!r.blob), "A indexed");
+    await waitFor(() => a.engine.files.values().some((r) => r.path === "files/lonely.pdf" && r.rev > 0 && !!r.blob), "A indexed");
     const auth = (b1.engine as any).o.auth;
     const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
     cl.track(b2);
@@ -331,7 +331,7 @@ describe("reconnect and recovery", () => {
     const auth = (b1.engine as any).o.auth;
     const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
     cl.track(b2);
-    await waitFor(() => [...a.engine.files.values()].some((r) => r.path === "gone.png" && r.deleted), "deleted in index");
+    await waitFor(() => a.engine.files.values().some((r) => r.path === "gone.png" && r.deleted), "deleted in index");
     await waitFor(() => !a.fs.files.has("gone.png"), "delete on A");
     await settle(500);
     expect(fsB.files.has("gone.png")).toBe(false);

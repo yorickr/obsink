@@ -273,7 +273,7 @@ describe("undecryptable update on the server", () => {
     expect(r.seq).toBe(2);
     raw.close();
     await settle(500);
-    expect((b.engine as any).cursors.get(id)).toBe(1);
+    expect(b.engine.state.doc(id).cursor).toBe(1);
     expect(b.fs.text("bad.md")).toBe("good text");
 
     a.fs.userWrite("bad.md", "good text plus more");
@@ -283,7 +283,7 @@ describe("undecryptable update on the server", () => {
     b.engine.resume();
     await waitFor(() => b.engine.connected, "B reconnected");
     await settle(500);
-    expect((b.engine as any).cursors.get(id)).toBe(1);
+    expect(b.engine.state.doc(id).cursor).toBe(1);
     expect(b.fs.text("bad.md")).toBe("good text plus more");
 
     await b.engine.compactNow("bad.md");

@@ -18,12 +18,8 @@ impl Engine {
                 Same::Equal => true,
                 Same::Different => false,
                 Same::Undecided => {
-                    let since = *self
-                        .collision_since
-                        .entry(cur.file.clone())
-                        .or_insert_with(Instant::now);
-                    if since.elapsed() < COLLISION_WAIT {
-                        self.collision_hold.insert(other_file_id.to_string());
+                    if self.files.collision_since(&cur.file).elapsed() < COLLISION_WAIT {
+                        self.files.hold(other_file_id, true);
                         return Ok(None);
                     }
                     false
@@ -56,8 +52,8 @@ impl Engine {
         let Some(adopt) = self.collision_adopts(&cur, other_file_id).await? else {
             return Ok(());
         };
-        self.collision_since.remove(id);
-        self.collision_hold.remove(other_file_id);
+        self.files.end_collision_wait(id);
+        self.files.hold(other_file_id, false);
         if adopt {
             return self.adopt(id, other_file_id).await;
         }
@@ -152,15 +148,9 @@ impl Engine {
         if mine_rec.rev > 0 {
             self.tombstone(mine).await?;
         } else {
-            self.files.remove(mine);
-            self.pending_idx.remove(mine);
-            if self.by_key.get(&mine_rec.path_key) == Some(&mine_rec.file) {
-                self.by_key.remove(&mine_rec.path_key);
-            }
-            self.store.delete_file(mine)?;
+            self.forget(mine)?;
         }
         self.docs.remove(mine);
-        self.blobs.inflight.remove(mine);
         self.learn_file(other_file_id).await?;
         let Some(out) = self.files.get(other_file_id).cloned() else {
             return Ok(());

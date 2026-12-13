@@ -14,11 +14,6 @@ function adoptsWithoutCompare(cur: FileRec): boolean {
 export class Conflicts {
   constructor(private engine: SyncEngine) {}
 
-  pending = new Map<string, PendingConflict>();
-  collisionHold = new Set<string>();
-  private collisionSince = new Map<string, number>();
-  undecided = new Map<string, string>();
-
   async onConflict(fileRecord: FileRec, otherId: string): Promise<void> {
     const cur = this.engine.files.get(fileRecord.file);
 
@@ -28,7 +23,7 @@ export class Conflicts {
   }
 
   private collisionSettled(cur: FileRec, otherId: string): boolean {
-    return cur.deleted || this.engine.files.get(cur.file) !== cur || this.pending.get(cur.file)?.other === otherId;
+    return cur.deleted || this.engine.files.get(cur.file) !== cur || this.engine.state.file(cur.file).conflict?.other === otherId;
   }
 
   private async loseCollision(cur: FileRec, otherId: string): Promise<void> {
@@ -40,7 +35,7 @@ export class Conflicts {
       return;
     }
 
-    this.collisionHold.add(otherId);
+    this.engine.state.file(otherId).held = true;
     let held = false;
 
     try {
@@ -61,9 +56,9 @@ export class Conflicts {
       await this.keepBoth(cur, otherId);
     } finally {
       if (!held) {
-        this.collisionHold.delete(otherId);
-        this.collisionSince.delete(cur.file);
-        this.undecided.delete(otherId);
+        this.engine.state.file(otherId).held = false;
+        this.engine.state.file(cur.file).collisionSince = undefined;
+        this.engine.state.file(otherId).loser = undefined;
       }
     }
 
@@ -85,17 +80,17 @@ export class Conflicts {
   /** Waits for the other file to finish loading. After the wait, both files stay. */
   private waitForDecision(cur: FileRec, otherId: string): "hold" | "split" {
     const wait = this.engine.o.collisionWaitMs ?? COLLISION_WAIT_MS;
-    let since = this.collisionSince.get(cur.file);
+    let since = this.engine.state.file(cur.file).collisionSince;
 
     if (since === undefined) {
       since = Date.now();
-      this.collisionSince.set(cur.file, since);
+      this.engine.state.file(cur.file).collisionSince = since;
       this.engine.startTimer("c:" + cur.file, wait + COLLISION_RETRY_SLACK_MS, () => this.retryCollision(otherId));
     }
 
     if (Date.now() - since >= wait) return "split";
 
-    this.undecided.set(otherId, cur.file);
+    this.engine.state.file(otherId).loser = cur.file;
 
     return "hold";
   }
@@ -120,16 +115,16 @@ export class Conflicts {
   }
 
   retryCollision(otherId: string): void {
-    const mineId = this.undecided.get(otherId);
+    const mineId = this.engine.state.file(otherId).loser;
 
     if (!mineId) return;
 
     const mine = this.engine.files.get(mineId);
 
     if (!mine || mine.deleted) {
-      this.undecided.delete(otherId);
-      this.collisionSince.delete(mineId);
-      this.collisionHold.delete(otherId);
+      this.engine.state.file(otherId).loser = undefined;
+      this.engine.state.file(mineId).collisionSince = undefined;
+      this.engine.state.file(otherId).held = false;
 
       return;
     }
@@ -158,30 +153,32 @@ export class Conflicts {
     const docState = await this.engine.load(fileRecord.file);
     const rendered = renderFile(docState.ydoc, fmt, null);
 
-    if ((this.engine.cursors.get(fileRecord.file) ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
+    if ((this.engine.state.doc(fileRecord.file).cursor ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
 
     return contentEqual(fmt, rendered, disk) ? "equal" : "different";
   }
 
   async addConflict(conflict: PendingConflict): Promise<void> {
-    this.pending.set(conflict.file, conflict);
-    await this.engine.o.kv.set(PREFIX.CONFLICT + conflict.file, conflict);
+    await this.engine.state.setConflict(conflict.file, conflict);
   }
 
   async clearConflictsOf(id: string): Promise<void> {
-    for (const conflict of [...this.pending.values()]) {
+    for (const conflict of this.conflicts()) {
       if (conflict.file !== id && conflict.other !== id) continue;
 
-      this.pending.delete(conflict.file);
-      await this.engine.o.kv.del(PREFIX.CONFLICT + conflict.file);
+      await this.engine.state.setConflict(conflict.file, undefined);
     }
+  }
+
+  private conflicts(): PendingConflict[] {
+    return [...this.engine.state.entries.values()].flatMap((entry) => entry.conflict ?? []);
   }
 
   /** The unresolved path conflicts whose conflict copy still exists. */
   pendingConflicts(): (PendingConflict & { path: string })[] {
     const out: (PendingConflict & { path: string })[] = [];
 
-    for (const conflict of this.pending.values()) {
+    for (const conflict of this.conflicts()) {
       const mine = this.engine.files.get(conflict.file);
 
       if (mine && !mine.deleted) out.push({ ...conflict, path: mine.path });
@@ -192,7 +189,7 @@ export class Conflicts {
 
   /** The text of the conflict copy and of the file at the original path. */
   async conflictTexts(file: string): Promise<{ mine: string; theirs: string }> {
-    const conflict = this.pending.get(file);
+    const conflict = this.engine.state.file(file).conflict;
     const mine = this.engine.files.get(file);
     const theirs = conflict && this.engine.files.get(conflict.other);
 
@@ -204,7 +201,7 @@ export class Conflicts {
   }
 
   private liveSides(file: string): { mine: FileRec; theirs: FileRec } {
-    const conflict = this.pending.get(file);
+    const conflict = this.engine.state.file(file).conflict;
     const mine = this.engine.files.get(file);
     const theirs = conflict && this.engine.files.get(conflict.other);
 
@@ -253,7 +250,7 @@ export class Conflicts {
   }
 
   async resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
-    const conflict = this.pending.get(file);
+    const conflict = this.engine.state.file(file).conflict;
 
     if (!conflict) throw new Error(CONFLICT_GONE);
 
@@ -265,38 +262,22 @@ export class Conflicts {
     if (choice === "mine" && conflict.kind === "blob") await this.keepMineBlob(mine, theirs);
     else if (choice === "mine") await this.keepMineText(mine, theirs, conflict.origPath);
 
-    this.pending.delete(file);
-    await this.engine.o.kv.del(PREFIX.CONFLICT + file);
+    await this.engine.state.setConflict(file, undefined);
   }
 
   /** Removes a file that never reached the server from every local table. */
   private async forgetUnsynced(mine: FileRec): Promise<void> {
-    this.engine.pendingIdx.delete(mine.file);
-    this.engine.pendingIdxVer.delete(mine.file);
-    await this.engine.o.kv.del(PREFIX.PENDING_INDEX + mine.file);
-    this.engine.files.delete(mine.file);
-
-    if (this.engine.byPathKey.get(mine.pathKey) === mine.file) this.engine.byPathKey.delete(mine.pathKey);
-
-    await this.engine.o.kv.del(PREFIX.INDEX + mine.file);
-    this.engine.cursors.delete(mine.file);
-    await this.engine.o.kv.del(PREFIX.CURSOR + mine.file);
-    this.engine.dirty.delete(mine.file);
-    await this.engine.o.kv.del(PREFIX.DIRTY + mine.file);
-    await this.engine.o.kv.del(PREFIX.STATE_VECTOR + mine.file);
-    this.engine.setLastHash(mine.file, undefined);
-    this.engine.blobs.setBlobState(mine.file, null);
-    this.engine.blobs.markBlobPending(mine.file, false);
+    await this.engine.state.forget(mine.file);
   }
 
   private async adopt(mine: FileRec, otherId: string): Promise<void> {
     // A reconcile of the other file before the merge would move the local file aside.
-    this.collisionHold.add(otherId);
+    this.engine.state.file(otherId).held = true;
 
     try {
       await this.replaceByOther(mine, otherId);
     } finally {
-      this.collisionHold.delete(otherId);
+      this.engine.state.file(otherId).held = false;
     }
 
     if (this.engine.files.has(otherId)) await this.engine.reconcile(otherId);
@@ -324,7 +305,7 @@ export class Conflicts {
 
     const merge = mine.type === FileType.Data || mine.type === FileType.Config;
 
-    if (merge && !this.engine.lastHash.has(otherId)) this.engine.setLastHash(otherId, "adopted");
+    if (merge && this.engine.state.doc(otherId).lastHash === undefined) this.engine.setLastHash(otherId, "adopted");
 
     await this.engine.pull(otherId);
 
@@ -333,11 +314,11 @@ export class Conflicts {
 
   /** Starts the collision handling when another live file of this device holds the path. Returns true for a doc. */
   startCollision(holder: FileRec | undefined, fileRecord: FileRec): boolean {
-    if (!holder || holder.deleted || !this.engine.pendingIdx.has(holder.file)) return false;
+    if (!holder || holder.deleted || this.engine.state.file(holder.file).pendingVer === undefined) return false;
 
     const collided = isDocType(fileRecord.type);
 
-    if (collided) this.collisionHold.add(fileRecord.file);
+    if (collided) this.engine.state.file(fileRecord.file).held = true;
 
     this.engine.background("collision " + holder.path, this.engine.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)));
 

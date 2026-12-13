@@ -148,7 +148,7 @@ export async function idbBody(vaultId: string, file: string): Promise<string> {
 }
 
 export function fileId(c: TestClient, path: string): string {
-  const r = [...c.engine.files.values()].find((x) => x.path === path && !x.deleted) ?? [...c.engine.files.values()].find((x) => x.path === path);
+  const r = c.engine.files.values().find((x) => x.path === path && !x.deleted) ?? c.engine.files.values().find((x) => x.path === path);
   if (!r) throw new Error("no file " + path);
   return r.file;
 }
@@ -306,11 +306,11 @@ export async function waitFor(fn: () => boolean | Promise<boolean>, what = "cond
 }
 
 export function indexed(c: TestClient, path: string): boolean {
-  return [...c.engine.files.values()].some((r) => r.path === path && r.rev > 0 && !r.deleted);
+  return c.engine.files.values().some((r) => r.path === path && r.rev > 0 && !r.deleted);
 }
 
 export function livePaths(c: TestClient): string[] {
-  return [...c.engine.files.values()].filter((r) => !r.deleted).map((r) => r.path).sort();
+  return c.engine.files.values().filter((r) => !r.deleted).map((r) => r.path).sort();
 }
 
 export async function sleep(ms: number): Promise<void> {
