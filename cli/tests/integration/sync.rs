@@ -1235,6 +1235,65 @@ fn a_rename_keeps_an_attachment_edit_from_another_device() {
 }
 
 #[test]
+fn an_attachment_edit_keeps_a_remote_version_that_waits() {
+    let (s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    let blobs = s.data.path().join("blobs");
+    let before: Vec<_> = std::fs::read_dir(&blobs).unwrap().map(|e| e.unwrap().path()).collect();
+    a.write("p.png", "v2 from A");
+    a.once();
+    let added = std::fs::read_dir(&blobs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| !before.contains(path))
+        .unwrap();
+    let hidden = s.data.path().join("hidden");
+    std::fs::rename(&added, &hidden).unwrap();
+    // The download fails, then the file changes while the new version waits.
+    b.once_status(&[]);
+    b.write("p.png", "v3 from B");
+    b.once_status(&[]);
+    std::fs::rename(&hidden, &added).unwrap();
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("p.png", "v2 from A");
+        device.expect_file("p (conflict B).png", "v3 from B");
+    }
+}
+
+#[test]
+fn a_waiting_attachment_without_a_local_hash_ends_in_a_conflict_copy() {
+    let (s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    let blobs = s.data.path().join("blobs");
+    let before: Vec<_> = std::fs::read_dir(&blobs).unwrap().map(|e| e.unwrap().path()).collect();
+    a.write("p.png", "v2 from A");
+    a.once();
+    let added = std::fs::read_dir(&blobs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| !before.contains(path))
+        .unwrap();
+    let hidden = s.data.path().join("hidden");
+    std::fs::rename(&added, &hidden).unwrap();
+    b.once_status(&[]);
+    open_db(find_file(b.cfg.path(), "state.db").unwrap())
+        .batch_execute("UPDATE files SET last_hash = NULL WHERE synced_blob IS NOT NULL")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    b.write("p.png", "v3 from B");
+    std::fs::rename(&hidden, &added).unwrap();
+    b.once();
+    b.expect_file("p.png", "v2 from A");
+    b.expect_file("p (conflict B).png", "v3 from B");
+}
+
+#[test]
 fn a_note_in_a_frame_over_16_mib_reaches_the_other_device() {
     let (_s, a, b) = pair();
     a.write(".obsidian/obsink-settings.json", "{\"largeFileLimitMiB\": 32}");

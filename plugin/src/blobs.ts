@@ -46,7 +46,8 @@ export class BlobSync {
     } catch (error) {
       this.engine.log("blob upload deferred", fileRecord.path, error);
       this.engine.state.markBlobPending(fileRecord.file, true);
-      this.engine.state.setBlobState(fileRecord.file, { blob: "", plain });
+      // The synced blob stays, so that a newer remote version is still seen.
+      this.engine.state.setBlobState(fileRecord.file, { blob: this.engine.state.file(fileRecord.file).blobState?.blob ?? "", plain });
 
       return false;
     }
@@ -72,6 +73,8 @@ export class BlobSync {
 
       await this.engine.lock(id, async () => {
         if (!(await this.engine.o.fs.stat(fileRecord.path))) return;
+
+        if (this.remoteWaits(fileRecord)) return this.meetWaitingBlob(fileRecord);
 
         if (await this.uploadBlob(fileRecord)) await this.engine.putIndex(fileRecord);
       });
@@ -256,19 +259,44 @@ export class BlobSync {
       return;
     }
 
-    const cached = this.engine.state.file(fileRecord.file).stat;
+    const plain = await this.changedHash(fileRecord, fileStat);
 
-    if (synced && cached && cached.mtime === fileStat.mtime && cached.size === fileStat.size) return;
+    if (plain === null) return;
+
+    if (this.remoteWaits(fileRecord)) return this.meetWaitingBlob(fileRecord);
+
+    await this.publishBlob(fileRecord, plain, fileStat, !!synced);
+  }
+
+  /** The hash of the file on disk, or null when it has the synced content. */
+  private async changedHash(fileRecord: FileRec, fileStat: { mtime: number; size: number }): Promise<string | null> {
+    const { blobState: synced, stat: cached } = this.engine.state.file(fileRecord.file);
+
+    if (synced && cached && cached.mtime === fileStat.mtime && cached.size === fileStat.size) return null;
 
     const plain = await sha256Hex(await this.engine.o.fs.readBinary(fileRecord.path));
 
-    if (synced && synced.plain === plain) {
-      this.engine.state.setStat(fileRecord.file, fileStat);
+    if (synced?.plain !== plain) return plain;
 
-      return;
-    }
+    this.engine.state.setStat(fileRecord.file, fileStat);
 
-    await this.publishBlob(fileRecord, plain, fileStat, !!synced);
+    return null;
+  }
+
+  /** True when another device has a newer blob that is not on disk yet. A plugin file waits for its bundle. */
+  private remoteWaits(fileRecord: FileRec): boolean {
+    const synced = this.engine.state.file(fileRecord.file).blobState;
+
+    return !!synced?.blob && !!fileRecord.blob && synced.blob !== fileRecord.blob && !this.engine.bundles.pluginFile(fileRecord.path);
+  }
+
+  /** A local edit while a remote version waits follows the rule for an attachment changed on both sides. */
+  private async meetWaitingBlob(fileRecord: FileRec): Promise<void> {
+    const remote = await this.tryDownloadAttachment(fileRecord);
+
+    if (!remote) return this.scheduleDownloadRetry(fileRecord);
+
+    await this.installBlob(fileRecord, remote, true);
   }
 
   /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */

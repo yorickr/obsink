@@ -111,6 +111,11 @@ pub async fn blob_versions(connection: &Conn, codec: &Codec, file: &str) -> Resu
     }
 }
 
+/// True when another device has a newer blob that is not on disk yet.
+fn remote_waits(file_record: &Rec) -> bool {
+    file_record.synced_blob.is_some() && file_record.blob.is_some() && file_record.synced_blob != file_record.blob
+}
+
 impl Engine {
     pub(super) async fn upload_blob(&mut self, id: &str) -> Result<()> {
         if self.conn.is_none() {
@@ -185,7 +190,12 @@ impl Engine {
         for id in self.store.pending(keys::PENDING_BLOB_UP)? {
             match self.files.get(&id) {
                 Some(file_record) if !file_record.deleted && !self.root.is_gone(&file_record.path) => {
-                    self.spawn_upload(&id)
+                    if remote_waits(file_record) {
+                        self.store.del_pending(keys::PENDING_BLOB_UP, &id)?;
+                        self.meet_waiting_blob(&id).await?;
+                    } else {
+                        self.spawn_upload(&id)
+                    }
                 }
                 _ => self.store.del_pending(keys::PENDING_BLOB_UP, &id)?,
             }
@@ -395,7 +405,7 @@ impl Engine {
             return self.spawn_download(id, None);
         }
         let local = sha256_file(&abs)?;
-        if file_record.last_hash.is_none() || file_record.synced_blob.is_none() {
+        if file_record.synced_blob.is_none() {
             return Box::pin(self.reconcile_blob(id)).await;
         }
         if file_record.last_hash.as_deref() != Some(local.as_str()) {
@@ -460,7 +470,18 @@ impl Engine {
         if file_record.synced_blob.is_none() && file_record.blob.is_some() {
             return self.meet_remote_blob(&file_record, plain, found).await;
         }
+        if remote_waits(&file_record) {
+            return self.meet_waiting_blob(id).await;
+        }
         self.upload_blob(id).await
+    }
+
+    /// A local edit while a remote version waits follows the rule for an attachment changed on both sides.
+    async fn meet_waiting_blob(&mut self, id: &str) -> Result<()> {
+        if self.files.is_downloading(id) {
+            return Ok(());
+        }
+        Box::pin(self.on_remote_blob(id)).await
     }
 
     /// A local file at the path of a blob that this device never had: the same content is adopted, other content moves aside.
