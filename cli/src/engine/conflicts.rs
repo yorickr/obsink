@@ -10,7 +10,7 @@ pub(super) enum Same {
 
 impl Engine {
     /// Decides whether a colliding file adopts the other id. None means the decision waits.
-    pub(super) async fn collision_adopts(&mut self, cur: &Rec, other_file_id: &str) -> Result<Option<bool>> {
+    pub(super) async fn collision_verdict(&mut self, cur: &Rec, other_file_id: &str) -> Result<Option<bool>> {
         let adopt = match cur.ftype {
             FileType::Data | FileType::Config => true,
             FileType::Blob => cur.rev == 0,
@@ -36,8 +36,8 @@ impl Engine {
         }
         if self.files.get(other_file_id).is_some_and(|file_record| !file_record.deleted) {
             if self.files[other_file_id].ftype.is_doc() {
-                self.pull_one(other_file_id).await?;
-                self.sched_reconcile(other_file_id, Duration::ZERO);
+                self.pull_doc(other_file_id).await?;
+                self.schedule_reconcile(other_file_id, Duration::ZERO);
             } else {
                 self.on_remote_blob(other_file_id).await?;
             }
@@ -49,7 +49,7 @@ impl Engine {
         let Some(cur) = self.files.get(id).cloned() else {
             return Ok(());
         };
-        let Some(adopt) = self.collision_adopts(&cur, other_file_id).await? else {
+        let Some(adopt) = self.collision_verdict(&cur, other_file_id).await? else {
             return Ok(());
         };
         self.files.end_collision_wait(id);
@@ -63,10 +63,10 @@ impl Engine {
     /// Compares the local file `cur` with the live file `other`.
     pub(super) async fn same_content(&mut self, cur: &Rec, other_file_id: &str) -> Result<Same> {
         self.learn_file(other_file_id).await?;
-        let Some(out) = self.files.get(other_file_id).cloned() else {
+        let Some(other) = self.files.get(other_file_id).cloned() else {
             return Ok(Same::Different);
         };
-        if out.deleted || out.ftype != cur.ftype {
+        if other.deleted || other.ftype != cur.ftype {
             return Ok(Same::Different);
         }
         let Some(disk) = self
@@ -77,8 +77,8 @@ impl Engine {
         else {
             return Ok(Same::Different);
         };
-        let format = out.format.unwrap_or(Format::Text);
-        self.pull_one(other_file_id).await?;
+        let format = other.format.unwrap_or(Format::Text);
+        self.pull_doc(other_file_id).await?;
         let rendered = render_file(&self.docs[other_file_id].doc, format, None);
         if self.docs[other_file_id].seq == 0 && rendered.trim().is_empty() && !disk.trim().is_empty() {
             return Ok(Same::Undecided);
@@ -100,7 +100,7 @@ impl Engine {
             for entry in &entries {
                 let _ = Box::pin(self.apply_entry(entry)).await;
             }
-            self.set_index_rev(rev)?;
+            self.bump_index_rev(rev)?;
         }
         Ok(())
     }
@@ -138,7 +138,7 @@ impl Engine {
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = Some(sha256_hex(disk.as_bytes()));
         }
-        self.persist_rec(id)
+        self.save_rec(id)
     }
 
     pub(super) async fn adopt(&mut self, mine: &str, other_file_id: &str) -> Result<()> {
@@ -152,16 +152,16 @@ impl Engine {
         }
         self.docs.remove(mine);
         self.learn_file(other_file_id).await?;
-        let Some(out) = self.files.get(other_file_id).cloned() else {
+        let Some(other) = self.files.get(other_file_id).cloned() else {
             return Ok(());
         };
-        if out.deleted {
+        if other.deleted {
             return Ok(());
         }
-        if out.ftype.is_doc() {
-            self.pull_one(other_file_id).await?;
+        if other.ftype.is_doc() {
+            self.pull_doc(other_file_id).await?;
             if matches!(mine_rec.ftype, FileType::Data | FileType::Config) {
-                self.merge_into_disk(&out)?;
+                self.merge_into_disk(&other)?;
             }
             self.reconcile(other_file_id).await?;
         } else {
@@ -177,11 +177,11 @@ impl Engine {
             .store
             .conflicts()?
             .into_iter()
-            .find(|client| {
-                fold_path(&client.orig_path) == path_key
+            .find(|conflict| {
+                fold_path(&conflict.orig_path) == path_key
                     || self
                         .files
-                        .get(&client.file)
+                        .get(&conflict.file)
                         .is_some_and(|file_record| !file_record.deleted && fold_path(&file_record.path) == path_key)
             })
             .ok_or_else(|| anyhow!("no pending conflict for this path"))?;

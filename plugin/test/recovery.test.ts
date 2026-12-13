@@ -396,7 +396,7 @@ describe("local client state", () => {
       throw new Error("killed before write");
     };
     a.fs.userWrite("before.md", "one two");
-    await waitFor(async () => (await (b.engine as any).load(id)).ydoc.getText("body").toString() === "one two", "update applied on B");
+    await waitFor(async () => (await (b.engine as any).loadDoc(id)).ydoc.getText("body").toString() === "one two", "update applied on B");
     await settle(300);
     await b.stop();
     b.fs.write = realWrite;

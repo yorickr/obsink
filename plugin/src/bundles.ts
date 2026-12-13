@@ -45,9 +45,9 @@ export class PluginBundles {
     const ids = new Set<string>();
 
     for (const fileRecord of this.engine.files.values()) {
-      const prefix = this.pluginFile(fileRecord.path);
+      const plugin = this.pluginFile(fileRecord.path);
 
-      if (!fileRecord.deleted && prefix?.file === MANIFEST_FILE) ids.add(prefix.id);
+      if (!fileRecord.deleted && plugin?.file === MANIFEST_FILE) ids.add(plugin.id);
     }
 
     return [...ids];
@@ -177,11 +177,11 @@ export class PluginBundles {
 
   /** A plugin file outside of an upload of its bundle, or a too large one, is not a new file. */
   async isUnsyncedPluginFile(path: string): Promise<boolean> {
-    const prefix = this.pluginFile(path);
+    const plugin = this.pluginFile(path);
 
-    if (!prefix) return false;
+    if (!plugin) return false;
 
-    return !this.bundleUploading.has(prefix.id) || ((await this.engine.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX;
+    return !this.bundleUploading.has(plugin.id) || ((await this.engine.o.fs.stat(path))?.size ?? 0) > PLUGIN_FILE_MAX;
   }
 
   // ---------- blobs ----------
@@ -236,7 +236,7 @@ export class PluginBundles {
 
     if (cached != null) return cached;
 
-    const blobBytes = await this.engine.blobs.downloadBlob(man);
+    const blobBytes = await this.engine.blobs.tryDownloadAttachment(man);
 
     if (!blobBytes) throw new Error("cannot read the server manifest of " + id);
 
@@ -310,7 +310,7 @@ export class PluginBundles {
     const got = new Map<FileRec, Uint8Array>();
 
     for (const fileRecord of todo) {
-      const blobBytes = await this.engine.blobs.downloadBlob(fileRecord);
+      const blobBytes = await this.engine.blobs.tryDownloadAttachment(fileRecord);
 
       if (!blobBytes) return;
 
