@@ -81,6 +81,8 @@ sequenceDiagram
   S->>S: delete updates up to seq
 ```
 
+- A send that fails (push, index entry, blob upload) is tried again only at the next connection, in both clients. `obsink sync --once` then ends with exit code 1.
+
 ### Sessions
 
 - About 60 s before a session ends, the client logs in again over HTTP and sends `reauth` with the new session on the open WebSocket. The connection stays open.
@@ -137,7 +139,7 @@ Device-local config, not synced:
 
 - Two devices create the same path while apart. The files have different file IDs, so the CRDT does not merge them. The server rejects the second `index_put` with `path_conflict`, or the device sees the other entry first. The device that finds the clash (`lose_collision` in `cli/src/engine/conflicts.rs`, `loseCollision` in `plugin/src/conflicts.ts`) decides:
   - Note or canvas with identical content (`content_equal` / `contentEqual` of the local file and the other doc): the device adopts the other file. No conflict copy.
-  - Note or canvas, and the other doc has no content yet (the other device has not pushed): the answer is not decided. The device keeps its file and holds the reconcile of the other file. It decides again when the other doc has content (the CLI sends the pending `index_put` again every 5 s, the plugin decides again when the other doc receives an update). After 30 s without content, the files are treated as different.
+  - Note or canvas, and the other doc has no content yet (the other device has not pushed): the answer is not decided. The device keeps its file and holds the reconcile of the other file. It decides again when the other doc has content (the CLI decides again every 5 s, the plugin decides again when the other doc receives an update). After 30 s without content, the files are treated as different.
   - Note or canvas with different content: both files are kept. The local file is renamed to `name (conflict <device>).md` and the clash is stored as a pending conflict.
   - `.json`, `.yaml`, `.base` and config files: the device adopts the other file. The keys of the local file are merged into it, so keys from both stay. For the same key the local value wins. For `obsink-plugins.json` in the config folder, the IDs of both lists stay.
   - Blobs: the local file is adopted when it was never uploaded, otherwise both are kept without a pending conflict.

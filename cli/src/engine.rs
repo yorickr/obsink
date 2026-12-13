@@ -263,6 +263,8 @@ pub struct Engine {
     audit_q: Vec<(AuditKind, String)>,
     unknown: UnknownSeen,
     retry_at: Instant,
+    /// A send failed on this connection. It goes again at the next one.
+    send_failed: bool,
     allowlist_retry_at: Instant,
     last_scan_ver: u64,
     next_scan: Instant,
@@ -435,6 +437,7 @@ impl Engine {
             audit_q: Vec::new(),
             unknown: UnknownSeen::default(),
             retry_at: Instant::now(),
+            send_failed: false,
             allowlist_retry_at: Instant::now(),
             last_scan_ver: 0,
             next_scan: Instant::now() + SAFETY_SCAN,
@@ -592,6 +595,9 @@ impl Engine {
             self.audit_error(format!("{error:#}"));
         }
         self.flush_audit().await;
+        if self.cfg.once && self.send_failed && self.synced_once && self.files.is_quiet() && self.live_batch.is_empty() {
+            return Some(fatal(1, "a change was not sent, run the sync again"));
+        }
         if self.cfg.once && self.is_idle() {
             self.flush_audit().await;
             return Some(Ok(()));
@@ -626,6 +632,7 @@ impl Engine {
         tracing::info!("connected");
         self.ever_connected = true;
         self.failed_rev = None;
+        self.send_failed = false;
         self.index_caught_up = false;
         self.own_revs.clear();
         self.conn = Some(connection);
@@ -979,7 +986,8 @@ impl Engine {
                 doc: id.to_string(),
                 data: sealed,
             })
-            .await?;
+            .await
+            .inspect_err(|_| self.send_failed = true)?;
         match reply {
             ServerMsg::Ack { seq, .. } => {
                 let doc_state = self.docs.get_mut(id).unwrap();
@@ -996,7 +1004,10 @@ impl Engine {
                 self.maybe_compact(id).await;
                 Ok(())
             }
-            ServerMsg::Error { message, .. } => bail!("push failed: {message}"),
+            ServerMsg::Error { message, .. } => {
+                self.send_failed = true;
+                bail!("push failed: {message}")
+            }
             other => bail!("unexpected reply to push: {other:?}"),
         }
     }
@@ -1851,7 +1862,8 @@ impl Engine {
         tracing::debug!(deleted = file_record.deleted, "push index entry");
         match connection
             .request(|rid| ClientMsg::IndexPut { id: rid, entry })
-            .await?
+            .await
+            .inspect_err(|_| self.send_failed = true)?
         {
             ServerMsg::Reject { file, .. } => self.lose_collision(id, &file).await,
             ServerMsg::Ack { rev, .. } => {
@@ -1873,7 +1885,10 @@ impl Engine {
                 }
                 Ok(())
             }
-            ServerMsg::Error { message, .. } => bail!("index put failed: {message}"),
+            ServerMsg::Error { message, .. } => {
+                self.send_failed = true;
+                bail!("index put failed: {message}")
+            }
             other => bail!("unexpected reply to index_put: {other:?}"),
         }
     }
@@ -2977,13 +2992,10 @@ impl Engine {
         }
     }
 
-    async fn retry_pending(&mut self) -> Result<()> {
-        self.send_pending_index().await?;
-        self.flush_blob_uploads().await?;
-        for id in self.store.dirty_docs()? {
-            if self.files.get(&id).is_some_and(|file_record| !file_record.deleted)
-                && let Err(error) = self.push_diff(&id).await
-            {
+    /// Decides each collision that waits for the content of the other file.
+    async fn retry_collisions(&mut self) -> Result<()> {
+        for (id, other) in self.files.waiting_collisions() {
+            if let Err(error) = self.lose_collision(&id, &other).await {
                 debug_err(&error);
             }
         }
@@ -3006,7 +3018,7 @@ impl Engine {
         self.retry_failed_downloads(now).await;
         if self.conn.is_some() && now >= self.retry_at && self.synced_once {
             self.retry_at = now + PENDING_RETRY;
-            self.retry_pending().await?;
+            self.retry_collisions().await?;
         }
         Ok(())
     }

@@ -20,6 +20,7 @@ impl Engine {
                 Same::Undecided => {
                     if self.files.collision_since(&cur.file).elapsed() < COLLISION_WAIT {
                         self.files.hold(other_file_id, true);
+                        self.files.await_collision(&cur.file, other_file_id);
                         return Ok(None);
                     }
                     false
