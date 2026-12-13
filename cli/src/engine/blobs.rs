@@ -56,7 +56,8 @@ pub(super) struct DlFail {
     next: Instant,
 }
 
-pub(super) async fn fetch_blob(
+/// Downloads an attachment, checks its hash and decrypts it. Returns the hash of the content and the content.
+async fn download_blob(
     api: &crate::transport::Api,
     codec: &Codec,
     blob: &str,
@@ -360,7 +361,7 @@ impl Engine {
         let file = id.to_string();
         tokio::spawn(async move {
             let _slot = slots.acquire_owned().await;
-            let fetched = fetch_blob(&api, &codec, &blob, &file, &budget).await;
+            let fetched = download_blob(&api, &codec, &blob, &file, &budget).await;
             let message = match fetched {
                 Ok((plain_hash, plain)) => match crate::fs::write_synced(&tmp, &plain) {
                     Ok(()) => BlobDone::Downloaded {
@@ -411,21 +412,7 @@ impl Engine {
             return Box::pin(self.reconcile_blob(id)).await;
         }
         if file_record.last_hash.as_deref() != Some(local.as_str()) {
-            let alt = self.unique_path(&file_record.path);
-            tracing::info!("file changed on both sides, keeping both");
-            self.audit(
-                AuditKind::Conflict,
-                Fields {
-                    path: Some(alt.clone()),
-                    doc: Some(file_record.file.clone()),
-                    message: Some(format!(
-                        "attachment changed on both sides, renamed from {}",
-                        file_record.path
-                    )),
-                    ..Fields::default()
-                },
-            );
-            self.keep_copy(&file_record, &alt).await?;
+            self.move_to_conflict_copy(&file_record, "attachment changed on both sides", None).await?;
             return self.spawn_download(id, None);
         }
         self.spawn_download(id, Some(local))
@@ -445,7 +432,9 @@ impl Engine {
         let Some(classified) = classify_sized(alt, file_stat.size, &self.rules) else {
             return Ok(());
         };
+        self.kept_after_delete.insert(alt.to_string());
         self.create_local(alt, classified, file_stat).await?;
+        self.kept_after_delete.remove(alt);
         if let Some(copy) = self.id_by_path(alt) {
             self.store.add_conflict(&copy, &file_record.file, &file_record.path)?;
         }
@@ -500,21 +489,7 @@ impl Engine {
                 self.persist_rec(id)
             }
             Some(false) => {
-                let alt = self.unique_path(&file_record.path);
-                tracing::info!("same path on both sides, keeping both");
-                self.audit(
-                    AuditKind::Conflict,
-                    Fields {
-                        path: Some(alt.clone()),
-                        doc: Some(file_record.file.clone()),
-                        message: Some(format!(
-                            "attachment differs from the synced file, renamed from {}",
-                            file_record.path
-                        )),
-                        ..Fields::default()
-                    },
-                );
-                self.keep_copy(file_record, &alt).await?;
+                self.move_to_conflict_copy(file_record, "attachment differs from the synced file", None).await?;
                 self.spawn_download(id, None)
             }
             None => Ok(()),
@@ -522,18 +497,9 @@ impl Engine {
     }
 
     pub(super) async fn remote_blob_plain_matches(&self, file_record: &Rec, local_plain: &str) -> Option<bool> {
-        let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
-        let blob = file_record.blob.clone()?;
-        let data = api
-            .get_blob_budgeted(&blob, &self.blobs.budget, BLOB_BUDGET_KB)
-            .await
-            .ok()?;
-        let plain = self
-            .cfg
-            .codec
-            .open_vec(Kind::Blob, &file_record.file, data.0)
-            .ok()?;
-        Some(sha256_hex(&plain) == local_plain)
+        let blob = file_record.blob.as_deref()?;
+        let (content_hash, _) = self.download_attachment(&file_record.file, blob).await.ok()?;
+        Some(content_hash == local_plain)
     }
 
     pub(super) async fn retry_failed_downloads(&mut self, now: Instant) {
@@ -563,16 +529,9 @@ impl Engine {
         }
     }
 
-    pub(super) async fn fetch_blob(&self, file: &str, content_hash: &str) -> Result<Vec<u8>> {
+    pub(super) async fn download_attachment(&self, file: &str, blob: &str) -> Result<(String, Vec<u8>)> {
         let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
-        let data = api.get_blob(content_hash).await?;
-        if sha256_hex(&data) != content_hash {
-            bail!("blob hash mismatch");
-        }
-        self.cfg
-            .codec
-            .open_vec(Kind::Blob, file, data)
-            .map_err(|error| anyhow!("{error}"))
+        download_blob(&api, &self.cfg.codec, blob, file, &self.blobs.budget).await
     }
 
     pub(super) fn write_blob_local(&mut self, id: &str, blob: &str, plain: &[u8]) -> Result<()> {
@@ -610,7 +569,7 @@ impl Engine {
             .into_iter()
             .find(|versions| versions.rev == rev)
             .ok_or_else(|| anyhow!("version is gone"))?;
-        let plain = self.fetch_blob(&file_record.file, &versions.blob).await?;
+        let (_, plain) = self.download_attachment(&file_record.file, &versions.blob).await?;
         self.write_blob_local(&file_record.file, &versions.blob, &plain)?;
         self.put_index(&file_record.file).await?;
         self.audit(

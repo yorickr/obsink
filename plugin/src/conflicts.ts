@@ -102,12 +102,8 @@ export class Conflicts {
 
   private async keepBoth(cur: FileRec, otherId: string): Promise<void> {
     const origPath = cur.path;
-    const newPath = this.engine.uniquePath(cur.path);
-    const message = `same path as another file, renamed from ${cur.path}`;
 
-    this.engine.emit("conflict", { path: newPath, message, pending: cur.type !== FileType.Blob });
-    this.engine.audit("conflict", { path: newPath, doc: cur.file, other: otherId, message });
-    await this.engine.moveRec(cur, newPath);
+    await this.engine.moveToConflictCopy(origPath, "same path as another file", { doc: cur.file, other: otherId, pending: cur.type !== FileType.Blob, record: cur });
 
     if (cur.type !== FileType.Blob) await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
   }

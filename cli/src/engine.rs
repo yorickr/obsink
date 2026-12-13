@@ -339,15 +339,10 @@ enum Pass {
     Done,
 }
 
-fn mark_snapshot(doc_state: &mut DocState, applied: bool, upto: i64) {
-    if applied {
-        doc_state.broken = false;
-        doc_state.seq = doc_state.seq.max(upto);
-        doc_state.has_cursor = true;
-        doc_state.snap_upto = upto;
-    } else {
-        doc_state.broken = true;
-    }
+fn mark_snapshot(doc_state: &mut DocState, upto: i64) {
+    doc_state.seq = doc_state.seq.max(upto);
+    doc_state.has_cursor = true;
+    doc_state.snap_upto = upto;
 }
 
 fn debug_msg(args: std::fmt::Arguments) {
@@ -678,12 +673,9 @@ impl Engine {
         if !self.files.contains_key(doc) {
             return Ok(());
         }
-        let applied = self.apply_remote_bytes(doc, Kind::Snapshot, data);
-        if let Some(doc_state) = self.docs.get_mut(doc) {
-            mark_snapshot(doc_state, applied.is_ok(), upto);
-        }
-        if let Err(error) = applied {
-            warn_err(&error);
+        match self.apply_remote_bytes(doc, Kind::Snapshot, data) {
+            Ok(()) => mark_snapshot(self.docs.get_mut(doc).unwrap(), upto),
+            Err(error) => warn_err(&error),
         }
         self.persist_doc(doc)?;
         self.sched_reconcile(doc, RECONCILE_DEBOUNCE);
@@ -927,15 +919,21 @@ impl Engine {
 
     fn apply_remote_bytes(&mut self, id: &str, kind: Kind, data_b64: &str) -> Result<()> {
         self.load_doc(id)?;
-        let raw = b64d(data_b64)?;
-        let plain_bytes = self
-            .cfg
-            .codec
-            .open(kind, id, &raw)
-            .map_err(|error| anyhow!("cannot decrypt {id}: {error}"))?;
         let own = self.client_id;
         let doc_state = self.docs.get_mut(id).unwrap();
-        apply_update(&doc_state.doc, &plain_bytes, REMOTE).map_err(|error| anyhow!("bad update for {id}: {error}"))?;
+        let codec = &self.cfg.codec;
+        let applied = b64d(data_b64).and_then(|raw| {
+            let plain_bytes = codec
+                .open(kind, id, &raw)
+                .map_err(|error| anyhow!("cannot decrypt {id}: {error}"))?;
+            apply_update(&doc_state.doc, &plain_bytes, REMOTE).map_err(|error| anyhow!("bad update for {id}: {error}"))?;
+            Ok(plain_bytes)
+        });
+        // A doc that cannot take the bytes is broken until a snapshot applies.
+        let plain_bytes = applied.inspect_err(|_| doc_state.broken = true)?;
+        if matches!(kind, Kind::Snapshot) {
+            doc_state.broken = false;
+        }
         let clients = update_clients(&plain_bytes);
         doc_state.acked = sv_advance_for(&doc_state.acked, &doc_state.doc, &clients, own);
         Ok(())
@@ -1004,7 +1002,6 @@ impl Engine {
         self.load_doc(doc)?;
         if let Err(error) = self.apply_remote_bytes(doc, Kind::Update, data) {
             warn_err(&error);
-            self.docs.get_mut(doc).unwrap().broken = true;
             return Ok(());
         }
         let gap = {
@@ -1036,23 +1033,6 @@ impl Engine {
         self.apply_pull(id, pulled)
     }
 
-    /// Applies remote bytes to a doc. Marks the doc broken and returns false when they do not apply.
-    fn apply_or_break(&mut self, id: &str, kind: Kind, data: &str) -> bool {
-        match self.apply_remote_bytes(id, kind, data) {
-            Ok(()) => {
-                if kind == Kind::Snapshot {
-                    self.docs.get_mut(id).unwrap().broken = false;
-                }
-                true
-            }
-            Err(error) => {
-                warn_err(&error);
-                self.docs.get_mut(id).unwrap().broken = true;
-                false
-            }
-        }
-    }
-
     fn apply_pull(&mut self, id: &str, pulled: crate::transport::PullResult) -> Result<()> {
         if !self.files.contains_key(id) {
             return Ok(());
@@ -1060,7 +1040,7 @@ impl Engine {
         self.load_doc(id)?;
         let mut changed = false;
         if let Some((upto, data)) = &pulled.snapshot
-            && self.apply_or_break(id, Kind::Snapshot, data)
+            && self.apply_remote_bytes(id, Kind::Snapshot, data).inspect_err(warn_err).is_ok()
         {
             changed = true;
             let doc_state = self.docs.get_mut(id).unwrap();
@@ -1070,7 +1050,7 @@ impl Engine {
         let mut ups = pulled.updates;
         ups.sort_by_key(|update| update.0);
         for (_, data) in &ups {
-            changed |= self.apply_or_break(id, Kind::Update, data);
+            changed |= self.apply_remote_bytes(id, Kind::Update, data).inspect_err(warn_err).is_ok();
         }
         let doc_state = self.docs.get_mut(id).unwrap();
         if pulled.synced_seq < doc_state.seq {
@@ -1217,7 +1197,7 @@ impl Engine {
             self.store.meta_set(keys::INITIALIZED, "1")?;
             self.first_run = false;
         }
-        self.root_guard()?;
+        self.root_guard(true)?;
         self.audit_unpushed()?;
         self.queue_unknown_files().await?;
         self.send_pending_index().await?;
@@ -1294,26 +1274,6 @@ impl Engine {
                     message: Some(format!("{unpushed} unpushed files after reconnect")),
                     ..Fields::default()
                 },
-            );
-        }
-        Ok(())
-    }
-
-    fn root_guard(&self) -> Result<()> {
-        if !self.root.path.is_dir() {
-            return fatal(1, "folder is missing. Is the drive mounted?");
-        }
-        let known = self
-            .files
-            .values()
-            .filter(|file_record| !file_record.deleted && file_record.last_hash.is_some())
-            .count();
-        if known > 0 && self.list_root()?.is_empty() && !self.cfg.allow_mass_delete {
-            return fatal(
-                1,
-                format!(
-                    "folder is empty but {known} files are known. Refusing to continue. Use --allow-mass-delete if this is intended."
-                ),
             );
         }
         Ok(())
@@ -1872,18 +1832,23 @@ impl Engine {
             return Ok(());
         };
         self.rename_local(&cur, new_path)?;
-        if self.by_key.get(&cur.path_key) == Some(&cur.file) {
-            self.by_key.remove(&cur.path_key);
-        }
-        let path_key = self.path_key(new_path);
-        {
-            let file_record = self.files.get_mut(id).unwrap();
-            file_record.path = new_path.to_string();
-            file_record.path_key = path_key.clone();
-            file_record.format = format_for(new_path, file_record.ftype);
-        }
-        self.by_key.insert(path_key, id.to_string());
+        self.set_path(id, new_path);
         self.put_index(id).await
+    }
+
+    /// Changes the path of a record.
+    fn set_path(&mut self, id: &str, path: &str) {
+        let path_key = self.path_key(path);
+        let Some(file_record) = self.files.get_mut(id) else {
+            return;
+        };
+        if self.by_key.get(&file_record.path_key) == Some(&file_record.file) {
+            self.by_key.remove(&file_record.path_key);
+        }
+        file_record.path = path.to_string();
+        file_record.path_key = path_key.clone();
+        file_record.format = format_for(path, file_record.ftype);
+        self.by_key.insert(path_key, id.to_string());
     }
 
     // ---------- local file events ----------
@@ -1969,17 +1934,7 @@ impl Engine {
         {
             return Box::pin(self.local_changed(to)).await;
         }
-        if self.by_key.get(&file_record.path_key) == Some(&file_record.file) {
-            self.by_key.remove(&file_record.path_key);
-        }
-        let path_key = self.path_key(to);
-        {
-            let moved_record = self.files.get_mut(id).unwrap();
-            moved_record.path = to.to_string();
-            moved_record.path_key = path_key.clone();
-            moved_record.format = format_for(to, moved_record.ftype);
-        }
-        self.by_key.insert(path_key, id.to_string());
+        self.set_path(id, to);
         self.audit(
             AuditKind::Rename,
             Fields {
@@ -2348,9 +2303,15 @@ impl Engine {
         self.root.list().or_else(|error| fatal(1, format!("cannot read the folder: {error}")))
     }
 
-    fn startup_empty_guard(&self, paths: &[String]) -> Result<()> {
-        if !paths.is_empty() || self.cfg.allow_mass_delete {
-            return Ok(());
+    /// Lists the folder. Stops the sync when the folder is missing, or when `check_empty` is set and the folder
+    /// is empty while files are known.
+    fn root_guard(&self, check_empty: bool) -> Result<Vec<String>> {
+        if !self.root.path.is_dir() {
+            return fatal(1, "folder is missing. Is the drive mounted?");
+        }
+        let paths = self.list_root()?;
+        if !check_empty || !paths.is_empty() || self.cfg.allow_mass_delete {
+            return Ok(paths);
         }
         let known = self
             .files
@@ -2365,7 +2326,7 @@ impl Engine {
                 ),
             );
         }
-        Ok(())
+        Ok(paths)
     }
 
     /// Reconciles the known files. Returns the paths seen and the files that have no record yet.
@@ -2446,15 +2407,9 @@ impl Engine {
     }
 
     async fn scan_inner(&mut self, startup: bool) -> Result<()> {
-        if !self.root.path.is_dir() {
-            return fatal(1, "folder is missing. Is the drive mounted?");
-        }
         self.root.reload_ignore();
         self.reload_settings();
-        let paths = self.list_root()?;
-        if startup {
-            self.startup_empty_guard(&paths)?;
-        }
+        let paths = self.root_guard(startup)?;
         let (seen, fresh) = self.scan_paths(&paths).await;
         let missing: Vec<String> = self
             .files
@@ -2597,18 +2552,29 @@ impl Engine {
 
     /// A file that this device never synced does not replace the content of the server.
     async fn move_aside(&mut self, file_record: &Rec) -> Result<()> {
+        self.move_to_conflict_copy(file_record, "file differs from the synced file", None).await
+    }
+
+    /// Moves the file of `rec` to a free conflict name and logs why. Without `other`, the copy syncs as a new
+    /// file. With `other`, the record moves to the copy, because that file takes its path.
+    async fn move_to_conflict_copy(&mut self, file_record: &Rec, why: &str, other: Option<&str>) -> Result<()> {
         let alt = self.unique_path(&file_record.path);
-        tracing::info!("same path on both sides, keeping both");
+        tracing::info!("{why}, keeping both");
+        tracing::debug!("conflict rename {} to {alt}", file_record.path);
         self.audit(
             AuditKind::Conflict,
             Fields {
                 path: Some(alt.clone()),
                 doc: Some(file_record.file.clone()),
-                message: Some(format!("file differs from the synced file, renamed from {}", file_record.path)),
+                other: other.map(str::to_string),
+                message: Some(format!("{why}, renamed from {}", file_record.path)),
                 ..Fields::default()
             },
         );
-        self.keep_copy(file_record, &alt).await
+        if other.is_some() {
+            return Box::pin(self.move_rec(&file_record.file, &alt)).await;
+        }
+        Box::pin(self.keep_copy(file_record, &alt)).await
     }
 
     pub async fn reconcile(&mut self, id: &str) -> Result<()> {
@@ -2771,21 +2737,7 @@ impl Engine {
         file_record.last_hash = None;
         file_record.synced_blob = None;
         if edited {
-            let alt = self.unique_path(&old_record.path);
-            tracing::info!("file changed on both sides, keeping both");
-            self.audit(
-                AuditKind::Conflict,
-                Fields {
-                    path: Some(alt.clone()),
-                    doc: Some(old_record.file.clone()),
-                    message: Some(format!("file type changed, renamed from {}", old_record.path)),
-                    ..Fields::default()
-                },
-            );
-            self.kept_after_delete.insert(alt.clone());
-            self.keep_copy(old_record, &alt).await?;
-            self.kept_after_delete.remove(&alt);
-            return Ok(());
+            return self.move_to_conflict_copy(old_record, "file type changed", None).await;
         }
         let Ok(file_bytes) = self.root.read(&old_record.path) else {
             return Ok(());
@@ -3005,7 +2957,7 @@ impl Engine {
             .find(|entry| entry.rev == version);
         if file_record.ftype.is_doc() {
             return match blob {
-                Some(found) if !snapshot => Ok(Some(self.fetch_blob(file, &found.blob).await?)),
+                Some(found) if !snapshot => Ok(Some(self.download_attachment(file, &found.blob).await?.1)),
                 _ => Ok(None),
             };
         }
@@ -3081,26 +3033,22 @@ impl Engine {
                 .into_iter()
                 .next()
                 .ok_or_else(|| anyhow!("the server has no copy of this file any more"))?;
-            let plain = self.fetch_blob(&id, &newest.blob).await?;
+            let (_, plain) = self.download_attachment(&id, &newest.blob).await?;
             blob = Some((newest.blob, plain));
         }
         let mut new_path = file_record.path.clone();
         if self.by_key.contains_key(&self.path_key(&new_path)) {
             new_path = self.unique_path(&new_path);
         }
-        let new_key = self.path_key(&new_path);
         {
             let stored = self.files.get_mut(&id).unwrap();
             stored.deleted = false;
-            stored.format = format_for(&new_path, stored.ftype);
-            stored.path = new_path.clone();
-            stored.path_key = new_key.clone();
             stored.last_hash = None;
             stored.synced_blob = None;
             stored.mtime_ms = 0;
             stored.size = 0;
         }
-        self.by_key.insert(new_key, id.clone());
+        self.set_path(&id, &new_path);
         if let Some((content_hash, plain)) = blob {
             self.write_blob_local(&id, &content_hash, &plain)?;
         }
