@@ -134,6 +134,26 @@ describe("live deletes", () => {
     expect(names.every((name) => b.fs.files.has(name))).toBe(true);
   });
 
+  it("of this device go through the mass delete check", async () => {
+    const names = Array.from({ length: 25 }, (_, i) => `mass/n${i}.md`);
+    const calls: unknown[][] = [];
+    const a = await makeClient(cl.server, "A", cl.master, {
+      confirmMassDelete: async (...args) => {
+        calls.push(args);
+        return false;
+      },
+    });
+    const b = await makeClient(cl.server, "B", cl.master);
+    cl.track(a, b);
+    for (const name of names) a.fs.userWrite(name, name);
+    await waitFor(() => names.every((name) => b.fs.text(name) === name), "files on B");
+    await settle(300);
+    for (const name of names) a.fs.userRemove(name);
+    await waitFor(() => a.details.includes("error:stopped: mass delete"), "stopped status");
+    expect(calls).toEqual([[25, 25, "local deletes"]]);
+    expect(names.every((name) => b.fs.files.has(name))).toBe(true);
+  });
+
   const held = (c: TestClient) => (c.engine as any).liveBatch.length as number;
 
   it("that wait are not lost when the device stops after its own change", async () => {
