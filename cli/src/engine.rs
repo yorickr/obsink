@@ -437,6 +437,11 @@ impl Engine {
             rules: Rules::default(),
             cfg: config,
         };
+        for id in engine.store.dirty_docs()? {
+            if engine.files.get(&id).is_some_and(|file_record| file_record.deleted) {
+                engine.drop_unsent(&id)?;
+            }
+        }
         engine.reload_settings();
         for crate::store::UnknownFile { file, ftype } in unknown_rows {
             engine.report_unknown("file type", &file, &ftype);
@@ -1554,18 +1559,10 @@ impl Engine {
         if file_record.deleted {
             if self.edited_locally(old_record) {
                 self.kept_after_delete.insert(old_record.path.clone());
-                if let Some(doc_state) = self.docs.get_mut(&old_record.file) {
-                    doc_state.dirty = false;
-                }
-                if let Some(mut dir) = self.store.doc(&old_record.file)?
-                    && dir.dirty
-                {
-                    dir.dirty = false;
-                    self.store.put_doc(&old_record.file, &dir)?;
-                }
             } else {
                 self.remove_local(old_record)?;
             }
+            self.drop_unsent(&old_record.file)?;
             file_record.last_hash = None;
             file_record.synced_blob = None;
         } else if old_record.path != file_record.path {
@@ -2100,6 +2097,20 @@ impl Engine {
         self.tombstone(id).await
     }
 
+    /// Forgets the edits of a deleted note. They are never sent.
+    fn drop_unsent(&mut self, id: &str) -> Result<()> {
+        if let Some(doc_state) = self.docs.get_mut(id) {
+            doc_state.dirty = false;
+        }
+        if let Some(mut dir) = self.store.doc(id)?
+            && dir.dirty
+        {
+            dir.dirty = false;
+            self.store.put_doc(id, &dir)?;
+        }
+        Ok(())
+    }
+
     /// Marks the file deleted and sends the delete to the server.
     async fn tombstone(&mut self, id: &str) -> Result<()> {
         let Some(file_record) = self.files.get_mut(id) else {
@@ -2110,12 +2121,7 @@ impl Engine {
         file_record.synced_blob = None;
         let path_key = file_record.path_key.clone();
         self.store.del_conflicts_of(id)?;
-        if let Some(mut dir) = self.store.doc(id)?
-            && dir.dirty
-        {
-            dir.dirty = false;
-            self.store.put_doc(id, &dir)?;
-        }
+        self.drop_unsent(id)?;
         if self.by_key.get(&path_key) == Some(&id.to_string()) {
             self.by_key.remove(&path_key);
         }
