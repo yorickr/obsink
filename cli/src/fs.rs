@@ -147,13 +147,21 @@ impl Root {
         }
     }
 
-    pub fn stat(&self, rel: &str) -> Option<Stat> {
-        let path = self.resolve(rel).ok()?;
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() {
-            return None;
+    /// Returns None when there is no regular file at `rel`. A read error is returned.
+    pub fn stat(&self, rel: &str) -> std::io::Result<Option<Stat>> {
+        let Ok(path) = self.resolve(rel) else {
+            return Ok(None);
+        };
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => Ok(meta.is_file().then(|| stat_of(&meta))),
+            Err(error) if is_absent(&error) => Ok(None),
+            Err(error) => Err(error),
         }
-        Some(stat_of(&meta))
+    }
+
+    /// True when the file is surely not there. A read error is not "gone".
+    pub fn is_gone(&self, rel: &str) -> bool {
+        matches!(self.stat(rel), Ok(None))
     }
 
     pub fn read(&self, rel: &str) -> std::io::Result<Vec<u8>> {
@@ -163,25 +171,37 @@ impl Root {
         std::fs::read(path)
     }
 
-    pub fn read_string(&self, rel: &str) -> std::io::Result<String> {
-        let file_bytes = self.read(rel)?;
-        Ok(String::from_utf8_lossy(&file_bytes).into_owned())
+    /// Returns None only when there is no file at `rel`.
+    pub fn read_if_present(&self, rel: &str) -> std::io::Result<Option<Vec<u8>>> {
+        match self.read(rel) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if is_absent(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// All files under the root that are not ignored. Symlinks are skipped.
-    pub fn list(&self) -> Vec<String> {
+    pub fn list(&self) -> std::io::Result<Vec<String>> {
         let mut out = Vec::new();
-        self.walk(&self.path, &mut out);
+        self.walk(&self.path, &mut out)?;
         out.sort();
-        out
+        Ok(out)
     }
 
-    fn walk(&self, dir: &Path, out: &mut Vec<String>) {
-        let Ok(reader) = std::fs::read_dir(dir) else {
-            return;
+    fn walk(&self, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
+        let fail = |error: std::io::Error| std::io::Error::new(error.kind(), format!("{}: {error}", dir.display()));
+        let reader = match std::fs::read_dir(dir) {
+            Ok(reader) => reader,
+            Err(error) if is_absent(&error) => return Ok(()),
+            Err(error) => return Err(fail(error)),
         };
-        for dir_entry in reader.flatten() {
-            let Ok(entry_type) = dir_entry.file_type() else { continue };
+        for dir_entry in reader {
+            let dir_entry = dir_entry.map_err(fail)?;
+            let entry_type = match dir_entry.file_type() {
+                Ok(found) => found,
+                Err(error) if is_absent(&error) => continue,
+                Err(error) => return Err(fail(error)),
+            };
             let path = dir_entry.path();
             let Some(rel) = self.rel(&path) else { continue };
             if entry_type.is_symlink() {
@@ -192,11 +212,12 @@ impl Root {
                 if self.skips_dir(&rel) || self.is_ignored(&rel, true) {
                     continue;
                 }
-                self.walk(&path, out);
+                self.walk(&path, out)?;
             } else if entry_type.is_file() && !self.is_ignored(&rel, false) {
                 out.push(rel);
             }
         }
+        Ok(())
     }
 
     /// Writes through a temp file in the same directory, then renames. Keeps the file mode.
@@ -309,6 +330,10 @@ impl Root {
     }
 }
 
+fn is_absent(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
 fn tmp_name(dir: &Path) -> PathBuf {
     dir.join(format!(".obsink-{:08x}.tmp", rand::random::<u32>()))
 }
@@ -372,7 +397,7 @@ mod tests {
         std::os::unix::fs::symlink(out.path(), d.path().join("link")).unwrap();
         let r = Root::open(d.path()).unwrap();
         assert!(r.resolve("link/x.md").is_err());
-        assert!(r.list().is_empty());
+        assert!(r.list().unwrap().is_empty());
     }
 
     #[test]
@@ -416,7 +441,7 @@ mod tests {
                 0o640
             );
         }
-        assert_eq!(r.read_string("x/y/a.md").unwrap(), "two");
+        assert_eq!(r.read("x/y/a.md").unwrap(), b"two");
         r.remove_file("x/y/a.md").unwrap();
         let removed = r.prune_dirs("x/y/a.md", &|_| true);
         assert_eq!(removed, ["x/y", "x"]);
@@ -432,6 +457,6 @@ mod tests {
         std::fs::write(d.path().join("a.md"), "x").unwrap();
         std::fs::write(d.path().join("b.log"), "x").unwrap();
         let r = Root::open(d.path()).unwrap();
-        assert_eq!(r.list(), ["a.md"]);
+        assert_eq!(r.list().unwrap(), ["a.md"]);
     }
 }
