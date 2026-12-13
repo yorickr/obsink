@@ -13,6 +13,7 @@ export const PREFIX = {
   BLOB_STATE: "bs:",
   BLOB_PENDING: "bup:",
   SNAPSHOT: "snap:",
+  BASE: "base:",
   MANIFEST_VERSION: "mv:",
   PREV_REV: "prev:",
 } as const;

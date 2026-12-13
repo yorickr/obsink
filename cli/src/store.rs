@@ -256,13 +256,16 @@ impl Store {
         diesel::delete(files::table.filter(files::file.eq(file))).execute(db)?;
         diesel::delete(docs::table.filter(docs::doc.eq(file))).execute(db)?;
         diesel::delete(pending::table.filter(pending::file.eq(file))).execute(db)?;
+        diesel::delete(meta::table.filter(meta::key.eq(keys::base_key(file)))).execute(db)?;
         Ok(())
     }
 
     // ---------- docs ----------
 
     pub fn del_doc(&self, doc: &str) -> Result<()> {
-        diesel::delete(docs::table.filter(docs::doc.eq(doc))).execute(&mut *self.db())?;
+        let db = &mut *self.db();
+        diesel::delete(docs::table.filter(docs::doc.eq(doc))).execute(db)?;
+        diesel::delete(meta::table.filter(meta::key.eq(keys::base_key(doc)))).execute(db)?;
         Ok(())
     }
 

@@ -1264,6 +1264,35 @@ fn an_attachment_edit_keeps_a_remote_version_that_waits() {
     }
 }
 
+#[cfg(unix)]
+fn set_writable(dir: &std::path::Path, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if on { 0o755 } else { 0o555 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_edit_keeps_a_remote_change_that_is_not_written_yet() {
+    let (_s, a, b) = pair();
+    a.write("d/n.md", "one\ntwo\nthree\n");
+    a.once();
+    b.once();
+    a.write("d/n.md", "one REMOTE\ntwo\nthree\n");
+    a.once();
+    // The write of the remote text fails, so only the doc of B has it.
+    set_writable(&b.path("d"), false);
+    b.once_status(&[]);
+    set_writable(&b.path("d"), true);
+    b.expect_file("d/n.md", "one\ntwo\nthree\n");
+    b.write("d/n.md", "one\ntwo\nthree LOCAL\n");
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("d/n.md", "one REMOTE\ntwo\nthree LOCAL\n");
+    }
+}
+
 #[test]
 fn a_waiting_attachment_without_a_local_hash_ends_in_a_conflict_copy() {
     let (s, a, b) = pair();

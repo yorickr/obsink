@@ -132,24 +132,47 @@ function isSameEdit(cluster: Hunk[]): boolean {
   return cluster.length === 2 && leftHunk.side !== rightHunk.side && leftHunk.start === rightHunk.start && leftHunk.end === rightHunk.end && leftHunk.lines.join("\n") === rightHunk.lines.join("\n");
 }
 
+/** The lines of one cluster: its range of the base with the edits of one side, ours when it has one. */
+function clusterLines(baseLines: string[], cluster: Hunk[], start: number, end: number): string[] {
+  const side = Math.min(...cluster.map((hunk) => hunk.side));
+  const out: string[] = [];
+  let at = start;
+
+  for (const hunk of cluster.filter((entry) => entry.side === side)) {
+    out.push(...baseLines.slice(at, hunk.start), ...hunk.lines);
+    at = hunk.end;
+  }
+
+  return [...out, ...baseLines.slice(at, end)];
+}
+
 /** Merges two line edits of the same base text. Returns null when two edits overlap and differ. */
 export function merge3(base: string, ours: string, theirs: string): string | null {
+  const overlap = clustersOf(base, ours, theirs).some((cluster) => cluster.length > 1 && !isSameEdit(cluster));
+
+  return overlap ? null : mergeKeepingOurs(base, ours, theirs);
+}
+
+function clustersOf(base: string, ours: string, theirs: string): Hunk[][] {
+  return clusterHunks([...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((hunk, otherHunk) => hunk.start - otherHunk.start || hunk.end - otherHunk.end));
+}
+
+/** Merges two line edits of the same base text. Where they overlap, ours stays. */
+export function mergeKeepingOurs(base: string, ours: string, theirs: string): string {
   if (ours === theirs || theirs === base) return ours;
 
   if (ours === base) return theirs;
 
   const baseLines = splitLines(base);
-  const hunks = [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((hunk, otherHunk) => hunk.start - otherHunk.start || hunk.end - otherHunk.end);
   const out: string[] = [];
   let pos = 0;
 
-  for (const cluster of clusterHunks(hunks)) {
-    if (cluster.length > 1 && !isSameEdit(cluster)) return null;
+  for (const cluster of clustersOf(base, ours, theirs)) {
+    const start = cluster[0].start;
+    const end = Math.max(...cluster.map((hunk) => hunk.end));
 
-    const pick = cluster[0];
-
-    out.push(...baseLines.slice(pos, pick.start), ...pick.lines);
-    pos = pick.end;
+    out.push(...baseLines.slice(pos, start), ...clusterLines(baseLines, cluster, start, end));
+    pos = end;
   }
 
   out.push(...baseLines.slice(pos));

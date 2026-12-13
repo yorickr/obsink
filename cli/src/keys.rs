@@ -12,6 +12,11 @@ pub const ALLOWLIST: &str = "allowlist";
 pub const PENDING_INDEX_PUT: &str = "index_put";
 pub const PENDING_BLOB_UP: &str = "blob_up";
 
+/// The `meta` key of the text that a note file and its doc last agreed on.
+pub fn base_key(file: &str) -> String {
+    format!("base:{file}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

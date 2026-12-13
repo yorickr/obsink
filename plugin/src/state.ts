@@ -87,8 +87,8 @@ function newDoc(): DocEntry {
   return { dirty: false, compacting: false, changed: false, invalid: false, broken: false };
 }
 
-const FILE_PREFIXES = [PREFIX.INDEX, PREFIX.CURSOR, PREFIX.LAST_HASH, PREFIX.STAT, PREFIX.SEEN, PREFIX.PENDING_INDEX, PREFIX.STATE_VECTOR, PREFIX.DIRTY, PREFIX.CONFLICT, PREFIX.FAILED, PREFIX.BLOB_STATE, PREFIX.BLOB_PENDING, PREFIX.SNAPSHOT];
-const DOC_PREFIXES = [PREFIX.CURSOR, PREFIX.SNAPSHOT, PREFIX.STATE_VECTOR, PREFIX.DIRTY, PREFIX.LAST_HASH];
+const FILE_PREFIXES = [PREFIX.INDEX, PREFIX.CURSOR, PREFIX.LAST_HASH, PREFIX.STAT, PREFIX.SEEN, PREFIX.PENDING_INDEX, PREFIX.STATE_VECTOR, PREFIX.DIRTY, PREFIX.CONFLICT, PREFIX.FAILED, PREFIX.BLOB_STATE, PREFIX.BLOB_PENDING, PREFIX.SNAPSHOT, PREFIX.BASE];
+const DOC_PREFIXES = [PREFIX.CURSOR, PREFIX.SNAPSHOT, PREFIX.STATE_VECTOR, PREFIX.DIRTY, PREFIX.LAST_HASH, PREFIX.BASE];
 
 /** The records of the files, and their copy in the local store. */
 export class SyncState {
@@ -199,6 +199,15 @@ export class SyncState {
   setLastHash(id: string, contentHash: string | undefined): void {
     this.doc(id).lastHash = contentHash;
     void this.save(PREFIX.LAST_HASH, id, contentHash);
+  }
+
+  /** The text that a note file and its doc last agreed on. It stays on disk only. */
+  setBase(id: string, content: string): void {
+    void this.save(PREFIX.BASE, id, content);
+  }
+
+  async base(id: string): Promise<string | undefined> {
+    return this.kv().get<string>(PREFIX.BASE + id);
   }
 
   setStat(id: string, stat: { mtime: number; size: number } | null): void {
