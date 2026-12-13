@@ -190,7 +190,8 @@ Device-local config, not synced:
 ## Plugin activity log
 
 - The engine keeps the last 500 sync events of this device in memory: syncing, file changes, conflicts, snapshots, restores, errors, connection changes and plugin installs. The log holds no file content and resets on restart. The shared audit log (next section) keeps the events that matter across devices.
-- "Show sync activity" and a click on the status bar item open the list. The window has a second tab, "Shared audit log". The command "Show shared audit log" opens that tab. "Sync info for this file" shows the state, the server sequence, the snapshot sequence, the server versions, and the last 20 events of one file.
+- "Show sync activity" and a click on the status bar item open the list. While files have failed, the click opens "Resolve sync conflicts". The window has a second tab, "Shared audit log". The command "Show shared audit log" opens that tab. "Sync info for this file" shows the state, the server sequence, the snapshot sequence, the server versions, and the last 20 events of one file.
+- A note or attachment that fails to write or upload does not stop the resync (`SyncEngine.fileFailed`). The failure is stored under `fail:` in IndexedDB, and failed notes are tried again at the next connect. "Resolve sync conflicts" lists the failures (`SyncEngine.pendingFailures`), and the status bar shows their count.
 
 ## Audit log
 

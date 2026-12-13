@@ -3,7 +3,7 @@ import { IndexeddbPersistence } from "y-indexeddb";
 import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
 import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
-import { dirOf, baseOf, extOf } from "./paths";
+import { dirOf, baseOf, extOf, cleanPath } from "./paths";
 import { classify, enabledPluginsPath, formatFor, pluginFileOf, pluginSettingsOf, sharedPluginsPath, typeChangeAllowed, PLUGIN_FILE_MAX, PLUGIN_ID, type Classified, type ClassifyOptions, type PluginOverride } from "./classify";
 import { merge3 } from "./linediff";
 import { applyFile, renderFile, contentEqual, mergeData, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
@@ -100,6 +100,14 @@ export interface EngineSummary {
   known: number;
   lastSync: number | null;
   lastError: { time: number; message: string } | null;
+  failed: number;
+}
+
+/** A note or attachment that this device could not write or upload. */
+export interface Failure {
+  file: string;
+  path: string;
+  message: string;
 }
 
 export type OldCopy = { kind: "deleted"; file: string } | { kind: "moved"; file: string; to: string } | { kind: "ask"; file: string };
@@ -272,6 +280,10 @@ export class SyncEngine {
   private pullWaiters = new Map<string, ((ok: boolean) => void)[]>();
   private pullDirty = new Set<string>();
   private pulling = new Set<string>();
+  /** The message of the last failure of each file. */
+  private failures = new Map<string, string>();
+  /** The failures that already show in the activity of this run. */
+  private reported = new Map<string, string>();
   /** The `after` of each sent `pull` without an answer, oldest first. */
   private pullsSent = new Map<string, number[]>();
   private broken = new Set<string>();
@@ -496,7 +508,7 @@ export class SyncEngine {
 
     for (const fileRecord of this.files.values()) if (!fileRecord.deleted) known++;
 
-    return { status: this.status, working: this.working.size, unsynced: unsynced.size, known, lastSync: this.lastSync, lastError: this.lastError };
+    return { status: this.status, working: this.working.size, unsynced: unsynced.size, known, lastSync: this.lastSync, lastError: this.lastError, failed: this.pendingFailures().length };
   }
 
   private fileState(fileRecord: FileRec): FileState {
@@ -593,6 +605,8 @@ export class SyncEngine {
     for (const [storeKey] of await kvStore.entries(PREFIX.DIRTY)) this.dirty.add(unprefix(storeKey, PREFIX.DIRTY));
 
     for (const [, conflict] of await kvStore.entries<PendingConflict>(PREFIX.CONFLICT)) this.conflicts.pending.set(conflict.file, conflict);
+
+    for (const [storeKey, message] of await kvStore.entries<string>(PREFIX.FAILED)) this.failures.set(unprefix(storeKey, PREFIX.FAILED), message);
 
     for (const [storeKey, storedBlobState] of await kvStore.entries<{ blob: string; plain: string }>(PREFIX.BLOB_STATE)) this.blobs.blobState.set(unprefix(storeKey, PREFIX.BLOB_STATE), storedBlobState);
 
@@ -1111,16 +1125,22 @@ export class SyncEngine {
   }
 
   private async onSynced(doc: string, seq: number, after: number | undefined): Promise<void> {
-    await this.moveCursorToSynced(doc, seq, after);
-    this.pulling.delete(doc);
-    const was = this.pullDirty.delete(doc);
+    let synced = false;
 
-    await this.reconcileAfterSync(doc, seq, was);
+    try {
+      await this.moveCursorToSynced(doc, seq, after);
+      this.pulling.delete(doc);
+      const was = this.pullDirty.delete(doc);
 
-    const ws = this.pullWaiters.get(doc);
+      await this.reconcileAfterSync(doc, seq, was);
+      synced = true;
+    } finally {
+      const ws = this.pullWaiters.get(doc);
 
-    this.pullWaiters.delete(doc);
-    ws?.forEach((resolve) => resolve(true));
+      this.pulling.delete(doc);
+      this.pullWaiters.delete(doc);
+      ws?.forEach((resolve) => resolve(synced));
+    }
   }
 
   pull(id: string): Promise<boolean> {
@@ -1266,6 +1286,7 @@ export class SyncEngine {
       if (!alive()) return;
 
       await this.blobs.downloadMissingBlobs(alive);
+      await this.retryFailedDocs(alive);
 
       if (alive()) await this.bundles.ensureSharedPlugins();
 
@@ -1276,6 +1297,15 @@ export class SyncEngine {
       this.audit("error", { message: "resync failed: " + (error as Error).message });
     } finally {
       this.end();
+    }
+  }
+
+  /** A pull with nothing new does not write the file, so a failed note needs its own try. */
+  private async retryFailedDocs(alive: () => boolean): Promise<void> {
+    for (const failure of this.pendingFailures()) {
+      const fileRecord = this.files.get(failure.file);
+
+      if (alive() && fileRecord && isDocType(fileRecord.type)) await this.retryFailure(failure.file);
     }
   }
 
@@ -2222,8 +2252,101 @@ export class SyncEngine {
     );
   }
 
+  /** A failure of one file is recorded and does not stop the caller. */
   reconcile(id: string): Promise<void> {
-    return this.lock(id, () => this.reconcileInner(id));
+    return this.lock(id, async () => {
+      try {
+        await this.reconcileInner(id);
+      } catch (error) {
+        this.fileFailed(id, error as Error);
+      }
+    });
+  }
+
+  // ---------- failed files ----------
+
+  fileFailed(id: string, error: Error): void {
+    const fileRecord = this.files.get(id);
+
+    this.log("file failed", fileRecord?.path ?? id, error);
+
+    if (!fileRecord || this.reported.get(id) === error.message) return;
+
+    this.reported.set(id, error.message);
+    this.failures.set(id, error.message);
+    void this.o.kv.set(PREFIX.FAILED + id, error.message);
+    this.emit("error", { path: fileRecord.path, message: error.message });
+    this.audit("error", { path: fileRecord.path, doc: id, message: error.message });
+  }
+
+  clearFailure(id: string): void {
+    this.reported.delete(id);
+
+    if (this.failures.delete(id)) void this.o.kv.del(PREFIX.FAILED + id);
+  }
+
+  pendingFailures(): Failure[] {
+    return [...this.failures].flatMap(([file, message]) => {
+      const fileRecord = this.files.get(file);
+
+      return fileRecord && !fileRecord.deleted ? [{ file, path: fileRecord.path, message }] : [];
+    });
+  }
+
+  /** The record of a failed file. A file that is gone has no failure. */
+  private failedRec(id: string): FileRec | undefined {
+    const fileRecord = this.files.get(id);
+
+    if (fileRecord && !fileRecord.deleted) return fileRecord;
+
+    this.clearFailure(id);
+  }
+
+  async retryFailure(id: string): Promise<void> {
+    const fileRecord = this.failedRec(id);
+
+    if (!fileRecord) return;
+
+    if (isDocType(fileRecord.type)) return this.reconcile(id);
+
+    await this.blobs.onRemoteBlob(fileRecord);
+
+    // The download is done, so a failed upload of a local change is what remains.
+    if (!fileRecord.blob || this.blobs.blobState.get(id)?.blob === fileRecord.blob) await this.reconcile(id);
+  }
+
+  /** A free name for `path` that Obsidian accepts. */
+  proposedName(path: string): string {
+    const cleaned = cleanPath(path);
+    const dir = dirOf(cleaned);
+    const base = baseOf(cleaned);
+    const ext = extOf(base);
+    const stem = (ext ? base.slice(0, -(ext.length + 1)) : base) || "Untitled";
+
+    for (let num = 0; ; num++) {
+      const cand = `${dir ? dir + "/" : ""}${stem}${num ? " " + num : ""}${ext ? "." + ext : ""}`;
+
+      if (!this.byPathKey.has(this.o.codec.pathKey(cand))) return cand;
+    }
+  }
+
+  /** Renames a failed file on all devices and tries it again. */
+  async renameFailure(id: string, to: string): Promise<void> {
+    const fileRecord = this.failedRec(id);
+
+    if (!fileRecord) return;
+
+    if (to !== cleanPath(to)) throw new Error("The name has a forbidden character");
+
+    if (!classify(to, this.o.settings()) || !this.keepsType(fileRecord, to)) throw new Error("The name must keep the file type");
+
+    if (this.byPathKey.has(this.o.codec.pathKey(to))) throw new Error("The name exists");
+
+    await this.lock(id, async () => {
+      await this.renameLocal(fileRecord.path, to);
+      await this.renameRec(fileRecord, { path: to, format: formatFor(to, fileRecord.type) });
+    });
+    await this.retryFailure(id);
   }
 
   /** False for a path that this device leaves alone, on disk and on the server. */
@@ -2260,6 +2383,7 @@ export class SyncEngine {
 
     this.setLastHash(fileRecord.file, fastHash(await this.o.fs.read(fileRecord.path)));
     this.setStat(fileRecord.file, fileStat);
+    this.clearFailure(fileRecord.file);
   }
 
   private async reconcileDoc(fileRecord: FileRec, docState: DocState): Promise<void> {
@@ -2280,6 +2404,7 @@ export class SyncEngine {
     if (fileRecord.path === this.bundles.sharedPath) this.background("shared plugin list", this.bundles.sharedWritten());
 
     await this.pushDiff(docState);
+    this.clearFailure(id);
   }
 
   /** Syncs the disk text with the doc and converts an edited file. Returns false when the reconcile must end here. */

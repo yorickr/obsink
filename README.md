@@ -35,9 +35,11 @@ Obsink syncs your Obsidian vault between your devices. You edit a note on one de
    - OIDC: press "Log in with <IdP host>". Log in in the browser. The browser returns to Obsidian.
    - Enter a passphrase and press "Unlock and start sync". The first device sets the passphrase. Use the same one on every other device.
 
-The status bar shows: connected, syncing, syncing N files, N unsynced, synced HH:MM, paused, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
+The status bar shows: connected, syncing, syncing N files, N unsynced, synced HH:MM, N files failed, paused, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings.
 
 The plugin asks before it deletes many files in one step. The thresholds are the `massDelete` keys in `obsink-settings.json`. The "Synced settings" section of the plugin shows them (defaults: more than 20 files, or more than 5 files and more than 25%). This holds for deletes it found on disk and for deletes from the server. Deletes that arrive while connected count together when less than half a second is between them. If you refuse, the status shows "error: stopped: mass delete" and sync stops. To continue, run Pause sync, then Resume sync, or restart Obsidian.
+
+A note or attachment that fails to write or upload does not stop the sync. It is tried again at the next connect, and shows in "Show sync activity" and in "Resolve sync conflicts". There you can press "Try again". For a name that Obsidian refuses, you can also press "Rename", which renames the file on all devices.
 
 Other controls:
 

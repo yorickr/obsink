@@ -13,6 +13,7 @@ export class BlobSync {
   constructor(private engine: SyncEngine) {}
 
   /** Docs whose open editor ended before Obsidian saved it. Maps the doc to the disk hash at detach (null if no file). */
+  private downloadErrors = new Map<string, string>();
   dlFails = new Map<string, { blob: string; n: number }>();
   blobState = new Map<string, { blob: string; plain: string }>();
   blobPending = new Set<string>();
@@ -38,6 +39,7 @@ export class BlobSync {
 
   setBlobState(id: string, blobState: { blob: string; plain: string } | null): void {
     if (blobState) {
+      this.engine.clearFailure(id);
       this.blobState.set(id, blobState);
       void this.engine.o.kv.set(PREFIX.BLOB_STATE + id, blobState);
     } else {
@@ -114,6 +116,7 @@ export class BlobSync {
       return this.engine.o.codec.open("blob", fileRecord.file, sealed);
     } catch (error) {
       this.engine.log(DOWNLOAD_FAILED, fileRecord.path, error);
+      this.downloadErrors.set(fileRecord.file, (error as Error).message);
 
       return null;
     }
@@ -129,7 +132,16 @@ export class BlobSync {
     if (fileStat) this.engine.setStat(fileRecord.file, fileStat);
   }
 
+  /** A failure is recorded and does not stop the caller. */
   async onRemoteBlob(fileRecord: FileRec): Promise<void> {
+    try {
+      await this.applyRemoteBlob(fileRecord);
+    } catch (error) {
+      this.engine.fileFailed(fileRecord.file, error as Error);
+    }
+  }
+
+  private async applyRemoteBlob(fileRecord: FileRec): Promise<void> {
     const synced = this.blobState.get(fileRecord.file);
 
     if (!this.engine.synced(fileRecord.path) || (synced && synced.blob === fileRecord.blob)) return;
@@ -179,7 +191,7 @@ export class BlobSync {
     const prev = this.dlFails.get(fileRecord.file);
     const func = prev && prev.blob === fileRecord.blob ? prev : { blob: fileRecord.blob!, "n": 0 };
 
-    if (func.n === 0) this.engine.emit("error", { path: fileRecord.path, message: "blob download failed, retrying" });
+    this.engine.fileFailed(fileRecord.file, new Error(`blob download failed, retrying: ${this.downloadErrors.get(fileRecord.file)}`));
 
     const delay = BLOB_RETRY_MS[Math.min(func.n, BLOB_RETRY_MS.length - 1)];
 
@@ -242,7 +254,7 @@ export class BlobSync {
       const prefix = this.engine.bundles.pluginFile(fileRecord.path);
 
       if (prefix) bundles.add(prefix.id);
-      else await this.onRemoteBlob(fileRecord).catch((error) => this.engine.log(DOWNLOAD_FAILED, fileRecord.path, error));
+      else await this.onRemoteBlob(fileRecord);
     }
 
     for (const id of bundles) if (alive()) await this.engine.lock("bundle:" + id, () => this.engine.bundles.applyBundle(id)).catch((error) => this.engine.log(BUNDLE_FAILED, id, error));

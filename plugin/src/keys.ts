@@ -9,6 +9,7 @@ export const PREFIX = {
   STATE_VECTOR: "sv:",
   DIRTY: "dirty:",
   CONFLICT: "conflict:",
+  FAILED: "fail:",
   BLOB_STATE: "bs:",
   BLOB_PENDING: "bup:",
   SNAPSHOT: "snap:",
