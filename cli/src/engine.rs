@@ -255,6 +255,10 @@ pub struct Engine {
     kept_after_delete: HashSet<String>,
     /// The rev of the first entry that failed to apply on this connection.
     failed_rev: Option<i64>,
+    /// True when this connection applied an index pull, so a live entry leaves no gap before it.
+    index_caught_up: bool,
+    /// Revs of own confirmed changes that the saved index rev did not reach yet.
+    own_revs: HashSet<i64>,
     action_done: bool,
     audit_q: Vec<(AuditKind, String)>,
     unknown: UnknownSeen,
@@ -425,6 +429,8 @@ impl Engine {
             blobs: Blobs::new(config.max_parallel),
             kept_after_delete: HashSet::new(),
             failed_rev: None,
+            index_caught_up: false,
+            own_revs: HashSet::new(),
             action_done: false,
             audit_q: Vec::new(),
             unknown: UnknownSeen::default(),
@@ -620,6 +626,8 @@ impl Engine {
         tracing::info!("connected");
         self.ever_connected = true;
         self.failed_rev = None;
+        self.index_caught_up = false;
+        self.own_revs.clear();
         self.conn = Some(connection);
         self.allowlist_retry_at = Instant::now();
         self.set_state("connected");
@@ -687,8 +695,8 @@ impl Engine {
 
     async fn on_index_entry(&mut self, entry: &Entry) -> Result<()> {
         self.detect_config(std::slice::from_ref(entry));
-        let new_doc = self.apply_entry(entry).await?;
-        if let Some(rev) = entry.rev {
+        let new_doc = self.apply_entry(entry).await.inspect_err(|_| self.entry_failed(entry))?;
+        if let Some(rev) = entry.rev.filter(|_| self.index_caught_up) {
             self.bump_index_rev(rev)?;
         }
         if let Some(id) = new_doc {
@@ -789,6 +797,11 @@ impl Engine {
 
     /// The index revision never passes a live entry that waits, so a restart pulls it again.
     fn bump_index_rev(&mut self, rev: i64) -> Result<()> {
+        // The rev moves through an own change only when it reached the rev before it.
+        let mut rev = rev.max(self.index_rev);
+        while self.own_revs.contains(&(rev + 1)) {
+            rev += 1;
+        }
         let held = self.live_batch.iter().filter_map(|entry| entry.rev).min();
         let first = held.into_iter().chain(self.failed_rev).min();
         let rev = first.map_or(rev, |first| rev.min(first - 1));
@@ -1153,12 +1166,22 @@ impl Engine {
         Ok(())
     }
 
+    /// The index rev stays below a failed entry, so the next pull has it again.
+    fn entry_failed(&mut self, entry: &Entry) {
+        if let Some(rev) = entry.rev {
+            self.failed_rev = Some(self.failed_rev.map_or(rev, |first| first.min(rev)));
+        }
+    }
+
     async fn apply_entries(&mut self, entries: &[Entry]) -> Result<()> {
         for entry in entries {
             match self.apply_entry(entry).await {
                 Ok(_) => {}
                 Err(error) if is_fatal(&error) => return Err(error),
-                Err(error) => tracing::warn!("index entry failed: {error:#}"),
+                Err(error) => {
+                    self.entry_failed(entry);
+                    tracing::warn!("index entry failed: {error:#}");
+                }
             }
         }
         Ok(())
@@ -1192,6 +1215,7 @@ impl Engine {
         }
         self.apply_entries(&entries).await?;
         self.bump_index_rev(rev)?;
+        self.index_caught_up = true;
         self.ready = true;
         if self.first_run {
             self.store.meta_set(keys::INITIALIZED, "1")?;
@@ -1565,7 +1589,7 @@ impl Engine {
             // The record keeps its old path, and the index rev stays below the entry, so the next pull retries.
             Err(error) if error.downcast_ref::<RenameFailed>().is_some() => {
                 self.warn_and_audit("cannot rename file", &error);
-                self.failed_rev = Some(self.failed_rev.map_or(rev, |first| first.min(rev)));
+                self.entry_failed(entry);
                 return Ok(None);
             }
             Err(error) => return Err(error),
@@ -1836,7 +1860,8 @@ impl Engine {
                     found_record.rev = found_record.rev.max(rev);
                 }
                 self.save_rec(id)?;
-                self.bump_index_rev(rev)?;
+                self.own_revs.insert(rev);
+                self.bump_index_rev(self.index_rev)?;
                 self.files.set_pending_index(id, false);
                 self.store.del_pending(keys::PENDING_INDEX_PUT, id)?;
                 if self

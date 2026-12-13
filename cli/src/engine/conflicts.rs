@@ -98,7 +98,9 @@ impl Engine {
         if let Some(connection) = self.conn.clone() {
             let (rev, entries) = connection.index_pull(self.index_rev.saturating_sub(1)).await?;
             for entry in &entries {
-                let _ = Box::pin(self.apply_entry(entry)).await;
+                if Box::pin(self.apply_entry(entry)).await.is_err() {
+                    self.entry_failed(entry);
+                }
             }
             self.bump_index_rev(rev)?;
         }
