@@ -134,10 +134,10 @@ describe("long-offline device", () => {
     gate.down = true;
     const mine = new Uint8Array(3000).fill(1);
     a.fs.userWrite("att/pic.png", mine);
-    await waitFor(() => (a.engine as any).blobPending.size > 0, "A blob pending");
+    await waitFor(() => (a.engine as any).blobs.blobPending.size > 0, "A blob pending");
     const theirs = new Uint8Array(3500).fill(2);
     b.fs.userWrite("att/pic.png", theirs);
-    await waitFor(() => [...b.engine.files.values()].some((r) => r.path === "att/pic.png" && r.rev > 0 && r.blob && !(b.engine as any).blobPending.size), "B replaced");
+    await waitFor(() => [...b.engine.files.values()].some((r) => r.path === "att/pic.png" && r.rev > 0 && r.blob && !(b.engine as any).blobs.blobPending.size), "B replaced");
     await settle(300);
     gate.down = false;
     a.engine.resume();

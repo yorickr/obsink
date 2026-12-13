@@ -88,8 +88,8 @@ describe("path conflicts", () => {
   it("does not move a json file aside when a reconcile runs while the device adopts the other file", async () => {
     const [a, b] = await cl.pairOf();
     const engine = b.engine as any;
-    const forget = engine.forgetUnsynced.bind(engine);
-    engine.forgetUnsynced = async (mine: unknown) => {
+    const forget = engine.conflicts.forgetUnsynced.bind(engine.conflicts);
+    engine.conflicts.forgetUnsynced = async (mine: unknown) => {
       await forget(mine);
       const other = [...b.engine.files.values()].find((r) => r.path === "data.json")!;
       await engine.pull(other.file);
