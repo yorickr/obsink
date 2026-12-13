@@ -1,6 +1,7 @@
 use super::common::*;
 use diesel::connection::SimpleConnection;
-use std::time::Duration;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 #[test]
 fn two_clis_sync_every_file_type_both_ways() {
@@ -1179,4 +1180,21 @@ fn once_exits_when_a_deleted_note_has_unsent_edits_from_before() {
         .unwrap();
     assert_once_exits(&a);
     assert_eq!(dirty_doc_count(&a), 0);
+}
+
+#[test]
+fn a_note_in_a_frame_over_16_mib_reaches_the_other_device() {
+    let (_s, a, b) = pair();
+    a.write(".obsidian/obsink-settings.json", "{\"largeFileLimitMiB\": 32}");
+    let note = "a line of text\n".repeat(900_000);
+    a.write("big.md", &note);
+    a.once();
+    let mut pull = b.once_cmd(&[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    while pull.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = pull.kill();
+    let _ = pull.wait();
+    assert!(b.read("big.md").as_deref() == Some(note.as_str()), "B did not get big.md");
 }
