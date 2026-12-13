@@ -1514,6 +1514,20 @@ export class SyncEngine {
     return true;
   }
 
+  /** An unsent rename keeps its path and takes the content that another device gave the attachment. */
+  private async takeRemoteBlob(entry: any): Promise<void> {
+    const fileRecord = this.files.get(entry.file);
+
+    if (!fileRecord || fileRecord.type !== FileType.Blob || fileRecord.deleted || entry.deleted || entry.rev <= fileRecord.rev) return;
+
+    if (!entry.blob || entry.blob === fileRecord.blob) return;
+
+    fileRecord.blob = entry.blob;
+    fileRecord.rev = entry.rev;
+    await this.state.saveRec(fileRecord);
+    await this.blobs.onRemoteBlob(fileRecord);
+  }
+
   private async applyToPrevious(old: FileRec | undefined, fileRecord: FileRec): Promise<void> {
     if (!old || old.deleted) return;
 
@@ -1566,7 +1580,7 @@ export class SyncEngine {
   }
 
   private async applyEntry(entry: any): Promise<void> {
-    if (this.deferEntry(entry)) return;
+    if (this.deferEntry(entry)) return this.takeRemoteBlob(entry);
 
     const old = this.files.get(entry.file);
 

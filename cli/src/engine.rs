@@ -1548,6 +1548,7 @@ impl Engine {
             return Ok(None);
         }
         if self.files.is_pending_index(&entry.file) {
+            self.take_remote_blob(entry).await?;
             return Ok(None);
         }
         let rev = entry.rev.unwrap_or(0);
@@ -1601,6 +1602,23 @@ impl Engine {
             self.on_remote_blob(&file_record.file).await?;
         }
         Ok(None)
+    }
+
+    /// An unsent rename keeps its path and takes the content that another device gave the attachment.
+    async fn take_remote_blob(&mut self, entry: &Entry) -> Result<()> {
+        let rev = entry.rev.unwrap_or(0);
+        let Some(record) = self.files.get_mut(&entry.file).filter(|record| {
+            record.ftype == FileType::Blob && !record.deleted && !entry.deleted && rev > record.rev
+        }) else {
+            return Ok(());
+        };
+        if entry.blob.is_none() || entry.blob == record.blob {
+            return Ok(());
+        }
+        record.blob = entry.blob.clone();
+        record.rev = rev;
+        self.save_rec(&entry.file)?;
+        self.on_remote_blob(&entry.file).await
     }
 
     fn edited_locally(&self, file_record: &Rec) -> bool {
