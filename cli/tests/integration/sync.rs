@@ -1218,6 +1218,23 @@ fn a_failed_remote_rename_is_tried_again() {
 }
 
 #[test]
+fn a_rename_keeps_an_attachment_edit_from_another_device() {
+    let (_s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    a.write("p.png", "v2 edited on A");
+    a.once();
+    std::fs::rename(b.path("p.png"), b.path("q.png")).unwrap();
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        assert_eq!(device.files(), ["q.png"]);
+        device.expect_file("q.png", "v2 edited on A");
+    }
+}
+
+#[test]
 fn a_note_in_a_frame_over_16_mib_reaches_the_other_device() {
     let (_s, a, b) = pair();
     a.write(".obsidian/obsink-settings.json", "{\"largeFileLimitMiB\": 32}");
