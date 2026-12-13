@@ -110,7 +110,7 @@ export class Conflicts {
 
     if (!isDocType(fileRecord.type)) return this.engine.blobs.onRemoteBlob(fileRecord);
 
-    this.engine.background("pull " + fileRecord.path, this.engine.pull(otherId));
+    this.engine.background("pull " + fileRecord.path, this.engine.pullDoc(otherId));
     this.engine.scheduleReconcile(otherId);
   }
 
@@ -134,7 +134,7 @@ export class Conflicts {
 
   /** Compares the local file `cur` with the live file `otherId`. Pulls the other file. */
   private async sameContent(cur: FileRec, otherId: string): Promise<"equal" | "different" | "undecided"> {
-    await this.engine.learn(otherId);
+    await this.engine.learnFile(otherId);
     const fileRecord = this.engine.files.get(otherId);
 
     if (!fileRecord || fileRecord.deleted || fileRecord.type !== cur.type || !this.engine.transport.connected) return "different";
@@ -149,8 +149,8 @@ export class Conflicts {
   private async compareRemote(fileRecord: FileRec, disk: string): Promise<"equal" | "different" | "undecided"> {
     const fmt = fileRecord.format ?? Format.Text;
 
-    await this.engine.pull(fileRecord.file);
-    const docState = await this.engine.load(fileRecord.file);
+    await this.engine.pullDoc(fileRecord.file);
+    const docState = await this.engine.loadDoc(fileRecord.file);
     const rendered = renderFile(docState.ydoc, fmt, null);
 
     if ((this.engine.state.doc(fileRecord.file).cursor ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
@@ -214,11 +214,11 @@ export class Conflicts {
   async conflictInfo(file: string): Promise<{ mine: { device: string; mtime: number; size: number }; theirs: { device: string | null; size: number } }> {
     const { mine, theirs } = this.liveSides(file);
     const fileStat = await this.engine.o.fs.stat(mine.path);
-    const stamp = await this.engine.o.fs.stat(theirs.path);
+    const theirStat = await this.engine.o.fs.stat(theirs.path);
 
     return {
       mine: { device: this.engine.o.deviceName, mtime: fileStat?.mtime ?? 0, size: fileStat?.size ?? 0 },
-      theirs: { device: null, size: stamp?.size ?? 0 },
+      theirs: { device: null, size: theirStat?.size ?? 0 },
     };
   }
 
@@ -298,7 +298,7 @@ export class Conflicts {
 
     if (docState) await this.engine.unload(docState);
 
-    await this.engine.learn(otherId);
+    await this.engine.learnFile(otherId);
     const fileRecord = this.engine.files.get(otherId);
 
     if (!fileRecord) return;
@@ -307,7 +307,7 @@ export class Conflicts {
 
     if (merge && this.engine.state.doc(otherId).lastHash === undefined) this.engine.setLastHash(otherId, "adopted");
 
-    await this.engine.pull(otherId);
+    await this.engine.pullDoc(otherId);
 
     if (merge) await this.engine.mergeIntoDisk(fileRecord);
   }

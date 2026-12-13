@@ -119,7 +119,7 @@ sequenceDiagram
     E->>D: writeBlobLocal
 ```
 
-- `applyEntry` is in `plugin/src/engine.ts`. `onRemoteBlob` is in `plugin/src/blobs.ts`. `downloadBlob` is in `plugin/src/blobs.ts`. `writeBlobLocal` is in `plugin/src/blobs.ts`.
+- `applyEntry` is in `plugin/src/engine.ts`. `onRemoteBlob` is in `plugin/src/blobs.ts`. `tryDownloadAttachment` is in `plugin/src/blobs.ts`. `writeBlobLocal` is in `plugin/src/blobs.ts`.
 - A device downloads each blob in the index of a path that it syncs. It skips the blobs of other paths. It downloads plugin files only for the plugins that run on it. No link to the file is necessary.
 - A file in `<config folder>/plugins/<id>/` does not go through `writeBlobLocal` alone. `onRemoteBlob` schedules `applyBundle`, which writes all changed files of the plugin with `manifest.json` last.
 - A file that is not on disk and has no `bs:` state is downloaded. A file that is not on disk but has `bs:` state was deleted on this device. The engine marks the index entry deleted and does not download it.

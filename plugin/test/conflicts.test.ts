@@ -92,7 +92,7 @@ describe("path conflicts", () => {
     engine.conflicts.forgetUnsynced = async (mine: unknown) => {
       await forget(mine);
       const other = b.engine.files.values().find((r) => r.path === "data.json")!;
-      await engine.pull(other.file);
+      await engine.pullDoc(other.file);
       await engine.reconcile(other.file);
     };
     await clashBetween(a, b, "data.json", '{"a": 1}\n', '{"b": 2}\n');
@@ -169,7 +169,7 @@ describe("path conflicts", () => {
     (b.engine as any).pushDiff = async () => {};
     return async () => {
       delete (b.engine as any).pushDiff;
-      for (const id of (b.engine as any).state.dirtyIds()) await (b.engine as any).pushDiff(await (b.engine as any).load(id));
+      for (const id of (b.engine as any).state.dirtyIds()) await (b.engine as any).pushDiff(await (b.engine as any).loadDoc(id));
     };
   }
 

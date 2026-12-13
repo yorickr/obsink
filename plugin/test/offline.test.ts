@@ -164,7 +164,7 @@ describe("long-offline device", () => {
     await waitFor(() => indexed(a, "log.md"), "indexed");
     await settle(300);
     const id = fileId(a, "log.md");
-    const state = Y.encodeStateAsUpdate((await (a.engine as any).load(id)).ydoc);
+    const state = Y.encodeStateAsUpdate((await (a.engine as any).loadDoc(id)).ydoc);
     const auth = (a.engine as any).o.auth;
     await a.stop();
 
@@ -188,7 +188,7 @@ describe("long-offline device", () => {
     expect(frames.received["update"]).toBeGreaterThanOrEqual(count + 1);
     expect(frames.received["snapshot"] ?? 0).toBe(0);
 
-    const bb = await (b.engine as any).load(id);
+    const bb = await (b.engine as any).loadDoc(id);
     bb.ydoc.transact(() => bb.ydoc.getText("body").insert(0, "!"), "local");
     await waitFor(async () => (await b.engine.listVersions("log.md")).length === 1, "B compacted");
   });

@@ -32,7 +32,7 @@ describe("two clients and the real server", () => {
     const a = await cl.client("A");
     const engine = a.engine as any;
     let answered = 0;
-    for (const id of ["a".repeat(32), "b".repeat(32)]) void engine.learn(id).then(() => answered++);
+    for (const id of ["a".repeat(32), "b".repeat(32)]) void engine.learnFile(id).then(() => answered++);
     await waitFor(() => answered === 2, "both callers answered");
   });
 

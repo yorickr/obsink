@@ -53,7 +53,7 @@ pub(super) struct DlFail {
 }
 
 /// Downloads an attachment, checks its hash and decrypts it. Returns the hash of the content and the content.
-async fn download_blob(
+async fn fetch_attachment(
     api: &crate::transport::Api,
     codec: &Codec,
     blob: &str,
@@ -96,7 +96,7 @@ pub async fn blob_versions(connection: &Conn, codec: &Codec, file: &str) -> Resu
                     .ok()
                     .and_then(|raw| codec.open(Kind::Meta, file, &raw).ok())
                     .and_then(|path| serde_json::from_slice::<serde_json::Value>(&path).ok())
-                    .and_then(|parsed| parsed.get("dev").and_then(|dir| dir.as_str()).map(str::to_string));
+                    .and_then(|parsed| parsed.get("dev").and_then(|device| device.as_str()).map(str::to_string));
                 BlobVer {
                     rev: value.rev,
                     blob: value.blob,
@@ -112,13 +112,13 @@ pub async fn blob_versions(connection: &Conn, codec: &Codec, file: &str) -> Resu
 }
 
 impl Engine {
-    pub(super) async fn upload_blob_now(&mut self, id: &str) -> Result<()> {
+    pub(super) async fn upload_blob(&mut self, id: &str) -> Result<()> {
         if self.conn.is_none() {
             self.store.add_pending(keys::PENDING_BLOB_UP, id)?;
             if let Some(file_record) = self.files.get_mut(id) {
                 file_record.blob_pending = true;
             }
-            self.persist_rec(id)?;
+            self.save_rec(id)?;
             return Ok(());
         }
         self.spawn_upload(id);
@@ -193,7 +193,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) async fn retry_blob_downloads(&mut self) {
+    pub(super) async fn download_missing_blobs(&mut self) {
         let ids: Vec<String> = self
             .files
             .values()
@@ -287,7 +287,7 @@ impl Engine {
         if now_local != expect_local {
             let _ = std::fs::remove_file(&tmp);
             tracing::info!("file changed while downloading, keeping the local file");
-            self.sched_reconcile(&file, UNSETTLED_RECONCILE);
+            self.schedule_reconcile(&file, UNSETTLED_RECONCILE);
             return Ok(());
         }
         self.tag(&file_record.path, &plain);
@@ -303,7 +303,7 @@ impl Engine {
             stored.mtime_ms = found.mtime_ms;
             stored.size = found.size;
         }
-        self.persist_rec(&file)
+        self.save_rec(&file)
     }
 
     pub(super) fn on_download_failed(&mut self, file: String, error: &str) {
@@ -348,7 +348,7 @@ impl Engine {
         let file = id.to_string();
         tokio::spawn(async move {
             let _slot = slots.acquire_owned().await;
-            let fetched = download_blob(&api, &codec, &blob, &file, &budget).await;
+            let fetched = fetch_attachment(&api, &codec, &blob, &file, &budget).await;
             let message = match fetched {
                 Ok((plain_hash, plain)) => match crate::fs::write_synced(&tmp, &plain) {
                     Ok(()) => BlobDone::Downloaded {
@@ -412,7 +412,7 @@ impl Engine {
             stored.last_hash = None;
             stored.synced_blob = None;
         }
-        self.persist_rec(&file_record.file)?;
+        self.save_rec(&file_record.file)?;
         let Some(file_stat) = self.root.stat(alt)? else {
             return Ok(());
         };
@@ -450,17 +450,17 @@ impl Engine {
             let stored = self.files.get_mut(id).unwrap();
             stored.mtime_ms = found.mtime_ms;
             stored.size = found.size;
-            return self.persist_rec(id);
+            return self.save_rec(id);
         }
         if file_record.synced_blob.is_some()
             && let Some(classified) = self.conversion(&file_record)
         {
-            return Box::pin(self.convert(id, classified)).await;
+            return Box::pin(self.convert_type(id, classified)).await;
         }
         if file_record.synced_blob.is_none() && file_record.blob.is_some() {
             return self.meet_remote_blob(&file_record, plain, found).await;
         }
-        self.upload_blob_now(id).await
+        self.upload_blob(id).await
     }
 
     /// A local file at the path of a blob that this device never had: the same content is adopted, other content moves aside.
@@ -473,7 +473,7 @@ impl Engine {
                 stored.synced_blob = file_record.blob.clone();
                 stored.mtime_ms = found.mtime_ms;
                 stored.size = found.size;
-                self.persist_rec(id)
+                self.save_rec(id)
             }
             Some(false) => {
                 self.move_to_conflict_copy(file_record, "attachment differs from the synced file", None).await?;
@@ -512,7 +512,7 @@ impl Engine {
 
     pub(super) async fn download_attachment(&self, file: &str, blob: &str) -> Result<(String, Vec<u8>)> {
         let api = crate::transport::Api::new(&self.cfg.base_url, Some(self.cfg.auth.clone()));
-        download_blob(&api, &self.cfg.codec, blob, file, &self.blobs.budget).await
+        fetch_attachment(&api, &self.cfg.codec, blob, file, &self.blobs.budget).await
     }
 
     pub(super) fn write_blob_local(&mut self, id: &str, blob: &str, plain: &[u8]) -> Result<()> {

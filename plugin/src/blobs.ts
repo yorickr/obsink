@@ -32,9 +32,9 @@ export class BlobSync {
   }
 
   async uploadBlob(fileRecord: FileRec): Promise<boolean> {
-    const prefix = this.engine.bundles.pluginFile(fileRecord.path);
+    const plugin = this.engine.bundles.pluginFile(fileRecord.path);
 
-    if (prefix && (((await this.engine.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.engine.bundles.localManifestVersion(prefix.id)))) return false;
+    if (plugin && (((await this.engine.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.engine.bundles.localManifestVersion(plugin.id)))) return false;
 
     const diskBytes = await this.engine.o.fs.readBinary(fileRecord.path);
     const plain = await sha256Hex(diskBytes);
@@ -78,11 +78,11 @@ export class BlobSync {
     }
   }
 
-  async downloadBlob(fileRecord: FileRec): Promise<Uint8Array | null> {
+  async tryDownloadAttachment(fileRecord: FileRec): Promise<Uint8Array | null> {
     if (!fileRecord.blob) return null;
 
     try {
-      return await this.fetchBlob(fileRecord.file, fileRecord.blob);
+      return await this.downloadAttachment(fileRecord.file, fileRecord.blob);
     } catch (error) {
       this.engine.log(DOWNLOAD_FAILED, fileRecord.path, error);
       this.engine.state.file(fileRecord.file).downloadError = (error as Error).message;
@@ -115,16 +115,16 @@ export class BlobSync {
 
     if (!this.engine.synced(fileRecord.path) || (synced && synced.blob === fileRecord.blob)) return;
 
-    const prefix = this.engine.bundles.pluginFile(fileRecord.path);
+    const plugin = this.engine.bundles.pluginFile(fileRecord.path);
 
-    if (prefix) return this.engine.bundles.scheduleBundle(prefix.id);
+    if (plugin) return this.engine.bundles.scheduleBundle(plugin.id);
 
     const exists = !!(await this.engine.o.fs.stat(fileRecord.path));
 
     await this.engine.lock(fileRecord.file, async () => {
       if (exists !== !!synced) return this.reconcileBlob(fileRecord);
 
-      const blobBytes = await this.downloadBlob(fileRecord);
+      const blobBytes = await this.tryDownloadAttachment(fileRecord);
 
       if (!blobBytes) return this.scheduleDownloadRetry(fileRecord);
 
@@ -159,26 +159,26 @@ export class BlobSync {
 
     const entry = this.engine.state.file(fileRecord.file);
     const prev = entry.download;
-    const func = prev && prev.blob === fileRecord.blob ? prev : { blob: fileRecord.blob!, "n": 0 };
+    const attempts = prev && prev.blob === fileRecord.blob ? prev : { blob: fileRecord.blob!, "n": 0 };
 
     this.engine.fileFailed(fileRecord.file, new Error(`blob download failed, retrying: ${entry.downloadError}`));
 
-    const delay = BLOB_RETRY_MS[Math.min(func.n, BLOB_RETRY_MS.length - 1)];
+    const delay = BLOB_RETRY_MS[Math.min(attempts.n, BLOB_RETRY_MS.length - 1)];
 
-    func.n++;
-    entry.download = func;
-    const deleteKey = "d:" + fileRecord.file;
-    const timeout = this.engine.timers.get(deleteKey);
+    attempts.n++;
+    entry.download = attempts;
+    const retryKey = "d:" + fileRecord.file;
+    const timer = this.engine.timers.get(retryKey);
 
-    if (timeout) clearTimeout(timeout);
+    if (timer) clearTimeout(timer);
 
     this.engine.timers.set(
-      deleteKey,
+      retryKey,
       setTimeout(() => {
-        this.engine.timers.delete(deleteKey);
+        this.engine.timers.delete(retryKey);
         const cur = this.engine.files.get(fileRecord.file);
 
-        if (this.engine.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== func.blob || this.engine.state.file(cur.file).blobState?.blob === cur.blob) {
+        if (this.engine.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== attempts.blob || this.engine.state.file(cur.file).blobState?.blob === cur.blob) {
           this.engine.state.file(fileRecord.file).download = undefined;
 
           return;
@@ -218,9 +218,9 @@ export class BlobSync {
 
       if (!this.missingBlob(fileRecord)) continue;
 
-      const prefix = this.engine.bundles.pluginFile(fileRecord.path);
+      const plugin = this.engine.bundles.pluginFile(fileRecord.path);
 
-      if (prefix) bundles.add(prefix.id);
+      if (plugin) bundles.add(plugin.id);
       else await this.onRemoteBlob(fileRecord);
     }
 
@@ -228,14 +228,14 @@ export class BlobSync {
   }
 
   /** A new local file at the path of a synced blob: the same content is adopted, other content moves aside. */
-  private async adoptRemoteBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }): Promise<void> {
-    const remote = await this.downloadBlob(fileRecord);
+  private async meetRemoteBlob(fileRecord: FileRec, plain: string, stat: { mtime: number; size: number }): Promise<void> {
+    const remote = await this.tryDownloadAttachment(fileRecord);
 
     if (!remote) return;
 
     if ((await sha256Hex(remote)) === plain) {
       this.engine.state.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
-      this.engine.state.setStat(fileRecord.file, str);
+      this.engine.state.setStat(fileRecord.file, stat);
 
       return;
     }
@@ -272,21 +272,21 @@ export class BlobSync {
   }
 
   /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */
-  private async publishBlob(fileRecord: FileRec, plain: string, str: { mtime: number; size: number }, known: boolean): Promise<void> {
-    const prefix = this.engine.bundles.pluginFile(fileRecord.path);
+  private async publishBlob(fileRecord: FileRec, plain: string, stat: { mtime: number; size: number }, known: boolean): Promise<void> {
+    const plugin = this.engine.bundles.pluginFile(fileRecord.path);
 
-    if (prefix && !this.engine.bundles.bundleUploading.has(prefix.id)) {
-      if (!known && fileRecord.blob && this.engine.o.settings().pluginRuns(prefix.id)) this.engine.bundles.scheduleBundle(prefix.id);
+    if (plugin && !this.engine.bundles.bundleUploading.has(plugin.id)) {
+      if (!known && fileRecord.blob && this.engine.o.settings().pluginRuns(plugin.id)) this.engine.bundles.scheduleBundle(plugin.id);
 
       return;
     }
 
-    if (!known && fileRecord.blob && !prefix) return this.adoptRemoteBlob(fileRecord, plain, str);
+    if (!known && fileRecord.blob && !plugin) return this.meetRemoteBlob(fileRecord, plain, stat);
 
-    await this.engine.publishEdit(fileRecord, known && !prefix);
+    await this.engine.publishEdit(fileRecord, known && !plugin);
   }
 
-  async blobVersionList(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
+  async blobVersions(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
     const blobVersionsReply = expectReply(await this.engine.transport.request({ "t": "blob_versions", file }), "blob_versions", "blob versions failed");
 
     return blobVersionsReply.list.map((value: WireBlobVersion) => {
@@ -309,10 +309,10 @@ export class BlobSync {
 
     if (!fileRecord || fileRecord.deleted) return [];
 
-    return (await this.blobVersionList(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
+    return (await this.blobVersions(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
   }
 
-  async fetchBlob(file: string, blobHash: string): Promise<Uint8Array> {
+  async downloadAttachment(file: string, blobHash: string): Promise<Uint8Array> {
     const sealed = await this.engine.api.getBlob(blobHash);
 
     if ((await sha256Hex(sealed)) !== blobHash) throw new Error("blob hash mismatch");
@@ -325,11 +325,11 @@ export class BlobSync {
 
     if (!fileRecord || fileRecord.deleted) throw new Error(UNKNOWN_FILE);
 
-    const blobVersion = (await this.blobVersionList(fileRecord.file)).find((elem) => elem.rev === rev);
+    const blobVersion = (await this.blobVersions(fileRecord.file)).find((elem) => elem.rev === rev);
 
     if (!blobVersion) throw new Error("version is gone");
 
-    const blobBytes = await this.fetchBlob(fileRecord.file, blobVersion.blob);
+    const blobBytes = await this.downloadAttachment(fileRecord.file, blobVersion.blob);
 
     // A blob from before the file became a doc goes to disk as a local edit.
     if (isDocType(fileRecord.type)) {
