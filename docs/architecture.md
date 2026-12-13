@@ -56,7 +56,7 @@ Full message list: `protocol/PROTOCOL.md`. Test vectors: `protocol/vectors/`.
 
 ### Reconnect, live updates, and compaction
 
-- State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe.
+- State vectors stay on the client. Each doc has a server `seq` cursor and an `ackedSV`. On reconnect the client pulls from its cursor and pushes `encodeStateAsUpdate(doc, ackedSV)`. Yjs updates are idempotent, so repeats are safe. The server's confirmation marks only the content of the confirmed message as sent. In the plugin, the update of one keystroke confirms the doc only when the edits before it are confirmed (`sentVer` in `DocState`, `confirm` in `plugin/src/engine.ts`).
 - Clients are told about live updates through a broadcast of every accepted update to all other connections.
 - Compaction: a client uploads an encrypted snapshot for `upto = seq`. The server then deletes the updates up to `seq`.
 - The plugin writes the `seq` cursor of a doc to its store only after the y-indexeddb write of the doc state is complete (`setCursor`, `awaitStored` in `plugin/src/state.ts`). The in-memory cursor moves at once; the stored value always covers state that is already on disk.

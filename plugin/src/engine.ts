@@ -732,7 +732,7 @@ export class SyncEngine {
     }
 
     const ydoc = new YDoc.Doc();
-    const docState: DocState = { id, ydoc, persistence: null, ready: Promise.resolve(), last: Date.now(), bound: null, acked: EMPTY_SV, awareness: null, ver: 0, pushingDiff: false };
+    const docState: DocState = { id, ydoc, persistence: null, ready: Promise.resolve(), last: Date.now(), bound: null, acked: EMPTY_SV, awareness: null, ver: 0, sentVer: 0, pushingDiff: false };
 
     this.docs.set(id, docState);
     docState.ready = (async () => {
@@ -740,6 +740,7 @@ export class SyncEngine {
 
       await persistence.whenSynced;
       docState.persistence = persistence;
+      docState.sentVer = this.state.doc(id).dirty ? -1 : 0;
       docState.acked = (await this.o.kv.get<Uint8Array>(PREFIX.STATE_VECTOR + id)) ?? EMPTY_SV;
 
       if (ydoc.store.clients.size === 0 && (this.state.doc(id).cursor ?? 0) > 0) {
@@ -793,10 +794,12 @@ export class SyncEngine {
     docState.ver++;
     void this.state.setDirty(docState.id, true);
 
-    if (this.canPush(docState.id)) this.background("push " + this.pathOf(docState.id), this.sendPush(docState, updateBytes));
+
+    // An update holds only its own edit, so it confirms the doc only when the edits before it are confirmed.
+    if (this.canPush(docState.id)) this.background("push " + this.pathOf(docState.id), this.sendPush(docState, updateBytes, false));
   }
 
-  private async sendPush(docState: DocState, updateBytes: Uint8Array): Promise<void> {
+  private async sendPush(docState: DocState, updateBytes: Uint8Array, whole: boolean): Promise<void> {
     const covered = YDoc.encodeStateVectorFromUpdate(updateBytes);
     const ver = docState.ver;
 
@@ -808,9 +811,7 @@ export class SyncEngine {
     try {
       const pushReply = expectReply(await this.transport.request({ "t": "push", doc: docState.id, data }), "ack", "push failed");
 
-      void this.state.setAcked(docState, svMerge(docState.acked, covered));
-
-      if (docState.ver === ver) void this.state.setDirty(docState.id, false);
+      if (whole || docState.sentVer >= ver - 1) this.confirm(docState, ver, covered);
 
       this.emit("push", { path: this.pathOf(docState.id), size: updateBytes.length, seq: pushReply.seq });
       this.noteSeq(docState.id, pushReply.seq!);
@@ -822,13 +823,20 @@ export class SyncEngine {
     }
   }
 
+  private confirm(docState: DocState, ver: number, covered: Uint8Array): void {
+    void this.state.setAcked(docState, svMerge(docState.acked, covered));
+    docState.sentVer = Math.max(docState.sentVer, ver);
+
+    if (docState.ver === docState.sentVer) void this.state.setDirty(docState.id, false);
+  }
+
   private async pushDiff(docState: DocState): Promise<void> {
     if (!this.canPush(docState.id) || !this.state.doc(docState.id).dirty || docState.pushingDiff) return;
 
     docState.pushingDiff = true;
 
     try {
-      await this.sendPush(docState, YDoc.encodeStateAsUpdate(docState.ydoc, docState.acked));
+      await this.sendPush(docState, YDoc.encodeStateAsUpdate(docState.ydoc, docState.acked), true);
     } finally {
       docState.pushingDiff = false;
     }
@@ -1009,6 +1017,7 @@ export class SyncEngine {
 
     docState.acked = EMPTY_SV;
     this.state.doc(doc).dirty = true;
+    docState.sentVer = -1;
   }
 
   private async reconcileAfterSync(doc: string, seq: number, was: boolean): Promise<void> {
@@ -1119,8 +1128,11 @@ export class SyncEngine {
       }
 
       if (this.state.doc(fileRecord.file).lastHash !== undefined) {
-        await this.state.setAcked(await this.loadDoc(fileRecord.file), EMPTY_SV);
+        const docState = await this.loadDoc(fileRecord.file);
+
+        await this.state.setAcked(docState, EMPTY_SV);
         await this.state.setDirty(fileRecord.file, true);
+        docState.sentVer = -1;
       }
 
       await this.markIndexPending(fileRecord);
