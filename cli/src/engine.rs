@@ -438,8 +438,8 @@ impl Engine {
             cfg: config,
         };
         engine.reload_settings();
-        for (file, value) in unknown_rows {
-            engine.report_unknown("file type", &file, &value);
+        for crate::store::UnknownFile { file, ftype } in unknown_rows {
+            engine.report_unknown("file type", &file, &ftype);
         }
         Ok(engine)
     }

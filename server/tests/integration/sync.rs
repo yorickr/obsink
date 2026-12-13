@@ -1,4 +1,5 @@
 use super::common::*;
+use diesel::connection::SimpleConnection;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use obsink_protocol::routes;
@@ -351,13 +352,9 @@ async fn ready_carries_epoch() {
     let first = ready_epoch(&s, &session).await;
     assert_eq!(first.len(), 16);
     assert_eq!(ready_epoch(&s, &session).await, first);
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    db.execute(
-        "UPDATE vault SET v = 'ffffffffffffffff' WHERE k = 'epoch'",
-        [],
-    )
-    .unwrap();
-    drop(db);
+    open_db(s.db_path())
+        .batch_execute("UPDATE vault SET v = 'ffffffffffffffff' WHERE k = 'epoch'")
+        .unwrap();
     let after = ready_epoch(&s, &session).await;
     assert_ne!(after, first);
     assert_eq!(after, "ffffffffffffffff");
@@ -370,13 +367,10 @@ async fn restore_changes_epoch() {
     let before = ready_epoch(&s, &session).await;
     let backup = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(backup.path().join("blobs")).unwrap();
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    db.execute(
-        "VACUUM INTO ?",
-        [backup.path().join("sync.db").to_str().unwrap()],
-    )
-    .unwrap();
-    drop(db);
+    let target = backup.path().join("sync.db");
+    open_db(s.db_path())
+        .batch_execute(&format!("VACUUM INTO '{}'", target.display()))
+        .unwrap();
     let bdir = backup.path().to_str().unwrap();
     assert!(!s.admin(&["restore", bdir]).status.success());
     s.stop();
@@ -444,7 +438,6 @@ async fn stored_row_with_an_unknown_type_is_sent_unchanged() {
     let s = start();
     let mut a = s.ws(&s.pair("a").await).await;
     assert_eq!(a.request(index_put("1", index_entry("a"))).await["t"], "ack");
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    db.execute("UPDATE files SET type = 'folder'", []).unwrap();
+    open_db(s.db_path()).batch_execute("UPDATE files SET type = 'folder'").unwrap();
     assert_eq!(a.index_pull().await["entries"][0]["type"], "folder");
 }

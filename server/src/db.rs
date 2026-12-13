@@ -4,25 +4,76 @@ use obsink_protocol::frames::{
     AuditDevice, AuditKind, AuditRow, Entry, EntryType, RowKind, VersionInfo,
 };
 use obsink_protocol::ids::FileType;
-use rusqlite::{Connection, OptionalExtension, params};
+use diesel::connection::SimpleConnection;
+use diesel::dsl::{count_star, max};
+use diesel::prelude::*;
+use diesel::sql_types::{Binary, Text};
+use diesel::sqlite::SqliteConnection;
+use diesel::upsert::excluded;
+use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-#[allow(clippy::min_ident_chars)]
-pub struct Db(Mutex<Connection>);
+mod schema;
+use schema::{audit, blob_history, blobs, devices, docseq, files, pairing, snapshots, updates, vault};
 
-fn doc_seq(connection: &Connection, doc: &str) -> i64 {
-    connection.query_row(
-        "SELECT seq FROM docseq WHERE doc_id = ?",
-        params![doc],
-        |row| row.get(0),
-    )
-    .optional()
-    .unwrap()
-    .unwrap_or(0)
+const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+#[diesel::declare_sql_function]
+extern "SQL" {
+    fn length(data: Binary) -> diesel::sql_types::BigInt;
 }
 
+#[allow(clippy::min_ident_chars)]
+pub struct Db(Mutex<SqliteConnection>);
+
+/// Diesel's `transaction` leaves the transaction open on a panic. This one rolls it back.
+fn transaction<T, E: From<diesel::result::Error>>(
+    connection: &mut SqliteConnection,
+    work: impl FnOnce(&mut SqliteConnection) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut panic = None;
+    let outcome = connection.transaction(|transaction| {
+        catch_unwind(AssertUnwindSafe(|| work(transaction))).unwrap_or_else(|payload| {
+            panic = Some(payload);
+            Err(diesel::result::Error::RollbackTransaction.into())
+        })
+    });
+    if let Some(payload) = panic {
+        resume_unwind(payload);
+    }
+    outcome
+}
+
+fn doc_seq(connection: &mut SqliteConnection, doc: &str) -> QueryResult<i64> {
+    Ok(docseq::table
+        .filter(docseq::doc_id.eq(doc))
+        .select(docseq::seq)
+        .first(connection)
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn max_rev(connection: &mut SqliteConnection) -> QueryResult<i64> {
+    Ok(files::table
+        .select(max(files::rev))
+        .first::<Option<i64>>(connection)?
+        .unwrap_or(0))
+}
+
+fn blob_known(connection: &mut SqliteConnection, content_hash: &str) -> QueryResult<Option<i64>> {
+    blobs::table
+        .filter(blobs::hash.eq(content_hash))
+        .select(blobs::size)
+        .first(connection)
+        .optional()
+}
+
+#[derive(Queryable)]
 pub struct BlobVersion {
     pub rev: i64,
     pub blob: String,
@@ -44,26 +95,93 @@ pub enum PutError {
     Invalid(&'static str),
 }
 
+#[derive(Queryable)]
+pub struct DeviceRow {
+    pub id: String,
+    pub name: String,
+    pub created: i64,
+    pub method: String,
+}
+
+#[derive(Debug, PartialEq, Queryable)]
+pub struct Snapshot {
+    pub upto: i64,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Queryable)]
+pub struct Update {
+    pub seq: i64,
+    pub data: Vec<u8>,
+}
+
 pub struct PullResult {
-    pub snapshot: Option<(i64, Vec<u8>)>,
-    pub updates: Vec<(i64, Vec<u8>)>,
+    pub snapshot: Option<Snapshot>,
+    pub updates: Vec<Update>,
     pub seq: i64,
 }
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL, pubkey TEXT, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS pairing(code_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS vault(k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS docseq(doc_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS updates(doc_id TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(doc_id, seq)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS snapshots(doc_id TEXT NOT NULL, upto INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(doc_id, upto)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY, type TEXT NOT NULL, path_key TEXT NOT NULL, meta TEXT NOT NULL, blob TEXT, deleted INTEGER NOT NULL, rev INTEGER NOT NULL UNIQUE);
-CREATE UNIQUE INDEX IF NOT EXISTS files_live_path ON files(path_key) WHERE deleted = 0;
-CREATE TABLE IF NOT EXISTS blob_history(file TEXT NOT NULL, rev INTEGER NOT NULL, blob TEXT NOT NULL, meta TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(file, rev));
-CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created INTEGER NOT NULL, unref_since INTEGER);
-CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, device TEXT NOT NULL, kind TEXT NOT NULL, doc TEXT, seq INTEGER, size INTEGER, payload BLOB);
-CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
-";
+/// Why `index_put` rolls its transaction back.
+enum TxError {
+    Put(PutError),
+    Sql(diesel::result::Error),
+}
+
+impl From<diesel::result::Error> for TxError {
+    fn from(error: diesel::result::Error) -> Self {
+        TxError::Sql(error)
+    }
+}
+
+impl From<PutError> for TxError {
+    fn from(error: PutError) -> Self {
+        TxError::Put(error)
+    }
+}
+
+#[derive(Queryable)]
+struct AuditRecord {
+    id: i64,
+    time: i64,
+    device: String,
+    kind: String,
+    doc: Option<String>,
+    seq: Option<i64>,
+    size: Option<i64>,
+    payload: Option<Vec<u8>>,
+}
+
+#[derive(Queryable)]
+struct FileRecord {
+    file: String,
+    kind: String,
+    path_key: String,
+    meta: String,
+    blob: Option<String>,
+    deleted: bool,
+    rev: i64,
+}
+
+/// The stored entry that `index_put` replaces.
+#[derive(Queryable)]
+struct Existing {
+    kind: String,
+    blob: Option<String>,
+}
+
+#[derive(Queryable)]
+struct BlobRow {
+    hash: String,
+    unref_since: Option<i64>,
+    created: i64,
+}
+
+#[derive(Queryable)]
+struct SnapshotSize {
+    upto: i64,
+    created: i64,
+    size: i64,
+}
 
 fn random_epoch() -> String {
     hex::encode(rand::random::<[u8; 8]>())
@@ -71,143 +189,150 @@ fn random_epoch() -> String {
 
 impl Db {
     pub fn epoch(&self) -> String {
-        self.c()
-            .query_row("SELECT v FROM vault WHERE k = 'epoch'", [], |row| row.get(0))
+        vault::table
+            .filter(vault::key.eq("epoch"))
+            .select(vault::value)
+            .first(&mut *self.c())
             .unwrap()
     }
 
     pub fn new_epoch(&self) -> String {
         let epoch = random_epoch();
-        self.c()
-            .execute(
-                "INSERT INTO vault VALUES('epoch', ?1) ON CONFLICT(k) DO UPDATE SET v = ?1",
-                params![epoch],
-            )
+        diesel::insert_into(vault::table)
+            .values((vault::key.eq("epoch"), vault::value.eq(&epoch)))
+            .on_conflict(vault::key)
+            .do_update()
+            .set(vault::value.eq(&epoch))
+            .execute(&mut *self.c())
             .unwrap();
         epoch
     }
 
-    pub fn open(path: &Path) -> rusqlite::Result<Db> {
-        let connection = Connection::open(path)?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
-        connection.execute_batch(SCHEMA)?;
-        if connection.prepare("SELECT revoked FROM devices").is_err() {
-            connection.execute("ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0", [])?;
-        }
-        connection.execute(
-            "INSERT OR IGNORE INTO vault VALUES('epoch', ?)",
-            params![random_epoch()],
+    pub fn open(path: &Path) -> Result<Db, Error> {
+        let url = path.to_str().ok_or("database path is not UTF-8")?;
+        let mut connection = SqliteConnection::establish(url)?;
+        connection.batch_execute(
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
+        // The write lock stops a second process from running the same migration.
+        connection.immediate_transaction::<_, Error, _>(|transaction| {
+            transaction.run_pending_migrations(MIGRATIONS)?;
+            Ok(())
+        })?;
+        diesel::insert_or_ignore_into(vault::table)
+            .values((vault::key.eq("epoch"), vault::value.eq(random_epoch())))
+            .execute(&mut connection)?;
         Ok(Db(Mutex::new(connection)))
     }
 
-    pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
+    pub fn backup_to(&self, dest: &Path) -> Result<(), Error> {
         let file = dest.join("sync.db");
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_file(dest.join("sync.db-wal"));
         let _ = std::fs::remove_file(dest.join("sync.db-shm"));
-        self.c()
-            .execute("VACUUM INTO ?", params![file.to_string_lossy()])?;
-        std::fs::File::open(&file)
-            .and_then(|handle| handle.sync_all())
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+        diesel::sql_query("VACUUM INTO ?")
+            .bind::<Text, _>(file.to_string_lossy())
+            .execute(&mut *self.c())?;
+        std::fs::File::open(&file)?.sync_all()?;
+        Ok(())
     }
 
     #[allow(clippy::min_ident_chars)]
-    fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
+    fn c(&self) -> std::sync::MutexGuard<'_, SqliteConnection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn create_pairing(&self, code_hash: &str, expires: i64) {
-        self.c()
-            .execute(
-                "INSERT OR REPLACE INTO pairing VALUES(?,?)",
-                params![code_hash, expires],
-            )
+        diesel::replace_into(pairing::table)
+            .values((pairing::code_hash.eq(code_hash), pairing::expires.eq(expires)))
+            .execute(&mut *self.c())
             .unwrap();
     }
 
     pub fn consume_pairing(&self, code_hash: &str, now: i64) -> bool {
-        let connection = self.c();
-        connection.execute("DELETE FROM pairing WHERE expires < ?", params![now])
+        let connection = &mut *self.c();
+        diesel::delete(pairing::table.filter(pairing::expires.lt(now)))
+            .execute(connection)
             .unwrap();
-        connection.execute(
-            "DELETE FROM pairing WHERE code_hash = ?",
-            params![code_hash],
-        )
-        .unwrap()
+        diesel::delete(pairing::table.filter(pairing::code_hash.eq(code_hash)))
+            .execute(connection)
+            .unwrap()
             == 1
     }
 
     pub fn add_device(&self, id: &str, name: &str, pubkey: &str, now: i64) {
-        self.c()
-            .execute(
-                "INSERT INTO devices(id, name, method, pubkey, created) VALUES(?,?,'device_key',?,?)",
-                params![id, name, pubkey, now],
-            )
+        diesel::insert_into(devices::table)
+            .values((
+                devices::id.eq(id),
+                devices::name.eq(name),
+                devices::method.eq("device_key"),
+                devices::pubkey.eq(pubkey),
+                devices::created.eq(now),
+            ))
+            .execute(&mut *self.c())
             .unwrap();
     }
 
     /// Returns false for a revoked device.
     pub fn upsert_oidc_device(&self, id: &str, name: &str, now: i64) -> bool {
-        self.c()
-            .execute(
-                "INSERT INTO devices(id, name, method, created) VALUES(?,?,'oidc',?) ON CONFLICT(id) DO UPDATE SET name = excluded.name WHERE revoked = 0",
-                params![id, name, now],
-            )
+        let upsert = diesel::insert_into(devices::table)
+            .values((
+                devices::id.eq(id),
+                devices::name.eq(name),
+                devices::method.eq("oidc"),
+                devices::created.eq(now),
+            ))
+            .on_conflict(devices::id)
+            .do_update()
+            .set(devices::name.eq(excluded(devices::name)));
+        diesel::query_dsl::methods::FilterDsl::filter(upsert, devices::revoked.eq(false))
+            .execute(&mut *self.c())
             .unwrap()
             == 1
     }
 
     pub fn device_pubkey(&self, id: &str) -> Option<String> {
-        self.c()
-            .query_row(
-                "SELECT pubkey FROM devices WHERE id = ? AND revoked = 0",
-                params![id],
-                |row| row.get(0),
-            )
+        devices::table
+            .filter(devices::id.eq(id).and(devices::revoked.eq(false)))
+            .select(devices::pubkey)
+            .first::<Option<String>>(&mut *self.c())
             .optional()
             .unwrap()
             .flatten()
     }
 
     pub fn device_exists(&self, id: &str) -> bool {
-        self.c()
-            .query_row(
-                "SELECT 1 FROM devices WHERE id = ? AND revoked = 0",
-                params![id],
-                |_| Ok(()),
-            )
+        devices::table
+            .filter(devices::id.eq(id).and(devices::revoked.eq(false)))
+            .select(devices::id)
+            .first::<String>(&mut *self.c())
             .optional()
             .unwrap()
             .is_some()
     }
 
-    /// Returns (id, name, created, method) for each device.
-    pub fn list_devices(&self) -> Vec<(String, String, i64, String)> {
-        let connection = self.c();
-        let mut stmt = connection
-            .prepare("SELECT id, name, created, method FROM devices WHERE revoked = 0 ORDER BY created, id")
-            .unwrap();
-        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+    pub fn list_devices(&self) -> Vec<DeviceRow> {
+        devices::table
+            .filter(devices::revoked.eq(false))
+            .order((devices::created, devices::id))
+            .select((devices::id, devices::name, devices::created, devices::method))
+            .load(&mut *self.c())
             .unwrap()
-            .map(|row| row.unwrap())
-            .collect()
     }
 
     pub fn revoke_device(&self, id: &str) -> bool {
-        self.c()
-            .execute("UPDATE devices SET revoked = 1 WHERE id = ? AND revoked = 0", params![id])
+        diesel::update(devices::table.filter(devices::id.eq(id).and(devices::revoked.eq(false))))
+            .set(devices::revoked.eq(true))
+            .execute(&mut *self.c())
             .unwrap()
             == 1
     }
 
     pub fn device_name(&self, id: &str) -> Option<String> {
-        self.c()
-            .query_row("SELECT name FROM devices WHERE id = ?", params![id], |row| {
-                row.get(0)
-            })
+        devices::table
+            .filter(devices::id.eq(id))
+            .select(devices::name)
+            .first(&mut *self.c())
             .optional()
             .unwrap()
     }
@@ -223,69 +348,75 @@ impl Db {
         size: Option<i64>,
         payload: Option<&[u8]>,
     ) {
-        self.c()
-            .execute(
-                "INSERT INTO audit(time, device, kind, doc, seq, size, payload) VALUES(?,?,?,?,?,?,?)",
-                params![now, device, kind.as_str(), doc, seq, size, payload],
-            )
+        diesel::insert_into(audit::table)
+            .values((
+                audit::time.eq(now),
+                audit::device.eq(device),
+                audit::kind.eq(kind.as_str()),
+                audit::doc.eq(doc),
+                audit::seq.eq(seq),
+                audit::size.eq(size),
+                audit::payload.eq(payload),
+            ))
+            .execute(&mut *self.c())
             .unwrap();
     }
 
     /// Deletes rows older than `retention_secs` and all but the newest `max_rows`.
     pub fn audit_prune(&self, now: i64, retention_secs: i64, max_rows: i64) -> usize {
-        let connection = self.c();
-        let old = connection
-            .execute(
-                "DELETE FROM audit WHERE time < ?",
-                params![now - retention_secs],
-            )
+        let connection = &mut *self.c();
+        let old = diesel::delete(audit::table.filter(audit::time.lt(now - retention_secs)))
+            .execute(connection)
             .unwrap();
-        let over = connection
-            .execute(
-                "DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?",
-                params![max_rows.max(1)],
-            )
+        let newest: Option<i64> = audit::table
+            .select(max(audit::id))
+            .first(connection)
             .unwrap();
+        let over = newest.map_or(0, |newest| {
+            diesel::delete(audit::table.filter(audit::id.le(newest - max_rows.max(1))))
+                .execute(connection)
+                .unwrap()
+        });
         old + over
     }
 
     /// Returns the newest `limit` rows with `id > after`, oldest first.
     pub fn audit_since(&self, after: i64, since_time: i64, limit: i64) -> Vec<AuditRow> {
-        let connection = self.c();
-        let mut stmt = connection
-            .prepare(
-                "SELECT id, time, device, kind, doc, seq, size, payload FROM (SELECT * FROM audit WHERE id > ? AND time >= ? ORDER BY id DESC LIMIT ?) ORDER BY id",
-            )
+        let rows: Vec<AuditRecord> = audit::table
+            .filter(audit::id.gt(after).and(audit::time.ge(since_time)))
+            .order(audit::id.desc())
+            .limit(limit)
+            .load(&mut *self.c())
             .unwrap();
-        stmt.query_map(params![after, since_time, limit], |row| {
-            let payload: Option<Vec<u8>> = row.get(7)?;
-            Ok(AuditRow {
-                id: row.get(0)?,
-                time: row.get(1)?,
-                device: row.get(2)?,
-                kind: row_kind(row.get(3)?),
-                doc: row.get(4)?,
-                seq: row.get(5)?,
-                size: row.get(6)?,
-                payload: payload.map(|path| B64.encode(path)),
+        rows.into_iter()
+            .rev()
+            .map(|record| AuditRow {
+                id: record.id,
+                time: record.time,
+                device: record.device,
+                kind: row_kind(record.kind),
+                doc: record.doc,
+                seq: record.seq,
+                size: record.size,
+                payload: record.payload.map(|path| B64.encode(path)),
             })
-        })
-        .unwrap()
-        .map(|row| row.unwrap())
-        .collect()
+            .collect()
     }
 
     pub fn audit_devices(&self) -> Vec<AuditDevice> {
         self.list_devices()
             .into_iter()
-            .map(|(id, name, _, _)| AuditDevice { id, name })
+            .map(|device| AuditDevice { id: device.id, name: device.name })
             .collect()
     }
 
     pub fn vault_get(&self) -> Option<Vault> {
-        let connection = self.c();
-        let get = |key: &str| -> Option<String> {
-            connection.query_row("SELECT v FROM vault WHERE k = ?", params![key], |row| row.get(0))
+        let connection = &mut *self.c();
+        let mut get = |key: &str| -> Option<String> {
+            vault::table
+                .filter(vault::key.eq(key))
+                .select(vault::value)
+                .first(connection)
                 .optional()
                 .unwrap()
         };
@@ -297,74 +428,70 @@ impl Db {
     }
 
     pub fn vault_init(&self, value: &Vault) -> bool {
-        let mut connection = self.c();
-        let transaction = connection.transaction().unwrap();
-        let exists: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM vault WHERE k = 'salt'", [], |row| {
-                row.get(0)
+        transaction(&mut self.c(), |transaction| {
+                let exists: i64 = vault::table
+                    .filter(vault::key.eq("salt"))
+                    .select(count_star())
+                    .first(transaction)?;
+                if exists > 0 {
+                    return Ok(false);
+                }
+                for (setting_name, setting_value) in [
+                    ("salt", &value.salt),
+                    ("kdf", &value.kdf),
+                    ("key_check", &value.key_check),
+                ] {
+                    diesel::insert_into(vault::table)
+                        .values((vault::key.eq(setting_name), vault::value.eq(setting_value)))
+                        .execute(transaction)?;
+                }
+                QueryResult::Ok(true)
             })
-            .unwrap();
-        if exists > 0 {
-            return false;
-        }
-        for (setting_name, setting_value) in [
-            ("salt", &value.salt),
-            ("kdf", &value.kdf),
-            ("key_check", &value.key_check),
-        ] {
-            transaction.execute("INSERT INTO vault VALUES(?,?)", params![setting_name, setting_value])
-                .unwrap();
-        }
-        transaction.commit().unwrap();
-        true
+            .unwrap()
     }
 
     pub fn push_update(&self, doc: &str, data: &[u8], now: i64) -> i64 {
-        let mut connection = self.c();
-        let transaction = connection.transaction().unwrap();
-        let seq = doc_seq(&transaction, doc) + 1;
-        transaction.execute(
-            "INSERT OR REPLACE INTO docseq VALUES(?,?)",
-            params![doc, seq],
-        )
-        .unwrap();
-        transaction.execute(
-            "INSERT INTO updates VALUES(?,?,?,?)",
-            params![doc, seq, data, now],
-        )
-        .unwrap();
-        transaction.commit().unwrap();
-        seq
+        transaction(&mut self.c(), |transaction| {
+                let seq = doc_seq(transaction, doc)? + 1;
+                diesel::replace_into(docseq::table)
+                    .values((docseq::doc_id.eq(doc), docseq::seq.eq(seq)))
+                    .execute(transaction)?;
+                diesel::insert_into(updates::table)
+                    .values((
+                        updates::doc_id.eq(doc),
+                        updates::seq.eq(seq),
+                        updates::data.eq(data),
+                        updates::created.eq(now),
+                    ))
+                    .execute(transaction)?;
+                QueryResult::Ok(seq)
+            })
+            .unwrap()
     }
 
     pub fn pull(&self, doc: &str, after: i64) -> PullResult {
-        let mut connection = self.c();
-        let transaction = connection.transaction().unwrap();
-        let seq = doc_seq(&transaction, doc);
-        let snap: Option<(i64, Vec<u8>)> = transaction
-            .query_row(
-                "SELECT upto, data FROM snapshots WHERE doc_id = ? ORDER BY upto DESC LIMIT 1",
-                params![doc],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .unwrap();
-        let snapshot = snap.filter(|(upto, _)| after < *upto);
-        let from = snapshot.as_ref().map(|chosen| chosen.0).unwrap_or(after).max(after);
-        let mut stmt = transaction
-            .prepare("SELECT seq, data FROM updates WHERE doc_id = ? AND seq > ? ORDER BY seq")
-            .unwrap();
-        let updates = stmt
-            .query_map(params![doc, from], |row| Ok((row.get(0)?, row.get(1)?)))
+        transaction(&mut self.c(), |transaction| {
+                let seq = doc_seq(transaction, doc)?;
+                let snap: Option<Snapshot> = snapshots::table
+                    .filter(snapshots::doc_id.eq(doc))
+                    .order(snapshots::upto.desc())
+                    .select((snapshots::upto, snapshots::data))
+                    .first(transaction)
+                    .optional()?;
+                let snapshot = snap.filter(|snap| after < snap.upto);
+                let from = snapshot.as_ref().map(|chosen| chosen.upto).unwrap_or(after).max(after);
+                let updates = updates::table
+                    .filter(updates::doc_id.eq(doc).and(updates::seq.gt(from)))
+                    .order(updates::seq)
+                    .select((updates::seq, updates::data))
+                    .load(transaction)?;
+                QueryResult::Ok(PullResult {
+                    snapshot,
+                    updates,
+                    seq,
+                })
+            })
             .unwrap()
-            .map(|row| row.unwrap())
-            .collect();
-        drop(stmt);
-        PullResult {
-            snapshot,
-            updates,
-            seq,
-        }
     }
 
     pub fn put_snapshot(
@@ -375,227 +502,223 @@ impl Db {
         now: i64,
         retention: i64,
     ) -> Result<(), &'static str> {
-        let mut connection = self.c();
-        let transaction = connection.transaction().unwrap();
-        let cur = doc_seq(&transaction, doc);
-        if upto < 1 || upto > cur {
-            return Err("snapshot beyond log");
-        }
-        let latest: i64 = transaction
-            .query_row(
-                "SELECT COALESCE(MAX(upto), 0) FROM snapshots WHERE doc_id = ?",
-                params![doc],
-                |row| row.get(0),
-            )
-            .unwrap();
-        if upto <= latest {
-            return Ok(());
-        }
-        transaction.execute(
-            "INSERT INTO snapshots VALUES(?,?,?,?)",
-            params![doc, upto, data, now],
-        )
-        .unwrap();
-        transaction.execute(
-            "DELETE FROM updates WHERE doc_id = ? AND seq <= ?",
-            params![doc, upto],
-        )
-        .unwrap();
-        transaction.execute(
-            "DELETE FROM snapshots WHERE doc_id = ?1 AND upto NOT IN (SELECT upto FROM snapshots WHERE doc_id = ?1 ORDER BY upto DESC LIMIT ?2)",
-            params![doc, retention.max(1)],
-        )
-        .unwrap();
-        transaction.commit().unwrap();
-        Ok(())
+        transaction(&mut self.c(), |transaction| {
+                if upto < 1 || upto > doc_seq(transaction, doc)? {
+                    return Ok(Err("snapshot beyond log"));
+                }
+                let latest: Option<i64> = snapshots::table
+                    .filter(snapshots::doc_id.eq(doc))
+                    .select(max(snapshots::upto))
+                    .first(transaction)?;
+                if upto <= latest.unwrap_or(0) {
+                    return Ok(Ok(()));
+                }
+                diesel::insert_into(snapshots::table)
+                    .values((
+                        snapshots::doc_id.eq(doc),
+                        snapshots::upto.eq(upto),
+                        snapshots::data.eq(data),
+                        snapshots::created.eq(now),
+                    ))
+                    .execute(transaction)?;
+                diesel::delete(updates::table.filter(updates::doc_id.eq(doc).and(updates::seq.le(upto))))
+                    .execute(transaction)?;
+                let kept: Vec<i64> = snapshots::table
+                    .filter(snapshots::doc_id.eq(doc))
+                    .order(snapshots::upto.desc())
+                    .limit(retention.max(1))
+                    .select(snapshots::upto)
+                    .load(transaction)?;
+                diesel::delete(
+                    snapshots::table
+                        .filter(snapshots::doc_id.eq(doc).and(snapshots::upto.ne_all(kept))),
+                )
+                .execute(transaction)?;
+                QueryResult::Ok(Ok(()))
+            })
+            .unwrap()
     }
 
     pub fn list_versions(&self, doc: &str) -> Vec<VersionInfo> {
-        let connection = self.c();
-        let mut stmt = connection
-            .prepare(
-                "SELECT upto, created, length(data) FROM snapshots WHERE doc_id = ? ORDER BY upto",
-            )
+        let rows: Vec<SnapshotSize> = snapshots::table
+            .filter(snapshots::doc_id.eq(doc))
+            .order(snapshots::upto)
+            .select((snapshots::upto, snapshots::created, length(snapshots::data)))
+            .load(&mut *self.c())
             .unwrap();
-        stmt.query_map(params![doc], |row| {
-            Ok(VersionInfo {
-                upto: row.get(0)?,
-                created: row.get(1)?,
-                size: row.get(2)?,
-            })
-        })
-        .unwrap()
-        .map(|row| row.unwrap())
-        .collect()
+        rows.into_iter()
+            .map(|SnapshotSize { upto, created, size }| VersionInfo { upto, created, size })
+            .collect()
     }
 
     pub fn get_snapshot(&self, doc: &str, upto: i64) -> Option<Vec<u8>> {
-        self.c()
-            .query_row(
-                "SELECT data FROM snapshots WHERE doc_id = ? AND upto = ?",
-                params![doc, upto],
-                |row| row.get(0),
-            )
+        snapshots::table
+            .filter(snapshots::doc_id.eq(doc).and(snapshots::upto.eq(upto)))
+            .select(snapshots::data)
+            .first(&mut *self.c())
             .optional()
             .unwrap()
     }
 
     pub fn index_rev(&self) -> i64 {
-        self.c()
-            .query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |row| row.get(0))
-            .unwrap()
+        max_rev(&mut self.c()).unwrap()
     }
 
     pub fn index_put(&self, entry: &Entry, now: i64) -> Result<Entry, PutError> {
-        let mut connection = self.c();
-        let transaction = connection.transaction().unwrap();
-        let existing: Option<(String, Option<String>)> = transaction
-            .query_row(
-                "SELECT type, blob FROM files WHERE file = ?",
-                params![entry.file],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .unwrap();
-        let existing_kind = existing.as_ref().and_then(|(kind, _)| FileType::parse(kind));
-        check_index_entry(&transaction, entry, existing_kind)?;
-        let rev: i64 = transaction
-            .query_row("SELECT COALESCE(MAX(rev), 0) + 1 FROM files", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        transaction.execute(
-            "INSERT INTO files VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(file) DO UPDATE SET type=?2, path_key=?3, meta=?4, blob=?5, deleted=?6, rev=?7",
-            params![entry.file, entry.kind.as_str(), entry.path_key, entry.meta, entry.blob, entry.deleted as i64, rev],
-        )
-        .unwrap();
-        if let Some(content_hash) = &entry.blob {
-            let old = existing.and_then(|(_, existing_blob)| existing_blob);
-            if old.as_ref() != Some(content_hash) {
-                transaction.execute(
-                    "INSERT INTO blob_history VALUES(?1,?2,?3,?4,?5)",
-                    params![entry.file, rev, content_hash, entry.meta, now],
-                )
-                .unwrap();
+        let stored = transaction::<_, TxError>(&mut self.c(), |transaction| {
+            let existing: Option<Existing> = files::table
+                .filter(files::file.eq(&entry.file))
+                .select((files::kind, files::blob))
+                .first(transaction)
+                .optional()?;
+            let existing_kind = existing.as_ref().and_then(|stored| FileType::parse(&stored.kind));
+            check_index_entry(transaction, entry, existing_kind)?;
+            let rev = max_rev(transaction)? + 1;
+            let values = (
+                files::kind.eq(entry.kind.as_str()),
+                files::path_key.eq(&entry.path_key),
+                files::meta.eq(&entry.meta),
+                files::blob.eq(&entry.blob),
+                files::deleted.eq(entry.deleted),
+                files::rev.eq(rev),
+            );
+            diesel::insert_into(files::table)
+                .values((files::file.eq(&entry.file), values))
+                .on_conflict(files::file)
+                .do_update()
+                .set(values)
+                .execute(transaction)?;
+            if let Some(content_hash) = &entry.blob {
+                let old = existing.and_then(|stored| stored.blob);
+                if old.as_ref() != Some(content_hash) {
+                    diesel::insert_into(blob_history::table)
+                        .values((
+                            blob_history::file.eq(&entry.file),
+                            blob_history::rev.eq(rev),
+                            blob_history::blob.eq(content_hash),
+                            blob_history::meta.eq(&entry.meta),
+                            blob_history::created.eq(now),
+                        ))
+                        .execute(transaction)?;
+                }
             }
+            Ok(rev)
+        });
+        match stored {
+            Ok(rev) => {
+                let mut out = entry.clone();
+                out.rev = Some(rev);
+                Ok(out)
+            }
+            Err(TxError::Put(error)) => Err(error),
+            Err(TxError::Sql(error)) => panic!("index_put: {error}"),
         }
-        transaction.commit().unwrap();
-        let mut out = entry.clone();
-        out.rev = Some(rev);
-        Ok(out)
     }
 
     pub fn index_since(&self, after: i64) -> (i64, Vec<Entry>) {
-        let connection = self.c();
-        let mut stmt = connection
-            .prepare("SELECT file, type, path_key, meta, blob, deleted, rev FROM files WHERE rev > ? ORDER BY rev")
+        let connection = &mut *self.c();
+        let rows: Vec<FileRecord> = files::table
+            .filter(files::rev.gt(after))
+            .order(files::rev)
+            .load(connection)
             .unwrap();
-        let entries: Vec<Entry> = stmt
-            .query_map(params![after], |row| {
-                Ok(Entry {
-                    file: row.get(0)?,
-                    kind: entry_type(row.get(1)?),
-                    path_key: row.get(2)?,
-                    meta: row.get(3)?,
-                    blob: row.get(4)?,
-                    deleted: row.get::<_, i64>(5)? != 0,
-                    rev: Some(row.get(6)?),
-                })
+        let entries: Vec<Entry> = rows
+            .into_iter()
+            .map(|record| Entry {
+                file: record.file,
+                kind: entry_type(record.kind),
+                path_key: record.path_key,
+                meta: record.meta,
+                blob: record.blob,
+                deleted: record.deleted,
+                rev: Some(record.rev),
             })
-            .unwrap()
-            .map(|row| row.unwrap())
             .collect();
-        let rev = entries.last().and_then(|entry| entry.rev).unwrap_or_else(|| {
-            connection.query_row("SELECT COALESCE(MAX(rev), 0) FROM files", [], |row| row.get(0))
-                .unwrap()
-        });
+        let rev = entries
+            .last()
+            .and_then(|entry| entry.rev)
+            .unwrap_or_else(|| max_rev(connection).unwrap());
         (rev, entries)
     }
 
     pub fn record_blob(&self, content_hash: &str, size: i64, now: i64) {
-        self.c()
-            .execute(
-                "INSERT INTO blobs VALUES(?,?,?,NULL) ON CONFLICT(hash) DO UPDATE SET unref_since = NULL",
-                params![content_hash, size, now],
-            )
+        diesel::insert_into(blobs::table)
+            .values((
+                blobs::hash.eq(content_hash),
+                blobs::size.eq(size),
+                blobs::created.eq(now),
+            ))
+            .on_conflict(blobs::hash)
+            .do_update()
+            .set(blobs::unref_since.eq(None::<i64>))
+            .execute(&mut *self.c())
             .unwrap();
     }
 
     pub fn blob_size(&self, content_hash: &str) -> Option<i64> {
-        self.c()
-            .query_row(
-                "SELECT size FROM blobs WHERE hash = ?",
-                params![content_hash],
-                |row| row.get(0),
-            )
-            .ok()
+        blob_known(&mut self.c(), content_hash).ok().flatten()
     }
 
     pub fn blob_versions(&self, file: &str) -> Vec<BlobVersion> {
-        let connection = self.c();
-        let mut stmt = connection
-            .prepare("SELECT h.rev, h.blob, h.meta, h.created, b.size FROM blob_history h JOIN blobs b ON b.hash = h.blob WHERE h.file = ? ORDER BY h.rev DESC")
-            .unwrap();
-        stmt.query_map(params![file], |row| {
-            Ok(BlobVersion {
-                rev: row.get(0)?,
-                blob: row.get(1)?,
-                meta: row.get(2)?,
-                created: row.get(3)?,
-                size: row.get(4)?,
-            })
-        })
-        .unwrap()
-        .map(|row| row.unwrap())
-        .collect()
+        blob_history::table
+            .inner_join(blobs::table.on(blobs::hash.eq(blob_history::blob)))
+            .filter(blob_history::file.eq(file))
+            .order(blob_history::rev.desc())
+            .select((
+                blob_history::rev,
+                blob_history::blob,
+                blob_history::meta,
+                blob_history::created,
+                blobs::size,
+            ))
+            .load(&mut *self.c())
+            .unwrap()
     }
 
     pub fn forget_blobs(&self, hashes: &[String]) {
-        let connection = self.c();
+        let connection = &mut *self.c();
         for content_hash in hashes {
-            connection.execute("DELETE FROM blobs WHERE hash = ?", params![content_hash])
+            diesel::delete(blobs::table.filter(blobs::hash.eq(content_hash)))
+                .execute(connection)
                 .unwrap();
-            connection.execute("DELETE FROM blob_history WHERE blob = ?", params![content_hash])
+            diesel::delete(blob_history::table.filter(blob_history::blob.eq(content_hash)))
+                .execute(connection)
                 .unwrap();
         }
     }
 
     pub fn gc_blobs(&self, now: i64, retention_secs: i64) -> Vec<String> {
-        let connection = self.c();
-        let referenced: HashSet<String> = connection
-            .prepare("SELECT blob FROM files WHERE deleted = 0 AND blob IS NOT NULL")
+        let connection = &mut *self.c();
+        let referenced: HashSet<String> = files::table
+            .filter(files::deleted.eq(false).and(files::blob.is_not_null()))
+            .select(files::blob)
+            .load::<Option<String>>(connection)
             .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(|row| row.unwrap())
+            .into_iter()
+            .flatten()
             .collect();
-        let all: Vec<(String, Option<i64>, i64)> = connection
-            .prepare("SELECT hash, unref_since, created FROM blobs")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .map(|row| row.unwrap())
-            .collect();
+        let all: Vec<BlobRow> = blobs::table
+            .select((blobs::hash, blobs::unref_since, blobs::created))
+            .load(connection)
+            .unwrap();
+        let mut set_unref = |content_hash: &str, since: Option<i64>| {
+            diesel::update(blobs::table.filter(blobs::hash.eq(content_hash)))
+                .set(blobs::unref_since.eq(since))
+                .execute(connection)
+                .unwrap();
+        };
         let mut dead = Vec::new();
-        for (content_hash, since, created) in all {
+        for BlobRow { hash: content_hash, unref_since: since, created } in all {
             let young = now - created < BLOB_GRACE_SECS;
             if referenced.contains(&content_hash) {
                 if since.is_some() {
-                    connection.execute(
-                        "UPDATE blobs SET unref_since = NULL WHERE hash = ?",
-                        params![content_hash],
-                    )
-                    .unwrap();
+                    set_unref(&content_hash, None);
                 }
                 continue;
             }
             match since {
                 None => {
-                    connection.execute(
-                        "UPDATE blobs SET unref_since = ? WHERE hash = ?",
-                        params![now, content_hash],
-                    )
-                    .unwrap();
+                    set_unref(&content_hash, Some(now));
                     if retention_secs <= 0 && !young {
                         dead.push(content_hash);
                     }
@@ -630,41 +753,32 @@ fn type_change_allowed(from: FileType, to: FileType) -> bool {
 
 /// Rejects an index entry whose type change is not allowed, whose blob is missing or whose path is taken.
 fn check_index_entry(
-    txn: &rusqlite::Transaction,
+    txn: &mut SqliteConnection,
     entry: &Entry,
     existing_kind: Option<FileType>,
-) -> Result<(), PutError> {
+) -> Result<(), TxError> {
     let allowed = |from| matches!(entry.kind, EntryType::Known(to) if type_change_allowed(from, to));
     if existing_kind.is_some_and(|from| !allowed(from)) {
-        return Err(PutError::Invalid("type is immutable"));
+        return Err(PutError::Invalid("type is immutable").into());
     }
     if let Some(content_hash) = &entry.blob {
-        let known: Option<i64> = txn
-            .query_row("SELECT size FROM blobs WHERE hash = ?", params![content_hash], |row| {
-                row.get(0)
-            })
-            .optional()
-            .unwrap();
-        if known.is_none() {
-            return Err(PutError::Invalid("blob not uploaded"));
+        if blob_known(txn, content_hash)?.is_none() {
+            return Err(PutError::Invalid("blob not uploaded").into());
         }
-        txn.execute(
-            "UPDATE blobs SET unref_since = NULL WHERE hash = ?",
-            params![content_hash],
-        )
-        .unwrap();
+        diesel::update(blobs::table.filter(blobs::hash.eq(content_hash)))
+            .set(blobs::unref_since.eq(None::<i64>))
+            .execute(txn)?;
     }
     if !entry.deleted {
-        let other: Option<String> = txn
-            .query_row(
-                "SELECT file FROM files WHERE path_key = ? AND deleted = 0 AND file != ?",
-                params![entry.path_key, entry.file],
-                |row| row.get(0),
-            )
-            .optional()
-            .unwrap();
+        let other: Option<String> = files::table
+            .filter(files::path_key.eq(&entry.path_key))
+            .filter(files::deleted.eq(false))
+            .filter(files::file.ne(&entry.file))
+            .select(files::file)
+            .first(txn)
+            .optional()?;
         if let Some(file) = other {
-            return Err(PutError::Conflict(file));
+            return Err(PutError::Conflict(file).into());
         }
     }
     Ok(())
@@ -743,14 +857,25 @@ mod tests {
         }
     }
 
+    #[derive(QueryableByName)]
+    struct Pragma {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        value: i64,
+    }
+
+    fn pragma(d: &Db, name: &str) -> i64 {
+        let column = if name == "busy_timeout" { "timeout" } else { name };
+        diesel::sql_query(format!("SELECT {column} AS value FROM pragma_{name}"))
+            .get_result::<Pragma>(&mut *d.c())
+            .unwrap()
+            .value
+    }
+
     #[test]
     fn open_uses_full_synchronous() {
         let d = db();
-        let v: i64 = d
-            .c()
-            .query_row("PRAGMA synchronous", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(pragma(&d, "synchronous"), 2);
+        assert_eq!(pragma(&d, "busy_timeout"), 5000);
     }
 
     #[test]
@@ -761,9 +886,9 @@ mod tests {
         }
         d.put_snapshot("doc", 3, b"snap", 0, 20).unwrap();
         let p = d.pull("doc", 0);
-        assert_eq!(p.snapshot.unwrap().0, 3);
+        assert_eq!(p.snapshot.unwrap().upto, 3);
         assert_eq!(
-            p.updates.iter().map(|u| u.0).collect::<Vec<_>>(),
+            p.updates.iter().map(|u| u.seq).collect::<Vec<_>>(),
             vec![4, 5]
         );
         assert_eq!(d.push_update("doc", &[9], 0), 6);
@@ -902,12 +1027,10 @@ mod tests {
         d.record_blob(&h, 1, 0);
         d.gc_blobs(10, 1000);
         let since = |d: &Db| -> Option<i64> {
-            d.c()
-                .query_row(
-                    "SELECT unref_since FROM blobs WHERE hash = ?",
-                    params![h],
-                    |r| r.get(0),
-                )
+            blobs::table
+                .filter(blobs::hash.eq(&h))
+                .select(blobs::unref_since)
+                .first(&mut *d.c())
                 .unwrap()
         };
         assert!(since(&d).is_some());
@@ -971,9 +1094,57 @@ mod tests {
     fn a_failed_write_does_not_break_later_requests() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("db")).unwrap();
-        db.c().execute("DROP TABLE pairing", []).unwrap();
+        db.c().batch_execute("DROP TABLE pairing").unwrap();
         let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| db.create_pairing("x", 1)));
         assert!(write.is_err());
         assert!(!db.device_exists("x"));
+    }
+
+    #[test]
+    fn a_failed_transaction_is_rolled_back() {
+        let d = db();
+        d.c().batch_execute("ALTER TABLE updates RENAME TO gone").unwrap();
+        let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.push_update("doc", b"x", 0)));
+        assert!(write.is_err());
+        d.c().batch_execute("ALTER TABLE gone RENAME TO updates").unwrap();
+        assert_eq!(d.push_update("doc", b"x", 0), 1);
+    }
+
+    #[test]
+    fn a_panic_in_a_transaction_is_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let first = Db::open(&path).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            transaction(&mut first.c(), |_| -> QueryResult<()> { panic!("boom") })
+        }));
+        assert!(panicked.is_err());
+        first.push_update("doc", b"x", 0);
+        assert_eq!(Db::open(&path).unwrap().pull("doc", 0).seq, 1);
+    }
+
+    #[test]
+    fn opens_a_database_made_by_rusqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.db");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/rusqlite.db")).unwrap();
+        let d = Db::open(&path).unwrap();
+        assert_eq!(d.epoch(), "aaaaaaaaaaaaaaaa");
+        assert_eq!(d.device_pubkey("dev1").as_deref(), Some("pubkey"));
+        let device = &d.list_devices()[0];
+        assert_eq!(
+            (device.id.as_str(), device.name.as_str(), device.created, device.method.as_str()),
+            ("dev1", "laptop", 10, "device_key")
+        );
+        assert_eq!(d.vault_get().unwrap().key_check, "check");
+        let pulled = d.pull("doc", 0);
+        assert_eq!(pulled.snapshot, Some(Snapshot { upto: 1, data: b"snap".to_vec() }));
+        assert_eq!(pulled.updates, [Update { seq: 2, data: b"two".to_vec() }]);
+        assert_eq!(d.list_versions("doc")[0].size, 4);
+        let (rev, entries) = d.index_since(0);
+        assert_eq!((rev, entries[0].deleted, entries[0].blob.clone()), (1, false, Some("1".repeat(64))));
+        assert_eq!(d.blob_versions(&"a".repeat(32))[0].size, 7);
+        assert_eq!(d.audit_since(0, 0, 10)[0].payload.as_deref(), Some("eA=="));
+        assert_eq!(d.push_update("doc", b"three", 7), 3);
     }
 }

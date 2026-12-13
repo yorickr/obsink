@@ -8,3 +8,4 @@ plugin/main.js
 data/
 /vault/
 docker/oidc.env
+!*/tests/fixtures/*.db

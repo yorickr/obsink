@@ -1,4 +1,9 @@
 #![allow(dead_code)]
+use diesel::connection::SimpleConnection;
+use diesel::prelude::*;
+use diesel::sql_query;
+use diesel::sql_types::BigInt;
+use diesel::sqlite::SqliteConnection;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
@@ -316,4 +321,21 @@ pub fn full_state(doc: &Doc) -> String {
         doc.transact()
             .encode_state_as_update_v1(&yrs::StateVector::default()),
     )
+}
+
+pub fn open_db(path: impl AsRef<std::path::Path>) -> SqliteConnection {
+    let mut db = SqliteConnection::establish(path.as_ref().to_str().unwrap()).unwrap();
+    db.batch_execute("PRAGMA busy_timeout = 5000").unwrap();
+    db
+}
+
+#[derive(QueryableByName)]
+struct IntRow {
+    #[diesel(sql_type = BigInt)]
+    value: i64,
+}
+
+/// Runs a query that returns one integer in the column `value`.
+pub fn int(db: &mut SqliteConnection, query: &str) -> i64 {
+    sql_query(query).get_result::<IntRow>(db).unwrap().value
 }

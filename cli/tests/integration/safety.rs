@@ -1,4 +1,5 @@
 use super::common::*;
+use diesel::connection::SimpleConnection;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -86,10 +87,7 @@ fn unlock_refuses_wiped_vault() {
     s.wipe_vault();
     assert_eq!(a.unlock_status().code(), Some(3));
     assert!(a.cfg.path().join("master.key").exists());
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    let n: i64 = db
-        .query_row("SELECT count(*) FROM vault", [], |r| r.get(0))
-        .unwrap();
+    let n = int(&mut open_db(s.db_path()), "SELECT count(*) AS value FROM vault");
     assert_eq!(n, 0, "no vault was created");
 }
 
@@ -222,12 +220,11 @@ fn interrupted_reannounce_is_finished_on_next_sync() {
     s.restore(&backup);
     s.restart();
 
-    let db = rusqlite::Connection::open(find_state_db(a.cfg.path()).expect("state.db")).unwrap();
-    db.execute("UPDATE files SET rev = 0", []).unwrap();
-    db.execute(
-        &format!("INSERT OR REPLACE INTO meta(key, value) VALUES('{}', '0')", obsink::keys::INDEX_REV),
-        [],
-    )
+    let mut db = open_db(find_state_db(a.cfg.path()).expect("state.db"));
+    db.batch_execute(&format!(
+        "UPDATE files SET rev = 0; INSERT OR REPLACE INTO meta(key, value) VALUES('{}', '0');",
+        obsink::keys::INDEX_REV
+    ))
     .unwrap();
     drop(db);
 
@@ -427,10 +424,7 @@ fn first_sync_removes_old_copy_of_moved_note() {
     assert_eq!(b.read("new.md").as_deref(), Some("moved text\n"));
     a.once();
     assert_eq!(a.files(), ["new.md"]);
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    let n: i64 = db
-        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
-        .unwrap();
+    let n = int(&mut open_db(s.db_path()), "SELECT count(*) AS value FROM files");
     assert_eq!(n, 1, "no upload");
 }
 
@@ -513,51 +507,29 @@ fn bad_update_keeps_seq_and_blocks_snapshot() {
     let a = Dev::new(&s, "A");
     a.write("n.md", "first\n");
     a.once();
-    let db = rusqlite::Connection::open(s.db_path()).unwrap();
-    let (doc, good): (String, i64) = db
-        .query_row("SELECT doc_id, seq FROM docseq", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .unwrap();
-    let bad = good + 1;
-    db.execute(
-        "INSERT INTO updates(doc_id, seq, data, created) VALUES(?1, ?2, ?3, 0)",
-        rusqlite::params![doc, bad, vec![7u8; 64]],
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE docseq SET seq=?1 WHERE doc_id=?2",
-        rusqlite::params![bad, doc],
-    )
+    let mut db = open_db(s.db_path());
+    let doc = texts(&mut db, "SELECT doc_id AS value FROM docseq").remove(0);
+    let bad = int(&mut db, "SELECT seq AS value FROM docseq") + 1;
+    db.batch_execute(&format!(
+        "INSERT INTO updates(doc_id, seq, data, created) VALUES('{doc}', {bad}, x'{}', 0);
+         UPDATE docseq SET seq = {bad} WHERE doc_id = '{doc}';",
+        "07".repeat(64)
+    ))
     .unwrap();
     a.write("n.md", "first\nsecond\n");
     a.once();
-    let top: i64 = db
-        .query_row(
-            "SELECT max(seq) FROM updates WHERE doc_id=?1",
-            [&doc],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let top = int(&mut db, &format!("SELECT max(seq) AS value FROM updates WHERE doc_id = '{doc}'"));
     assert!(top > bad, "a valid update follows the bad one");
 
     let b = Dev::new(&s, "B");
     b.once();
-    let st = rusqlite::Connection::open(find_state_db(b.cfg.path()).expect("state.db")).unwrap();
-    let seq: i64 = st
-        .query_row("SELECT seq FROM docs WHERE doc=?1", [&doc], |r| r.get(0))
-        .unwrap();
+    let mut st = open_db(find_state_db(b.cfg.path()).expect("state.db"));
+    let seq = int(&mut st, &format!("SELECT seq AS value FROM docs WHERE doc = '{doc}'"));
     assert!(
         seq < bad,
         "cursor {seq} must stay before the bad update {bad}"
     );
-    let snaps: i64 = db
-        .query_row(
-            "SELECT count(*) FROM snapshots WHERE doc_id=?1",
-            [&doc],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let snaps = int(&mut db, &format!("SELECT count(*) AS value FROM snapshots WHERE doc_id = '{doc}'"));
     assert_eq!(snaps, 0, "no snapshot for a broken doc");
 }
 

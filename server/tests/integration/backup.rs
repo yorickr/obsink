@@ -34,19 +34,11 @@ async fn backup_opens_and_matches() {
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 blobs copied"));
 
-    let db = rusqlite::Connection::open(dest.path().join("sync.db")).unwrap();
-    let ok: String = db
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(ok, "ok");
-    let files: i64 = db
-        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(files, 1);
-    let updates: i64 = db
-        .query_row("SELECT count(*) FROM updates", [], |r| r.get(0))
-        .unwrap();
-    assert!(updates >= 1);
+    let mut db = open_db(dest.path().join("sync.db"));
+    let intact = "SELECT integrity_check = 'ok' AS value FROM pragma_integrity_check";
+    assert_eq!(int(&mut db, intact), 1);
+    assert_eq!(int(&mut db, "SELECT count(*) AS value FROM files"), 1);
+    assert!(int(&mut db, "SELECT count(*) AS value FROM updates") >= 1);
     drop(db);
     assert_eq!(
         std::fs::read(dest.path().join("blobs").join(&hash)).unwrap(),
@@ -69,9 +61,6 @@ async fn backup_opens_and_matches() {
         std::fs::read(fresh.path().join("blobs").join(&hash)).unwrap(),
         body
     );
-    let db = rusqlite::Connection::open(fresh.path().join("sync.db")).unwrap();
-    let files: i64 = db
-        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(files, 1);
+    let mut db = open_db(fresh.path().join("sync.db"));
+    assert_eq!(int(&mut db, "SELECT count(*) AS value FROM files"), 1);
 }
