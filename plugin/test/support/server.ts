@@ -97,7 +97,7 @@ export function restoreData(server: TestServer, backup: string): void {
 }
 
 export function sql(server: TestServer, query: string): string {
-  return execFileSync("sqlite3", [join(server.dir, "sync.db"), query])
+  return execFileSync("sqlite3", ["-cmd", ".timeout 5000", join(server.dir, "sync.db"), query])
     .toString()
     .trim();
 }
