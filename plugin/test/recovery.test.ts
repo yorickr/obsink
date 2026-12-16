@@ -32,12 +32,23 @@ describe("server restored from an old backup", () => {
     await cl.restart();
     const backup = backupData(cl.server);
 
-    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
-    const b2 = await makeClient(cl.server, "B", cl.master, { fs: b.fs, vaultId: b.vaultId, auth: (b.engine as any).o.auth });
+    const a2 = await makeClient(cl.server, "A", cl.master, {
+      fs: a.fs,
+      vaultId: a.vaultId,
+      auth: (a.engine as any).o.auth,
+    });
+    const b2 = await makeClient(cl.server, "B", cl.master, {
+      fs: b.fs,
+      vaultId: b.vaultId,
+      auth: (b.engine as any).o.auth,
+    });
     cl.track(a2, b2);
     await waitFor(() => a2.engine.connected && b2.engine.connected, "both connected");
     a2.fs.userWrite("only-old.md", "written before the data loss");
-    await waitFor(() => b2.fs.text("only-old.md") === "written before the data loss" && indexed(a2, "only-old.md"), "synced before the loss");
+    await waitFor(
+      () => b2.fs.text("only-old.md") === "written before the data loss" && indexed(a2, "only-old.md"),
+      "synced before the loss",
+    );
     await settle(300);
     expect(sql(cl.server, "select count(*) from files")).toBe("1");
     const revBefore = (a2.engine as any).indexRev;
@@ -51,14 +62,22 @@ describe("server restored from an old backup", () => {
     await cl.restart();
     expect(sql(cl.server, "select count(*) from files")).toBe("0");
 
-    const a3 = await makeClient(cl.server, "A", cl.master, { fs: a2.fs, vaultId: a2.vaultId, auth: (a2.engine as any).o.auth });
+    const a3 = await makeClient(cl.server, "A", cl.master, {
+      fs: a2.fs,
+      vaultId: a2.vaultId,
+      auth: (a2.engine as any).o.auth,
+    });
     cl.track(a3);
     await waitFor(() => a3.engine.connected, "A connected after restore");
     await waitFor(() => sql(cl.server, "select count(*) from files") === "1", "A announces only-old.md");
     await settle(800);
     expect(a3.fs.text("only-old.md")).toBe("written before the data loss");
 
-    const b3 = await makeClient(cl.server, "B", cl.master, { fs: b2.fs, vaultId: b2.vaultId, auth: (b2.engine as any).o.auth });
+    const b3 = await makeClient(cl.server, "B", cl.master, {
+      fs: b2.fs,
+      vaultId: b2.vaultId,
+      auth: (b2.engine as any).o.auth,
+    });
     cl.track(b3);
     await waitFor(() => b3.engine.connected, "B connected after restore");
     await settle(500);
@@ -69,9 +88,16 @@ describe("server restored from an old backup", () => {
     await waitFor(() => indexed(a3, "after-loss.md"), "new file indexed");
     expect(sql(cl.server, "select count(*) from files")).toBe("2");
 
-    const b4 = await makeClient(cl.server, "B", cl.master, { fs: b3.fs, vaultId: b3.vaultId, auth: (b3.engine as any).o.auth });
+    const b4 = await makeClient(cl.server, "B", cl.master, {
+      fs: b3.fs,
+      vaultId: b3.vaultId,
+      auth: (b3.engine as any).o.auth,
+    });
     cl.track(b4);
-    await waitFor(() => b4.fs.text("after-loss.md") === "created after the restore", "B pulls the entry written after the restore");
+    await waitFor(
+      () => b4.fs.text("after-loss.md") === "created after the restore",
+      "B pulls the entry written after the restore",
+    );
 
     const c = await makeClient(cl.server, "C", cl.master);
     cl.track(c);
@@ -89,8 +115,16 @@ describe("server restored from an old backup", () => {
     await cl.restart();
     const backup = backupData(cl.server);
 
-    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
-    const b2 = await makeClient(cl.server, "B", cl.master, { fs: b.fs, vaultId: b.vaultId, auth: (b.engine as any).o.auth });
+    const a2 = await makeClient(cl.server, "A", cl.master, {
+      fs: a.fs,
+      vaultId: a.vaultId,
+      auth: (a.engine as any).o.auth,
+    });
+    const b2 = await makeClient(cl.server, "B", cl.master, {
+      fs: b.fs,
+      vaultId: b.vaultId,
+      auth: (b.engine as any).o.auth,
+    });
     cl.track(a2, b2);
     await waitFor(() => a2.engine.connected && b2.engine.connected, "both connected");
     a2.fs.userWrite("post-a.md", "written on A after the backup");
@@ -103,8 +137,16 @@ describe("server restored from an old backup", () => {
     restoreData(cl.server, backup);
     await cl.restart();
 
-    const a3 = await makeClient(cl.server, "A", cl.master, { fs: a2.fs, vaultId: a2.vaultId, auth: (a2.engine as any).o.auth });
-    const b3 = await makeClient(cl.server, "B", cl.master, { fs: b2.fs, vaultId: b2.vaultId, auth: (b2.engine as any).o.auth });
+    const a3 = await makeClient(cl.server, "A", cl.master, {
+      fs: a2.fs,
+      vaultId: a2.vaultId,
+      auth: (a2.engine as any).o.auth,
+    });
+    const b3 = await makeClient(cl.server, "B", cl.master, {
+      fs: b2.fs,
+      vaultId: b2.vaultId,
+      auth: (b2.engine as any).o.auth,
+    });
     cl.track(a3, b3);
     await waitFor(() => a3.engine.connected && b3.engine.connected, "both connected after restore");
     await settle(500);
@@ -112,7 +154,9 @@ describe("server restored from an old backup", () => {
     const c = await makeClient(cl.server, "C", cl.master);
     cl.track(c);
     await waitFor(
-      () => c.fs.text("post-a.md") === "written on A after the backup" && c.fs.text("post-b.md") === "written on B after the backup",
+      () =>
+        c.fs.text("post-a.md") === "written on A after the backup" &&
+        c.fs.text("post-b.md") === "written on B after the backup",
       "fresh device gets both files",
     );
 
@@ -129,7 +173,11 @@ describe("server restored from an old backup", () => {
     await cl.restart();
     const backup = backupData(cl.server);
 
-    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
+    const a2 = await makeClient(cl.server, "A", cl.master, {
+      fs: a.fs,
+      vaultId: a.vaultId,
+      auth: (a.engine as any).o.auth,
+    });
     cl.track(a2);
     await waitFor(() => a2.engine.connected, "A connected");
     a2.fs.userWrite("img.png", new Uint8Array([1, 2, 3, 4, 5]));
@@ -140,11 +188,18 @@ describe("server restored from an old backup", () => {
     restoreData(cl.server, backup);
     await cl.restart();
 
-    const a3 = await makeClient(cl.server, "A", cl.master, { fs: a2.fs, vaultId: a2.vaultId, auth: (a2.engine as any).o.auth });
+    const a3 = await makeClient(cl.server, "A", cl.master, {
+      fs: a2.fs,
+      vaultId: a2.vaultId,
+      auth: (a2.engine as any).o.auth,
+    });
     cl.track(a3);
     const c = await makeClient(cl.server, "C", cl.master);
     cl.track(c);
-    await waitFor(() => c.fs.files.has("img.png") && c.fs.files.get("img.png")!.data.length === 5, "fresh device gets the attachment");
+    await waitFor(
+      () => c.fs.files.has("img.png") && c.fs.files.get("img.png")!.data.length === 5,
+      "fresh device gets the attachment",
+    );
   });
 
   it("does not bring back a file deleted after the backup", async () => {
@@ -156,8 +211,16 @@ describe("server restored from an old backup", () => {
     await cl.restart();
     const backup = backupData(cl.server);
 
-    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
-    const b2 = await makeClient(cl.server, "B", cl.master, { fs: b.fs, vaultId: b.vaultId, auth: (b.engine as any).o.auth });
+    const a2 = await makeClient(cl.server, "A", cl.master, {
+      fs: a.fs,
+      vaultId: a.vaultId,
+      auth: (a.engine as any).o.auth,
+    });
+    const b2 = await makeClient(cl.server, "B", cl.master, {
+      fs: b.fs,
+      vaultId: b.vaultId,
+      auth: (b.engine as any).o.auth,
+    });
     cl.track(a2, b2);
     await waitFor(() => a2.engine.connected && b2.engine.connected, "both connected");
     a2.fs.userRemove("gone.md");
@@ -169,8 +232,16 @@ describe("server restored from an old backup", () => {
     restoreData(cl.server, backup);
     await cl.restart();
 
-    const a3 = await makeClient(cl.server, "A", cl.master, { fs: a2.fs, vaultId: a2.vaultId, auth: (a2.engine as any).o.auth });
-    const b3 = await makeClient(cl.server, "B", cl.master, { fs: b2.fs, vaultId: b2.vaultId, auth: (b2.engine as any).o.auth });
+    const a3 = await makeClient(cl.server, "A", cl.master, {
+      fs: a2.fs,
+      vaultId: a2.vaultId,
+      auth: (a2.engine as any).o.auth,
+    });
+    const b3 = await makeClient(cl.server, "B", cl.master, {
+      fs: b2.fs,
+      vaultId: b2.vaultId,
+      auth: (b2.engine as any).o.auth,
+    });
     cl.track(a3, b3);
     await waitFor(() => a3.engine.connected && b3.engine.connected, "both connected after restore");
     await settle(800);
@@ -193,7 +264,11 @@ describe("server restored from an old backup", () => {
     await cl.restart();
     const backup = backupData(cl.server);
 
-    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
+    const a2 = await makeClient(cl.server, "A", cl.master, {
+      fs: a.fs,
+      vaultId: a.vaultId,
+      auth: (a.engine as any).o.auth,
+    });
     cl.track(a2);
     await waitFor(() => a2.engine.connected, "A connected");
     a2.fs.userWrite("post-a.md", "written on A after the backup");
@@ -227,7 +302,11 @@ describe("server restored with a new epoch", () => {
     const backup = backupData(cl.server);
     await cl.restart();
 
-    const a2 = await makeClient(cl.server, "A", cl.master, { fs: a.fs, vaultId: a.vaultId, auth: (a.engine as any).o.auth });
+    const a2 = await makeClient(cl.server, "A", cl.master, {
+      fs: a.fs,
+      vaultId: a.vaultId,
+      auth: (a.engine as any).o.auth,
+    });
     cl.track(a2);
     await waitFor(() => a2.engine.connected, "A connected");
     await settle();
@@ -250,7 +329,11 @@ describe("server restored with a new epoch", () => {
     await settle(300);
     expect(Number(sql(cl.server, "select max(rev) from files"))).toBeGreaterThan(oldRev);
 
-    const a3 = await makeClient(cl.server, "A", cl.master, { fs: a2.fs, vaultId: a2.vaultId, auth: (a2.engine as any).o.auth });
+    const a3 = await makeClient(cl.server, "A", cl.master, {
+      fs: a2.fs,
+      vaultId: a2.vaultId,
+      auth: (a2.engine as any).o.auth,
+    });
     cl.track(a3);
     await waitFor(() => a3.engine.connected, "A reconnected");
     for (const n of ["c1", "c2", "c3", "c4"]) await waitFor(() => a3.fs.text(n + ".md") === n, n + " on A");
@@ -382,7 +465,10 @@ describe("local client state", () => {
     const b2 = await cl.restartAs(b, b.fs);
     await waitFor(() => b2.engine.connected, "B2 connected");
     a.fs.userWrite("after.md", "one two three");
-    await waitFor(() => b2.fs.text("after.md") === "one two three" && a.fs.text("after.md") === "one two three", "converged");
+    await waitFor(
+      () => b2.fs.text("after.md") === "one two three" && a.fs.text("after.md") === "one two three",
+      "converged",
+    );
   });
 
   it("keeps a remote edit when the process dies between setLastHash and the write", async () => {
@@ -396,7 +482,10 @@ describe("local client state", () => {
       throw new Error("killed before write");
     };
     a.fs.userWrite("before.md", "one two");
-    await waitFor(async () => (await (b.engine as any).loadDoc(id)).ydoc.getText("body").toString() === "one two", "update applied on B");
+    await waitFor(
+      async () => (await (b.engine as any).loadDoc(id)).ydoc.getText("body").toString() === "one two",
+      "update applied on B",
+    );
     await settle(300);
     await b.stop();
     b.fs.write = realWrite;
@@ -408,7 +497,10 @@ describe("local client state", () => {
     await waitFor(() => b2.engine.connected, "B2 connected");
     await settle(500);
     a.fs.userWrite("before.md", "one two!");
-    await waitFor(() => b2.fs.text("before.md") === "one two!" && a.fs.text("before.md") === "one two!", "converged with the remote edit kept");
+    await waitFor(
+      () => b2.fs.text("before.md") === "one two!" && a.fs.text("before.md") === "one two!",
+      "converged with the remote edit kept",
+    );
   });
 
   it("settles on connected without duplicate pushes when the app suspends and resumes during resync", async () => {
@@ -448,7 +540,10 @@ describe("old copies after a reset of the sync state", () => {
     await waitFor(() => indexed(a, path), path + " indexed");
     await settle(400);
     a.fs.userRemove(path);
-    await waitFor(() => sql(cl.server, "select count(*) from files where deleted = 1") === "1", path + " deleted on the server");
+    await waitFor(
+      () => sql(cl.server, "select count(*) from files where deleted = 1") === "1",
+      path + " deleted on the server",
+    );
   }
 
   async function reset(files: Record<string, string | Uint8Array>): Promise<TestClient> {
@@ -579,10 +674,16 @@ describe("restore of deleted files and blob versions", () => {
     await waitFor(() => b.fs.text("n.md") === "first and the last edit", "edit synced");
     const id = fileId(a, "n.md");
     a.fs.userRemove("n.md");
-    await waitFor(() => b.fs.text("n.md") === undefined && b.engine.listDeleted().some((d) => d.file === id), "deleted on B");
+    await waitFor(
+      () => b.fs.text("n.md") === undefined && b.engine.listDeleted().some((d) => d.file === id),
+      "deleted on B",
+    );
     const path = await b.engine.restoreDeleted(id);
     expect(path).toBe("n.md");
-    await waitFor(() => b.fs.text("n.md") === "first and the last edit" && a.fs.text("n.md") === "first and the last edit", "restored on both");
+    await waitFor(
+      () => b.fs.text("n.md") === "first and the last edit" && a.fs.text("n.md") === "first and the last edit",
+      "restored on both",
+    );
   });
 
   it("restores_deleted_blob", async () => {
@@ -593,7 +694,10 @@ describe("restore of deleted files and blob versions", () => {
     await settle(300);
     const id = fileId(a, "pic.png");
     a.fs.userRemove("pic.png");
-    await waitFor(() => !b.fs.files.has("pic.png") && b.engine.listDeleted().some((d) => d.file === id), "deleted on B");
+    await waitFor(
+      () => !b.fs.files.has("pic.png") && b.engine.listDeleted().some((d) => d.file === id),
+      "deleted on B",
+    );
     expect(await b.engine.restoreDeleted(id)).toBe("pic.png");
     expect([...b.fs.files.get("pic.png")!.data]).toEqual([...bytes]);
     await waitFor(() => a.fs.files.get("pic.png")?.data.length === 5, "restored on A");

@@ -27,7 +27,10 @@ function freePort(): Promise<number> {
 }
 
 /** Another test file can take a free port before the server binds it, so a start with a new port is tried again. */
-export async function startServer(env: Record<string, string> = {}, at: { dir?: string; port?: number } = {}): Promise<TestServer> {
+export async function startServer(
+  env: Record<string, string> = {},
+  at: { dir?: string; port?: number } = {},
+): Promise<TestServer> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await spawnServer(env, at);
@@ -40,7 +43,10 @@ export async function startServer(env: Record<string, string> = {}, at: { dir?: 
 async function spawnServer(env: Record<string, string>, at: { dir?: string; port?: number }): Promise<TestServer> {
   const dir = at.dir ?? mkdtempSync(join(tmpdir(), "obsink-test-"));
   const port = at.port ?? (await freePort());
-  const proc = spawn(serverBin, [], { env: { ...process.env, OBSINK_DATA: dir, OBSINK_BIND: `127.0.0.1:${port}`, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+  const proc = spawn(serverBin, [], {
+    env: { ...process.env, OBSINK_DATA: dir, OBSINK_BIND: `127.0.0.1:${port}`, ...env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   const code = await new Promise<string>((resolve, reject) => {
     let buf = "";
     proc.stdout!.on("data", (d) => {
@@ -50,7 +56,9 @@ async function spawnServer(env: Record<string, string>, at: { dir?: string; port
     });
     proc.on("exit", () => reject(new Error("server exited")));
   });
-  const exited = new Promise<void>((resolve) => (proc.exitCode !== null ? resolve() : proc.once("exit", () => resolve())));
+  const exited = new Promise<void>((resolve) =>
+    proc.exitCode !== null ? resolve() : proc.once("exit", () => resolve()),
+  );
   return {
     url: `http://127.0.0.1:${port}`,
     port,
@@ -89,7 +97,9 @@ export function restoreData(server: TestServer, backup: string): void {
 }
 
 export function sql(server: TestServer, query: string): string {
-  return execFileSync("sqlite3", [join(server.dir, "sync.db"), query]).toString().trim();
+  return execFileSync("sqlite3", [join(server.dir, "sync.db"), query])
+    .toString()
+    .trim();
 }
 
 /** Runs `obsink-server restore <backup>` on the stopped server. */

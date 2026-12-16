@@ -41,11 +41,7 @@ fn missing_and_empty_root_never_look_like_delete_everything() {
         std::fs::remove_file(a.path(&format!("{i}.md"))).unwrap();
     }
     let st = a.once_status(&[]);
-    assert_eq!(
-        st.code(),
-        Some(1),
-        "empty root with known files must refuse"
-    );
+    assert_eq!(st.code(), Some(1), "empty root with known files must refuse");
     let gone = a.folder.path().join("does-not-exist");
     let st = a.quiet(&["sync", gone.to_str().unwrap(), "--once", "--yes"]);
     assert_eq!(st.code(), Some(1));
@@ -59,11 +55,7 @@ fn wrong_passphrase_exits_3_and_stores_nothing() {
     let _a = Dev::new(&s, "A");
     let c = Dev::unpaired(&s, "C");
     assert!(c.pair_status(&s).success());
-    let st = quiet_status(
-        c.cmd()
-            .arg("unlock")
-            .env("OBSINK_PASSPHRASE", "not the passphrase"),
-    );
+    let st = quiet_status(c.cmd().arg("unlock").env("OBSINK_PASSPHRASE", "not the passphrase"));
     assert_eq!(st.code(), Some(3));
     assert!(!c.cfg.path().join("master.key").exists());
     let st = c.once_status(&[]);
@@ -111,14 +103,8 @@ fn server_restored_from_old_backup_pulls_new_entries() {
     a.write("old.md", "note written before the data loss\n");
     a.once();
     b.once();
-    assert_eq!(
-        b.read("old.png").as_deref(),
-        Some("written before the data loss\n")
-    );
-    assert_eq!(
-        b.read("old.md").as_deref(),
-        Some("note written before the data loss\n")
-    );
+    assert_eq!(b.read("old.png").as_deref(), Some("written before the data loss\n"));
+    assert_eq!(b.read("old.md").as_deref(), Some("note written before the data loss\n"));
 
     s.stop();
     s.restore(&backup);
@@ -128,10 +114,7 @@ fn server_restored_from_old_backup_pulls_new_entries() {
     a.write("after.md", "created after the restore\n");
     a.once();
     b.once();
-    assert_eq!(
-        b.read("after.md").as_deref(),
-        Some("created after the restore\n")
-    );
+    assert_eq!(b.read("after.md").as_deref(), Some("created after the restore\n"));
 }
 
 #[test]
@@ -158,22 +141,13 @@ fn restored_backup_resends_files_the_backup_does_not_have() {
 
     let c = Dev::new(&s, "C");
     c.once();
-    assert_eq!(
-        c.read("post-a.md").as_deref(),
-        Some("written on A after the backup\n")
-    );
-    assert_eq!(
-        c.read("post-b.md").as_deref(),
-        Some("written on B after the backup\n")
-    );
+    assert_eq!(c.read("post-a.md").as_deref(), Some("written on A after the backup\n"));
+    assert_eq!(c.read("post-b.md").as_deref(), Some("written on B after the backup\n"));
 
     a.write("post-a.md", "edited on A after the restore\n");
     a.once();
     b.once();
-    assert_eq!(
-        b.read("post-a.md").as_deref(),
-        Some("edited on A after the restore\n")
-    );
+    assert_eq!(b.read("post-a.md").as_deref(), Some("edited on A after the restore\n"));
 }
 
 #[test]
@@ -231,10 +205,7 @@ fn interrupted_reannounce_is_finished_on_next_sync() {
     a.once();
     let c = Dev::new(&s, "C");
     c.once();
-    assert_eq!(
-        c.read("post-a.md").as_deref(),
-        Some("written on A after the backup\n")
-    );
+    assert_eq!(c.read("post-a.md").as_deref(), Some("written on A after the backup\n"));
     assert!(b.exists("base.md"));
 }
 
@@ -395,20 +366,14 @@ fn old_copy_of_deleted_blob_asks() {
 fn first_sync_uploads_copy_of_deleted_blob_after_gc() {
     let (s, a, b) = pair();
     deleted_on_server(&a, "pic.png", b"\x89PNG old picture");
-    for e in std::fs::read_dir(s.data.path().join("blobs"))
-        .unwrap()
-        .flatten()
-    {
+    for e in std::fs::read_dir(s.data.path().join("blobs")).unwrap().flatten() {
         std::fs::remove_file(e.path()).unwrap();
     }
     b.write("pic.png", b"\x89PNG old picture");
     b.once();
     assert!(b.exists("pic.png"));
     a.once();
-    assert_eq!(
-        a.read_bytes("pic.png").as_deref(),
-        Some(&b"\x89PNG old picture"[..])
-    );
+    assert_eq!(a.read_bytes("pic.png").as_deref(), Some(&b"\x89PNG old picture"[..]));
 }
 
 #[test]
@@ -518,18 +483,21 @@ fn bad_update_keeps_seq_and_blocks_snapshot() {
     .unwrap();
     a.write("n.md", "first\nsecond\n");
     a.once();
-    let top = int(&mut db, &format!("SELECT max(seq) AS value FROM updates WHERE doc_id = '{doc}'"));
+    let top = int(
+        &mut db,
+        &format!("SELECT max(seq) AS value FROM updates WHERE doc_id = '{doc}'"),
+    );
     assert!(top > bad, "a valid update follows the bad one");
 
     let b = Dev::new(&s, "B");
     b.once();
     let mut st = open_db(find_state_db(b.cfg.path()).expect("state.db"));
     let seq = int(&mut st, &format!("SELECT seq AS value FROM docs WHERE doc = '{doc}'"));
-    assert!(
-        seq < bad,
-        "cursor {seq} must stay before the bad update {bad}"
+    assert!(seq < bad, "cursor {seq} must stay before the bad update {bad}");
+    let snaps = int(
+        &mut db,
+        &format!("SELECT count(*) AS value FROM snapshots WHERE doc_id = '{doc}'"),
     );
-    let snaps = int(&mut db, &format!("SELECT count(*) AS value FROM snapshots WHERE doc_id = '{doc}'"));
     assert_eq!(snaps, 0, "no snapshot for a broken doc");
 }
 
@@ -586,7 +554,11 @@ fn mass_delete_thresholds_come_from_settings_file() {
     for i in 0..4 {
         std::fs::remove_file(a.path(&format!("n/{i:02}.md"))).unwrap();
     }
-    assert_eq!(a.once_status(&[]).code(), Some(1), "4 deletes are more than fileCount 3");
+    assert_eq!(
+        a.once_status(&[]).code(),
+        Some(1),
+        "4 deletes are more than fileCount 3"
+    );
     a.write(SETTINGS, r#"{"massDelete":{"fileCount":4}}"#);
     assert!(a.once_status(&[]).success());
 }

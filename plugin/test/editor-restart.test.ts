@@ -10,7 +10,20 @@ import { indexed, settle, waitFor } from "./support/client";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const g = globalThis as Record<string, unknown>;
-for (const k of ["window", "document", "navigator", "Window", "HTMLElement", "Node", "Text", "Element", "getSelection", "MutationObserver", "getComputedStyle", "DOMParser"] as const) {
+for (const k of [
+  "window",
+  "document",
+  "navigator",
+  "Window",
+  "HTMLElement",
+  "Node",
+  "Text",
+  "Element",
+  "getSelection",
+  "MutationObserver",
+  "getComputedStyle",
+  "DOMParser",
+] as const) {
   if (!(k in g)) g[k] = (dom.window as unknown as Record<string, unknown>)[k];
 }
 
@@ -25,16 +38,25 @@ describe("editor open on a device that restarts", () => {
     desktop.fs.userWrite(path, "- [ ] old todo\n");
     await waitFor(() => indexed(phone1, path) && phone1.fs.text(path) === "- [ ] old todo\n", "note on phone");
 
-    const view = new EditorView({ state: EditorState.create({ doc: phone1.fs.text(path)!, extensions: [bindingHost] }), parent: document.body });
+    const view = new EditorView({
+      state: EditorState.create({ doc: phone1.fs.text(path)!, extensions: [bindingHost] }),
+      parent: document.body,
+    });
     await phone1.engine.attachEditor(path, view, user, () => true);
 
     desktop.fs.userWrite(path, "- [x] old todo\n- [ ] new todo from desktop\n");
-    await waitFor(() => view.state.doc.toString() === "- [x] old todo\n- [ ] new todo from desktop\n", "desktop edit in phone editor");
+    await waitFor(
+      () => view.state.doc.toString() === "- [x] old todo\n- [ ] new todo from desktop\n",
+      "desktop edit in phone editor",
+    );
     expect(phone1.fs.text(path)).toBe("- [ ] old todo\n");
 
     const phone = await cl.restartAs(phone1, phone1.fs);
     await waitFor(() => phone.engine.connected, "phone back");
-    const reopened = new EditorView({ state: EditorState.create({ doc: phone.fs.text(path)!, extensions: [bindingHost] }), parent: document.body });
+    const reopened = new EditorView({
+      state: EditorState.create({ doc: phone.fs.text(path)!, extensions: [bindingHost] }),
+      parent: document.body,
+    });
     await phone.engine.attachEditor(path, reopened, user, () => true);
     await settle(1500);
 

@@ -86,10 +86,7 @@ async fn unknown_device_gets_a_nonce_and_then_fails() {
     let key = new_signing_key();
     let nonce = s.challenge("ffffffffffffffff").await;
     assert_eq!(B64.decode(&nonce).unwrap().len(), 32);
-    assert_eq!(
-        s.key_login("ffffffffffffffff", &key, &nonce).await.status(),
-        401
-    );
+    assert_eq!(s.key_login("ffffffffffffffff", &key, &nonce).await.status(), 401);
 }
 
 #[tokio::test]
@@ -159,18 +156,18 @@ fn start_refuses_unsafe_auth_settings() {
         ],
         "OBSINK_OIDC_ALLOWED_SUBS",
     );
-    refuses(
-        &[("OBSINK_AUTH_DEVICE_KEY", "false")],
-        "all login methods are off",
-    );
+    refuses(&[("OBSINK_AUTH_DEVICE_KEY", "false")], "all login methods are off");
 }
 
 async fn pair_status(s: &Server, code: &str) -> u16 {
     let key = new_signing_key();
-    s.post_json(routes::PAIR, json!({"code": code, "name": "x", "pubkey": pubkey_b64(&key)}))
-        .await
-        .status()
-        .as_u16()
+    s.post_json(
+        routes::PAIR,
+        json!({"code": code, "name": "x", "pubkey": pubkey_b64(&key)}),
+    )
+    .await
+    .status()
+    .as_u16()
 }
 
 #[tokio::test]

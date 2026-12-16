@@ -16,7 +16,9 @@ function fakeVault(dirs: Record<string, { files: string[]; folders: string[] }>)
     mkdir: async () => {},
     write: async (path: string) => void written.push(path),
   };
-  const app = { vault: { configDir: "config", adapter, getFiles: () => [{ path: "a.md" }], getAbstractFileByPath: () => null } };
+  const app = {
+    vault: { configDir: "config", adapter, getFiles: () => [{ path: "a.md" }], getAbstractFileByPath: () => null },
+  };
 
   return { fs: new ObsidianFS(app as never, new ObsidianInternals(app as never)), removed, written };
 }

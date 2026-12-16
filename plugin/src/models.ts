@@ -56,13 +56,15 @@ export function syncObjectIntoMap(map: YDoc.Map<any>, obj: Obj): void {
 export function mapToObject(map: YDoc.Map<any>): Obj {
   const out: Obj = {};
 
-  for (const [fieldKey, fieldValue] of map.entries()) out[fieldKey] = fieldValue instanceof YDoc.Map ? mapToObject(fieldValue) : fieldValue;
+  for (const [fieldKey, fieldValue] of map.entries())
+    out[fieldKey] = fieldValue instanceof YDoc.Map ? mapToObject(fieldValue) : fieldValue;
 
   return out;
 }
 
 function addKeys(out: Obj, value: Obj, keys: string[], hint: Obj): void {
-  for (const fieldKey of keys) if (fieldKey in value && !(fieldKey in out)) out[fieldKey] = orderLike(value[fieldKey], hint[fieldKey]);
+  for (const fieldKey of keys)
+    if (fieldKey in value && !(fieldKey in out)) out[fieldKey] = orderLike(value[fieldKey], hint[fieldKey]);
 }
 
 export function orderLike(value: any, hint: any, topOrder: string[] = []): any {
@@ -121,7 +123,8 @@ function setRoot(map: YDoc.Map<any>, fieldValue: any): void {
     map.delete("$set");
     map.delete("$root");
     syncObjectIntoMap(map, fieldValue);
-  } else if (Array.isArray(fieldValue) && fieldValue.every((item) => typeof item === "string")) setStringSet(map, fieldValue);
+  } else if (Array.isArray(fieldValue) && fieldValue.every((item) => typeof item === "string"))
+    setStringSet(map, fieldValue);
   else setScalar(map, fieldValue);
 }
 
@@ -130,7 +133,10 @@ function getRoot(map: YDoc.Map<any>, hint: any, topOrder?: string[]): any {
     const keys = [...(map.get("$set") as YDoc.Map<any>).keys()];
     const handle: string[] = Array.isArray(hint) ? hint : [];
 
-    return [...handle.filter((fieldKey) => keys.includes(fieldKey)), ...keys.filter((fieldKey) => !handle.includes(fieldKey)).sort()];
+    return [
+      ...handle.filter((fieldKey) => keys.includes(fieldKey)),
+      ...keys.filter((fieldKey) => !handle.includes(fieldKey)).sort(),
+    ];
   }
 
   if (map.has("$root")) return map.get("$root");
@@ -151,7 +157,8 @@ function updateDocument(dir: YAML.Document, obj: Obj): void {
 
   for (const fieldKey of Object.keys(cur)) if (!(fieldKey in obj)) dir.delete(fieldKey);
 
-  for (const [fieldKey, fieldValue] of Object.entries(obj)) if (!(fieldKey in cur) || !deepEqual(cur[fieldKey], fieldValue)) dir.set(fieldKey, fieldValue);
+  for (const [fieldKey, fieldValue] of Object.entries(obj))
+    if (!(fieldKey in cur) || !deepEqual(cur[fieldKey], fieldValue)) dir.set(fieldKey, fieldValue);
 }
 
 function patchYaml(innerHint: string | null, obj: Obj): string {
@@ -189,7 +196,8 @@ export function splitNote(noteText: string): NoteSplit {
   try {
     const parsed = inner.trim() === "" ? {} : YAML.parse(inner);
 
-    if (parsed === null || parsed === undefined) return { "fm": {}, fmLen: match[0].length, inner, body: noteText.slice(match[0].length) };
+    if (parsed === null || parsed === undefined)
+      return { "fm": {}, fmLen: match[0].length, inner, body: noteText.slice(match[0].length) };
 
     if (!isObj(parsed)) return { "fm": null, fmLen: 0, inner: "", body: noteText };
 
@@ -248,7 +256,10 @@ function applyCanvas(doc: YDoc.Doc, raw: string, origin: string): boolean {
   const { nodes = [], edges = [], ...rest } = obj;
 
   doc.transact(() => {
-    for (const [name, list] of [["nodes", nodes], ["edges", edges]] as const) {
+    for (const [name, list] of [
+      ["nodes", nodes],
+      ["edges", edges],
+    ] as const) {
       const map = doc.getMap<YDoc.Map<any>>(name);
       const ids = new Set<string>();
 
@@ -296,10 +307,12 @@ function renderCanvas(doc: YDoc.Doc, hint: string | null): string {
     });
   };
   const meta = orderLike(mapToObject(doc.getMap<any>("meta")), obj);
-  const line = (items: Obj[]) => (items.length ? "\n" + items.map((num) => "\t\t" + JSON.stringify(num)).join(",\n") + "\n\t" : "");
+  const line = (items: Obj[]) =>
+    items.length ? "\n" + items.map((num) => "\t\t" + JSON.stringify(num)).join(",\n") + "\n\t" : "";
   const parts = [`\t"nodes":[${line(list("nodes"))}]`, `\t"edges":[${line(list("edges"))}]`];
 
-  for (const [fieldKey, fieldValue] of Object.entries(meta)) parts.push(`\t${JSON.stringify(fieldKey)}:${JSON.stringify(fieldValue)}`);
+  for (const [fieldKey, fieldValue] of Object.entries(meta))
+    parts.push(`\t${JSON.stringify(fieldKey)}:${JSON.stringify(fieldValue)}`);
 
   return `{\n${parts.join(",\n")}\n}`;
 }
@@ -310,7 +323,7 @@ function applyData(doc: YDoc.Doc, format: Format.Json | Format.Yaml, raw: string
   let parsedValue: any;
 
   try {
-    parsedValue = format === Format.Json ? (raw.trim() === "" ? {} : JSON.parse(raw)) : YAML.parse(raw) ?? {};
+    parsedValue = format === Format.Json ? (raw.trim() === "" ? {} : JSON.parse(raw)) : (YAML.parse(raw) ?? {});
   } catch {
     return false;
   }
@@ -385,7 +398,8 @@ function mergeValues(remote: unknown, local: unknown): unknown {
 
   const out: Obj = { ...remote };
 
-  for (const [fieldKey, value] of Object.entries(local)) out[fieldKey] = fieldKey in out ? mergeValues(out[fieldKey], value) : value;
+  for (const [fieldKey, value] of Object.entries(local))
+    out[fieldKey] = fieldKey in out ? mergeValues(out[fieldKey], value) : value;
 
   return out;
 }
@@ -398,7 +412,8 @@ export function mergeData(format: Format, remote: string, local: string): string
   if (format !== Format.Json && format !== Format.Yaml) return null;
 
   try {
-    const parse = (rawText: string): unknown => (format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {}));
+    const parse = (rawText: string): unknown =>
+      format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {});
     const remoteValue = parse(remote);
     const line = parse(local);
 

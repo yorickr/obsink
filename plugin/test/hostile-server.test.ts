@@ -36,31 +36,69 @@ function fakeApi(vault: () => any, put = async () => true): Api {
 describe("vault identity pin", () => {
   it("pins at first unlock and accepts the same vault again", async () => {
     const v = await makeVault("pw");
-    const first = await unlockVault(fakeApi(() => v), "pw", null);
-    const again = await unlockVault(fakeApi(() => v), "pw", first.pin);
+    const first = await unlockVault(
+      fakeApi(() => v),
+      "pw",
+      null,
+    );
+    const again = await unlockVault(
+      fakeApi(() => v),
+      "pw",
+      first.pin,
+    );
     expect(again.pin).toBe(first.pin);
   });
 
   it("refuses a swapped vault", async () => {
     const v = await makeVault("pw");
-    const { pin } = await unlockVault(fakeApi(() => v), "pw", null);
+    const { pin } = await unlockVault(
+      fakeApi(() => v),
+      "pw",
+      null,
+    );
     const other = await makeVault("pw");
-    await expect(unlockVault(fakeApi(() => other), "pw", pin)).rejects.toThrow(/changed/);
+    await expect(
+      unlockVault(
+        fakeApi(() => other),
+        "pw",
+        pin,
+      ),
+    ).rejects.toThrow(/changed/);
   });
 
   it("refuses initialized:false after a pin and creates nothing", async () => {
     const v = await makeVault("pw");
-    const { pin } = await unlockVault(fakeApi(() => v), "pw", null);
+    const { pin } = await unlockVault(
+      fakeApi(() => v),
+      "pw",
+      null,
+    );
     let puts = 0;
     const empty = { initialized: false, salt: null, kdf: null, key_check: null };
-    await expect(unlockVault(fakeApi(() => empty, async () => (puts++, true)), "pw", pin)).rejects.toThrow(/no vault/);
+    await expect(
+      unlockVault(
+        fakeApi(
+          () => empty,
+          async () => (puts++, true),
+        ),
+        "pw",
+        pin,
+      ),
+    ).rejects.toThrow(/no vault/);
     expect(puts).toBe(0);
   });
 
   it("creates a vault without a pin", async () => {
     const empty = { initialized: false, salt: null, kdf: null, key_check: null };
     let put: any;
-    const r = await unlockVault(fakeApi(() => empty, async (...a: any[]) => ((put = a[0]), true)), "pw", null);
+    const r = await unlockVault(
+      fakeApi(
+        () => empty,
+        async (...a: any[]) => ((put = a[0]), true),
+      ),
+      "pw",
+      null,
+    );
     expect(r.master.length).toBe(32);
     expect(put.salt).toBeTruthy();
   });
@@ -69,14 +107,30 @@ describe("vault identity pin", () => {
 describe("server-chosen sizes", () => {
   it("rejects huge kdf values before deriving", async () => {
     const v = await makeVault("pw");
-    for (const kdf of [{ opslimit: 2, memlimit: 2 ** 40 }, { opslimit: 1000, memlimit: 64 * 2 ** 20 }, { opslimit: 0, memlimit: 64 * 2 ** 20 }]) {
-      await expect(unlockVault(fakeApi(() => ({ ...v, kdf })), "pw", null)).rejects.toThrow(/out of range/);
+    for (const kdf of [
+      { opslimit: 2, memlimit: 2 ** 40 },
+      { opslimit: 1000, memlimit: 64 * 2 ** 20 },
+      { opslimit: 0, memlimit: 64 * 2 ** 20 },
+    ]) {
+      await expect(
+        unlockVault(
+          fakeApi(() => ({ ...v, kdf })),
+          "pw",
+          null,
+        ),
+      ).rejects.toThrow(/out of range/);
     }
   });
 
   it("rejects a wrong salt length", async () => {
     const v = await makeVault("pw");
-    await expect(unlockVault(fakeApi(() => ({ ...v, salt: b64enc(new Uint8Array(4)) })), "pw", null)).rejects.toThrow(/salt/);
+    await expect(
+      unlockVault(
+        fakeApi(() => ({ ...v, salt: b64enc(new Uint8Array(4)) })),
+        "pw",
+        null,
+      ),
+    ).rejects.toThrow(/salt/);
   });
 
   it("stops a blob download above the limit", async () => {

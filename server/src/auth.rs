@@ -1,4 +1,3 @@
-use obsink_protocol::frames::AuditKind;
 use crate::AppState;
 use crate::db::Db;
 use axum::Json;
@@ -10,9 +9,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use obsink_protocol::auth::{discovery_url, parse_pubkey, signed_message};
-use obsink_protocol::http::{
-    AuthConfig, ChallengeReq, ChallengeResp, LoginReq, LoginResp, OidcInfo,
-};
+use obsink_protocol::frames::AuditKind;
+use obsink_protocol::http::{AuthConfig, ChallengeReq, ChallengeResp, LoginReq, LoginResp, OidcInfo};
 use obsink_protocol::ids::is_hex;
 use obsink_protocol::time::now_secs;
 use p256::ecdsa::Signature;
@@ -72,11 +70,7 @@ fn env(name: &str) -> Option<String> {
 }
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
-    let response = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| url_error(url, error))?;
+    let response = http.get(url).send().await.map_err(|error| url_error(url, error))?;
     if !response.status().is_success() {
         return Err(format!("{url}: status {}", response.status()));
     }
@@ -139,10 +133,7 @@ impl Oidc {
             sub: String,
         }
         let header = jsonwebtoken::decode_header(token).ok()?;
-        if !matches!(
-            header.alg,
-            Algorithm::RS256 | Algorithm::ES256 | Algorithm::EdDSA
-        ) {
+        if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256 | Algorithm::EdDSA) {
             return None;
         }
         let jwk = match self.find(header.kid.as_deref()) {
@@ -185,8 +176,7 @@ impl Auth {
         let oidc = match env("OBSINK_OIDC_ISSUER") {
             None => None,
             Some(issuer) => {
-                let client_id =
-                    env("OBSINK_OIDC_CLIENT_ID").ok_or("OBSINK_OIDC_CLIENT_ID is not set")?;
+                let client_id = env("OBSINK_OIDC_CLIENT_ID").ok_or("OBSINK_OIDC_CLIENT_ID is not set")?;
                 let allowed_subs: HashSet<String> = env("OBSINK_OIDC_ALLOWED_SUBS")
                     .unwrap_or_default()
                     .split(',')
@@ -194,12 +184,13 @@ impl Auth {
                     .filter(|subject| !subject.is_empty())
                     .collect();
                 if allowed_subs.is_empty() {
-                    return Err("OIDC is enabled but OBSINK_OIDC_ALLOWED_SUBS is empty. Any IdP user could log in.".into());
+                    return Err(
+                        "OIDC is enabled but OBSINK_OIDC_ALLOWED_SUBS is empty. Any IdP user could log in.".into(),
+                    );
                 }
                 let config = OidcCfg {
                     audience: env("OBSINK_OIDC_AUDIENCE").unwrap_or_else(|| client_id.clone()),
-                    scopes: env("OBSINK_OIDC_SCOPES")
-                        .unwrap_or_else(|| "openid offline_access".into()),
+                    scopes: env("OBSINK_OIDC_SCOPES").unwrap_or_else(|| "openid offline_access".into()),
                     issuer,
                     client_id,
                     allowed_subs,
@@ -208,9 +199,7 @@ impl Auth {
             }
         };
         if !device_key && oidc.is_none() {
-            return Err(
-                "all login methods are off. Enable device keys or set OBSINK_OIDC_ISSUER.".into(),
-            );
+            return Err("all login methods are off. Enable device keys or set OBSINK_OIDC_ISSUER.".into());
         }
         Ok(Auth::new(device_key, oidc, ttl))
     }
@@ -261,13 +250,7 @@ impl Auth {
         nonce
     }
 
-    fn check_device_key(
-        &self,
-        db: &Db,
-        device_id: &str,
-        nonce: &str,
-        sig: &str,
-    ) -> Result<(), AuditKind> {
+    fn check_device_key(&self, db: &Db, device_id: &str, nonce: &str, sig: &str) -> Result<(), AuditKind> {
         let entry = self.challenges.lock().unwrap().remove(nonce);
         let Some((dev, exp)) = entry else {
             return Err(AuditKind::NonceReuse);
@@ -284,7 +267,8 @@ impl Auth {
         let Ok(sig) = Signature::from_slice(&sig) else {
             return Err(AuditKind::AuthFail);
         };
-        verify_key.verify(&signed_message(device_id, &nonce), &sig)
+        verify_key
+            .verify(&signed_message(device_id, &nonce), &sig)
             .map_err(|_| AuditKind::AuthFail)
     }
 }
@@ -326,7 +310,9 @@ pub async fn challenge(State(app_state): Shared, Json(req): Json<ChallengeReq>) 
     }
     let ttl = Duration::from_secs(app_state.cfg.challenge_ttl_secs);
     Json(ChallengeResp {
-        nonce: app_state.auth.new_challenge(req.device_id, app_state.cfg.max_challenges, ttl),
+        nonce: app_state
+            .auth
+            .new_challenge(req.device_id, app_state.cfg.max_challenges, ttl),
     })
     .into_response()
 }
@@ -334,11 +320,7 @@ pub async fn challenge(State(app_state): Shared, Json(req): Json<ChallengeReq>) 
 pub async fn login(State(app_state): Shared, Json(req): Json<LoginReq>) -> Response {
     let provider = &app_state.auth;
     let ok = match req {
-        LoginReq::DeviceKey {
-            device_id,
-            nonce,
-            sig,
-        } => {
+        LoginReq::DeviceKey { device_id, nonce, sig } => {
             let verdict = if provider.device_key {
                 provider.check_device_key(&app_state.db, &device_id, &nonce, &sig)
             } else {
@@ -361,7 +343,10 @@ pub async fn login(State(app_state): Shared, Json(req): Json<LoginReq>) -> Respo
         } => match &provider.oidc {
             Some(oidc_auth) if is_hex(&device_id, 32) && oidc_auth.verify(&access_token).await.is_some() => {
                 let id = format!("oidc:{device_id}");
-                app_state.db.upsert_oidc_device(&id, &name, now_secs()).then_some((id, "oidc"))
+                app_state
+                    .db
+                    .upsert_oidc_device(&id, &name, now_secs())
+                    .then_some((id, "oidc"))
             }
             _ => None,
         },

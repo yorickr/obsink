@@ -37,14 +37,20 @@ impl Default for Settings {
 pub fn parse(text: &str) -> Result<Settings> {
     let raw: serde_json::Value = serde_json::from_str(text)?;
     ensure!(raw.is_object(), "not a JSON object");
-    ensure!(raw.get("massDelete").is_none_or(serde_json::Value::is_object), "massDelete is not an object");
+    ensure!(
+        raw.get("massDelete").is_none_or(serde_json::Value::is_object),
+        "massDelete is not an object"
+    );
     let settings: Settings = serde_json::from_value(raw)?;
     ensure!(
         (1..=LARGE_FILE_LIMIT_MIB_MAX).contains(&settings.large_file_limit_mib),
         "largeFileLimitMiB is not from 1 to {LARGE_FILE_LIMIT_MIB_MAX}"
     );
     compile_allowlist(&settings.allowlist)?;
-    settings.mass_delete.validate().map_err(|why| anyhow!("massDelete: {why}"))?;
+    settings
+        .mass_delete
+        .validate()
+        .map_err(|why| anyhow!("massDelete: {why}"))?;
     Ok(settings)
 }
 

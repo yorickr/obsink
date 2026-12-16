@@ -9,10 +9,7 @@ fn two_clis_sync_every_file_type_both_ways() {
     a.start();
     b.start();
     let png: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    a.write(
-        "Notes/n.md",
-        "---\ntitle: A\ntags:\n  - x\n---\nbody text\n",
-    );
+    a.write("Notes/n.md", "---\ntitle: A\ntags:\n  - x\n---\nbody text\n");
     a.write("board.canvas", "{\n\t\"nodes\":[\n\t\t{\"id\":\"n1\",\"type\":\"text\",\"text\":\"hi\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}\n\t],\n\t\"edges\":[]\n}");
     a.write("data/d.json", "{\"a\":1,\"nested\":{\"b\":[1,2]}}");
     a.write("data/c.yaml", "key: value\nlist:\n  - a\n  - b\n");
@@ -36,10 +33,7 @@ fn two_clis_sync_every_file_type_both_ways() {
             )
             && b.read("data/c.yaml").as_deref() == Some("key: value\nlist:\n  - a\n  - b\n")
             && b.read(".obsidian/snippets/x.css").as_deref() == Some("body { color: red; }\n")
-            && json_eq(
-                &b.read(".obsidian/app.json").unwrap_or_default(),
-                "{\"vimMode\":true}",
-            )
+            && json_eq(&b.read(".obsidian/app.json").unwrap_or_default(), "{\"vimMode\":true}")
     });
     assert!(json_eq(
         &b.read("board.canvas").unwrap(),
@@ -49,27 +43,12 @@ fn two_clis_sync_every_file_type_both_ways() {
         &b.read("data/d.json").unwrap(),
         &a.read("data/d.json").unwrap()
     ));
-    assert_eq!(
-        b.read("data/c.yaml").unwrap(),
-        "key: value\nlist:\n  - a\n  - b\n"
-    );
-    assert_eq!(
-        b.read(".obsidian/snippets/x.css").unwrap(),
-        "body { color: red; }\n"
-    );
-    assert!(json_eq(
-        &b.read(".obsidian/app.json").unwrap(),
-        "{\"vimMode\":true}"
-    ));
+    assert_eq!(b.read("data/c.yaml").unwrap(), "key: value\nlist:\n  - a\n  - b\n");
+    assert_eq!(b.read(".obsidian/snippets/x.css").unwrap(), "body { color: red; }\n");
+    assert!(json_eq(&b.read(".obsidian/app.json").unwrap(), "{\"vimMode\":true}"));
 
-    b.write(
-        "Notes/n.md",
-        "---\ntitle: A\ntags:\n  - x\n---\nbody text from B\n",
-    );
-    b.write(
-        "data/d.json",
-        "{\"a\":2,\"nested\":{\"b\":[1,2]},\"new\":true}",
-    );
+    b.write("Notes/n.md", "---\ntitle: A\ntags:\n  - x\n---\nbody text from B\n");
+    b.write("data/d.json", "{\"a\":2,\"nested\":{\"b\":[1,2]},\"new\":true}");
     b.write("data/b-new.md", "created on B\n");
     wait_for("B edits on A", T, || {
         a.read("Notes/n.md").is_some_and(|t| t.contains("from B"))
@@ -100,11 +79,7 @@ fn text_merges_when_both_edit_offline() {
     a.once();
     for d in [&a, &b] {
         let t = d.read("m.md").unwrap();
-        assert!(
-            t.contains("line1 A") && t.contains("line3 B"),
-            "{}: {t:?}",
-            d.name
-        );
+        assert!(t.contains("line1 A") && t.contains("line3 B"), "{}: {t:?}", d.name);
     }
     assert_eq!(a.read("m.md"), b.read("m.md"));
     assert_eq!(a.files(), ["m.md"]);
@@ -124,10 +99,7 @@ fn live_reconnect_after_server_restart_keeps_both_edits() {
     std::thread::sleep(Duration::from_millis(900));
     s.restart();
     wait_for("merge on both", Duration::from_secs(40), || {
-        let (x, y) = (
-            a.read("r.md").unwrap_or_default(),
-            b.read("r.md").unwrap_or_default(),
-        );
+        let (x, y) = (a.read("r.md").unwrap_or_default(), b.read("r.md").unwrap_or_default());
         x == y && x.contains("one A") && x.contains("three B")
     });
 }
@@ -145,12 +117,7 @@ fn rename_and_concurrent_edit_merge() {
     b.once();
     a.once();
     for d in [&a, &b] {
-        assert_eq!(
-            d.read("folder/new.md").as_deref(),
-            Some("line plus\n"),
-            "{}",
-            d.name
-        );
+        assert_eq!(d.read("folder/new.md").as_deref(), Some("line plus\n"), "{}", d.name);
         assert!(!d.exists("old.md"), "{}: old.md still there", d.name);
     }
 }
@@ -201,8 +168,7 @@ fn same_path_created_on_both_sides_makes_a_conflict_file() {
         let files: Vec<String> = d.files().into_iter().filter(|f| f != "seed.md").collect();
         assert_eq!(files.len(), 2, "{}: {files:?}", d.name);
         assert!(
-            files.contains(&"same.md".to_string())
-                && files.contains(&"same (conflict B).md".to_string()),
+            files.contains(&"same.md".to_string()) && files.contains(&"same (conflict B).md".to_string()),
             "{}: {files:?}",
             d.name
         );
@@ -246,10 +212,7 @@ fn conflicts_list_and_diff_show_the_pending_conflict() {
     );
     let (ok, diff) = conflicts_on(&b, "diff", "same.md");
     assert!(ok, "{diff}");
-    assert!(
-        diff.contains("-from A") && diff.contains("+from B"),
-        "{diff}"
-    );
+    assert!(diff.contains("-from A") && diff.contains("+from B"), "{diff}");
 }
 
 #[test]
@@ -313,30 +276,19 @@ fn log_shows_a_conflict_with_the_device_and_the_other_device() {
     same_path_on_both(&a, &b, "same.md");
     let log = |d: &Dev, args: &[&str]| {
         let out = d.cmd().arg("log").args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
     for d in [&a, &b] {
         let all = log(d, &["--kind", "conflict"]);
         let lines: Vec<&str> = all.lines().collect();
         assert_eq!(lines.len(), 1, "{}: {all}", d.name);
-        assert!(
-            lines[0].contains("  B  conflict  same (conflict B).md"),
-            "{all}"
-        );
+        assert!(lines[0].contains("  B  conflict  same (conflict B).md"), "{all}");
         assert!(lines[0].contains("other device A"), "{all}");
         assert!(log(d, &["--kind", "conflict", "--device", "A"]).is_empty());
         assert_eq!(log(d, &["--kind", "conflict", "--device", "B"]), all);
         assert_eq!(log(d, &["--kind", "conflict", "--since", "1h"]), all);
-        assert!(
-            log(d, &["--since", "1h"])
-                .lines()
-                .any(|l| l.contains("  push  "))
-        );
+        assert!(log(d, &["--since", "1h"]).lines().any(|l| l.contains("  push  ")));
     }
     let bad = a.cmd().args(["log", "--since", "soon"]).output().unwrap();
     assert_eq!(bad.status.code(), Some(2));
@@ -358,10 +310,7 @@ fn same_json_on_both_sides_is_adopted_not_duplicated() {
     a.once();
     assert_eq!(a.files(), ["s.json", "seed.md"]);
     assert_eq!(b.files(), ["s.json", "seed.md"]);
-    assert!(json_eq(
-        &a.read("s.json").unwrap(),
-        &b.read("s.json").unwrap()
-    ));
+    assert!(json_eq(&a.read("s.json").unwrap(), &b.read("s.json").unwrap()));
     assert!(a.read("s.json").unwrap().contains("\"b\""));
 }
 
@@ -495,11 +444,7 @@ fn history_and_restore() {
         .args(["history", a.path("h.md").to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8(out.stdout).unwrap();
     let versions: Vec<i64> = text
         .lines()
@@ -508,12 +453,7 @@ fn history_and_restore() {
         .collect();
     assert!(versions.len() >= 2, "{text}");
     let first = versions[0].to_string();
-    let st = a.quiet(&[
-        "restore",
-        a.path("h.md").to_str().unwrap(),
-        "--version",
-        &first,
-    ]);
+    let st = a.quiet(&["restore", a.path("h.md").to_str().unwrap(), "--version", &first]);
     assert!(st.success());
     let restored = a.read("h.md").unwrap();
     assert!(
@@ -568,11 +508,7 @@ fn blob_revs(a: &Dev, path: &str) -> Vec<i64> {
         .args(["history", a.path(path).to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout)
         .unwrap()
         .lines()
@@ -595,12 +531,7 @@ fn history_lists_blob_versions() {
     let revs = blob_revs(&a, "img/h.png");
     assert!(revs.len() >= 2, "{revs:?}");
     let oldest = revs.iter().min().unwrap().to_string();
-    let st = a.quiet(&[
-        "restore",
-        a.path("img/h.png").to_str().unwrap(),
-        "--version",
-        &oldest,
-    ]);
+    let st = a.quiet(&["restore", a.path("img/h.png").to_str().unwrap(), "--version", &oldest]);
     assert!(st.success());
     assert_eq!(a.read_bytes("img/h.png").as_deref(), Some(&v1[..]));
     b.once();
@@ -674,8 +605,7 @@ fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::Atom
                     return;
                 }
                 if buf[..n].starts_with(b"GET /blob/")
-                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_ok()
+                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
                 {
                     let _ = c.write_all(
                         b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
@@ -752,20 +682,14 @@ fn blob_conflict_is_listed_and_resolvable() {
         list.contains("pic.png") && list.contains("pic (conflict B).png"),
         "{list}"
     );
-    assert_eq!(
-        b.read_bytes("pic.png").as_deref(),
-        Some(&b"\x89PNG from A"[..])
-    );
+    assert_eq!(b.read_bytes("pic.png").as_deref(), Some(&b"\x89PNG from A"[..]));
     let (ok, out) = conflicts_on(&b, "keep-mine", "pic.png");
     assert!(ok, "{out}");
     a.once();
     b.once();
     for d in [&a, &b] {
         assert_eq!(visible(d), ["pic.png"], "{}", d.name);
-        assert_eq!(
-            d.read_bytes("pic.png").as_deref(),
-            Some(&b"\x89PNG from B"[..])
-        );
+        assert_eq!(d.read_bytes("pic.png").as_deref(), Some(&b"\x89PNG from B"[..]));
     }
     assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
 
@@ -776,10 +700,7 @@ fn blob_conflict_is_listed_and_resolvable() {
     b.once();
     for d in [&a, &b] {
         assert_eq!(visible(d), ["pic.png"], "{}", d.name);
-        assert_eq!(
-            d.read_bytes("pic.png").as_deref(),
-            Some(&b"\x89PNG from A"[..])
-        );
+        assert_eq!(d.read_bytes("pic.png").as_deref(), Some(&b"\x89PNG from A"[..]));
     }
     assert_eq!(conflicts_listing(&b).trim(), "no pending conflicts");
 }
@@ -1132,7 +1053,10 @@ fn a_failed_pull_of_a_new_allowlist_waits_before_the_next_try() {
         "CREATE TRIGGER boom BEFORE INSERT ON docs WHEN NEW.doc='{id}' BEGIN SELECT RAISE(ABORT,'boom'); END;"
     ))
     .unwrap();
-    b.write(".obsidian/obsink-settings.json", r#"{"allowlist": [".obsidian/**", "**/*.md", "**/*.zip"]}"#);
+    b.write(
+        ".obsidian/obsink-settings.json",
+        r#"{"allowlist": [".obsidian/**", "**/*.md", "**/*.zip"]}"#,
+    );
     b.wait_log("boom", Duration::from_secs(10));
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(b.count_log("WARN"), 1, "{}", b.log_text());
@@ -1329,14 +1253,22 @@ fn a_note_in_a_frame_over_16_mib_reaches_the_other_device() {
     let note = "a line of text\n".repeat(900_000);
     a.write("big.md", &note);
     a.once();
-    let mut pull = b.once_cmd(&[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut pull = b
+        .once_cmd(&[])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let start = Instant::now();
     while pull.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = pull.kill();
     let _ = pull.wait();
-    assert!(b.read("big.md").as_deref() == Some(note.as_str()), "B did not get big.md");
+    assert!(
+        b.read("big.md").as_deref() == Some(note.as_str()),
+        "B did not get big.md"
+    );
 }
 
 #[cfg(unix)]
@@ -1350,7 +1282,11 @@ fn a_failed_send_waits_for_the_next_connection() {
     a.wait_log("blob upload deferred", T);
     set_writable(&blobs, true);
     std::thread::sleep(Duration::from_secs(8));
-    assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 0, "sent without a new connection");
+    assert_eq!(
+        std::fs::read_dir(&blobs).unwrap().count(),
+        0,
+        "sent without a new connection"
+    );
     s.stop();
     s.restart();
     wait_for("the upload", T, || std::fs::read_dir(&blobs).unwrap().count() == 1);
@@ -1367,7 +1303,12 @@ fn once_exits_when_a_send_fails() {
     let blobs = s.data.path().join("blobs");
     set_writable(&blobs, false);
     a.write("p.png", "not sent yet");
-    let mut run = a.once_cmd(&[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut run = a
+        .once_cmd(&[])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     wait_for("the exit", T, || run.try_wait().unwrap().is_some());
     let status = run.try_wait().unwrap();
     let _ = run.kill();

@@ -33,7 +33,12 @@ mod tests {
     #[test]
     fn pairing_prefix_shows_the_ttl() {
         assert_eq!(pairing_code_prefix(900), "pairing code (valid 15 minutes, one use): ");
-        for (ttl, text) in [(60, "1 minute"), (120, "2 minutes"), (90, "90 seconds"), (1, "1 second")] {
+        for (ttl, text) in [
+            (60, "1 minute"),
+            (120, "2 minutes"),
+            (90, "90 seconds"),
+            (1, "1 second"),
+        ] {
             let prefix = pairing_code_prefix(ttl);
             assert!(prefix.contains(&format!("valid {text}, one use)")), "{prefix}");
         }

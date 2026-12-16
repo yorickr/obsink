@@ -8,7 +8,8 @@ export function normalizePath(path: string): string {
   normalizedPath = normalizedPath.replace(/^\/+/, "").replace(/\/+$/, "");
   const segs = normalizedPath.split("/");
 
-  if (normalizedPath === "" || segs.some((seg) => seg === "" || seg === ".." || seg === ".")) throw new Error(`invalid path: ${path}`);
+  if (normalizedPath === "" || segs.some((seg) => seg === "" || seg === ".." || seg === "."))
+    throw new Error(`invalid path: ${path}`);
 
   return normalizedPath;
 }
@@ -58,7 +59,10 @@ function matchSegments(pattern: readonly string[], path: readonly string[]): boo
 
   const [first, ...rest] = pattern;
 
-  if (first === "**") return matchSegments(rest, path) || (!!path.length && !path[0].startsWith(".") && matchSegments(pattern, path.slice(1)));
+  if (first === "**")
+    return (
+      matchSegments(rest, path) || (!!path.length && !path[0].startsWith(".") && matchSegments(pattern, path.slice(1)))
+    );
 
   return !!path.length && segmentMatches(first, path[0]) && matchSegments(rest, path.slice(1));
 }
@@ -69,7 +73,8 @@ const folded = (text: string): string => text.toLowerCase().normalize("NFC");
 /** Throws on an invalid pattern. */
 export function compileAllowlist(patterns: readonly string[]): Allowlist {
   const compiled = patterns.map((pattern) => {
-    if (pattern.split("/").some((segment) => INVALID_SEGMENTS.has(segment))) throw new Error(`invalid pattern ${JSON.stringify(pattern)}`);
+    if (pattern.split("/").some((segment) => INVALID_SEGMENTS.has(segment)))
+      throw new Error(`invalid pattern ${JSON.stringify(pattern)}`);
 
     return folded(pattern).split("/");
   });
@@ -87,7 +92,9 @@ export function compileAllowlist(patterns: readonly string[]): Allowlist {
       return compiled.some((pattern) => matchSegments(pattern, segments));
     },
     namesHidden(name) {
-      return compiled.some((pattern) => pattern.some((segment) => segment.startsWith(".") && segmentMatches(segment, folded(name))));
+      return compiled.some((pattern) =>
+        pattern.some((segment) => segment.startsWith(".") && segmentMatches(segment, folded(name))),
+      );
     },
   };
 }

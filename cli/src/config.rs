@@ -31,9 +31,7 @@ pub const DEVICE_KEY: &str = "device.key";
 pub const REFRESH_TOKEN: &str = "refresh.token";
 
 pub fn default_config_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("obsink")
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("obsink")
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
@@ -86,10 +84,7 @@ impl Config {
     }
 
     pub fn save_pairing(&self, pairing: &Pairing) -> Result<()> {
-        write_private(
-            &self.pairing_path(),
-            serde_json::to_string_pretty(pairing)?.as_bytes(),
-        )
+        write_private(&self.pairing_path(), serde_json::to_string_pretty(pairing)?.as_bytes())
     }
 
     pub fn pairing(&self) -> Result<Pairing> {

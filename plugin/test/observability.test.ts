@@ -5,7 +5,11 @@ import { FileType } from "../src/models";
 
 const cl = useCluster();
 
-const kinds = (c: TestClient, path?: string) => c.engine.activity().filter((e) => !path || e.path === path).map((e) => e.kind);
+const kinds = (c: TestClient, path?: string) =>
+  c.engine
+    .activity()
+    .filter((e) => !path || e.path === path)
+    .map((e) => e.kind);
 
 describe("activity log", () => {
   it("records push and pull events on both engines", async () => {
@@ -15,7 +19,10 @@ describe("activity log", () => {
     b.fs.userWrite("log.md", "from A and B");
     await waitFor(() => a.fs.text("log.md") === "from A and B", "edit on A");
     for (const c of [a, b]) {
-      await waitFor(() => kinds(c, "log.md").includes("push") && kinds(c, "log.md").includes("pull"), `push and pull on ${c.name}`);
+      await waitFor(
+        () => kinds(c, "log.md").includes("push") && kinds(c, "log.md").includes("pull"),
+        `push and pull on ${c.name}`,
+      );
     }
     const e = a.engine.activity().find((x) => x.kind === "push")!;
     expect(e.path).toBe("log.md");

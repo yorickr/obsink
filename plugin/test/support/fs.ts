@@ -4,7 +4,11 @@ import type { VaultFS } from "../../src/fs";
 export class FakeFS implements VaultFS {
   files = new Map<string, { data: Uint8Array; mtime: number }>();
   private clock = 1;
-  private listener: { modified(p: string): void; deleted(p: string): void; renamed(a: string, b: string): void } | null = null;
+  private listener: {
+    modified(p: string): void;
+    deleted(p: string): void;
+    renamed(a: string, b: string): void;
+  } | null = null;
   writes: string[] = [];
   dirs = new Set<string>();
 
@@ -62,7 +66,8 @@ export class FakeFS implements VaultFS {
   async pruneEmptyDirs(p: string): Promise<void> {
     for (let d = dirOf(p); d; d = dirOf(d)) {
       const pre = d + "/";
-      if ([...this.files.keys()].some((k) => k.startsWith(pre)) || [...this.dirs].some((k) => k.startsWith(pre))) return;
+      if ([...this.files.keys()].some((k) => k.startsWith(pre)) || [...this.dirs].some((k) => k.startsWith(pre)))
+        return;
       this.dirs.delete(d);
     }
   }

@@ -3,11 +3,11 @@ mod db;
 mod http;
 mod ws;
 
-use obsink_protocol::frames::AuditKind;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
 use db::Db;
+use obsink_protocol::frames::AuditKind;
 use obsink_protocol::frames::Entry;
 use obsink_protocol::ids::sha256_hex;
 use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
@@ -62,14 +62,7 @@ pub struct AppState {
 
 impl AppState {
     /// Appends a plaintext audit row for `device` and prunes the table.
-    pub fn audit(
-        &self,
-        device: &str,
-        kind: AuditKind,
-        doc: Option<&str>,
-        seq: Option<i64>,
-        size: Option<i64>,
-    ) {
+    pub fn audit(&self, device: &str, kind: AuditKind, doc: Option<&str>, seq: Option<i64>, size: Option<i64>) {
         self.audit_row(device, kind, doc, seq, size, None);
     }
 
@@ -84,17 +77,13 @@ impl AppState {
         payload: Option<&[u8]>,
     ) {
         let now = now_secs();
-        self.db
-            .audit_add(now, device, kind, doc, seq, size, payload);
+        self.db.audit_add(now, device, kind, doc, seq, size, payload);
         self.audit_prune();
     }
 
     pub fn audit_prune(&self) -> usize {
-        self.db.audit_prune(
-            now_secs(),
-            self.cfg.audit_retention_secs,
-            self.cfg.audit_max_rows,
-        )
+        self.db
+            .audit_prune(now_secs(), self.cfg.audit_retention_secs, self.cfg.audit_max_rows)
     }
 }
 
@@ -131,9 +120,7 @@ pub fn router(app_state: Arc<AppState>) -> Router {
         .route(routes::INDEX, get(http::index_get))
         .route(
             routes::BLOB_ROUTE,
-            put(http::blob_put)
-                .get(http::blob_get)
-                .head(http::blob_head),
+            put(http::blob_put).get(http::blob_get).head(http::blob_head),
         )
         .route(routes::WS, get(ws::handler))
         .layer(DefaultBodyLimit::max(SMALL_BODY_BYTES))
@@ -194,8 +181,7 @@ fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, S
         let _ = std::fs::remove_file(data.join(format!("{DB_FILE}{ext}")));
         let _ = std::fs::remove_file(data.join(format!("restore.db.tmp{ext}")));
     }
-    std::fs::rename(&tmp, data.join(DB_FILE))
-        .map_err(|error| format!("cannot replace database: {error}"))?;
+    std::fs::rename(&tmp, data.join(DB_FILE)).map_err(|error| format!("cannot replace database: {error}"))?;
     let blobs = data.join("blobs");
     std::fs::create_dir_all(&blobs).map_err(|error| error.to_string())?;
     if let Ok(reader) = std::fs::read_dir(backup.join("blobs")) {
@@ -212,8 +198,7 @@ fn restore(data: &std::path::Path, backup: &std::path::Path) -> Result<String, S
 
 fn backup(db: &Db, data: &std::path::Path, dest: &std::path::Path) -> Result<usize, String> {
     let blobs = dest.join("blobs");
-    std::fs::create_dir_all(&blobs)
-        .map_err(|error| format!("cannot create {}: {error}", blobs.display()))?;
+    std::fs::create_dir_all(&blobs).map_err(|error| format!("cannot create {}: {error}", blobs.display()))?;
     db.backup_to(dest)
         .map_err(|error| format!("cannot back up database: {error}"))?;
     let mut copied = 0;
@@ -256,11 +241,7 @@ fn print_audit(db: &Db, since: i64) {
             row.doc.as_deref().unwrap_or("-"),
             opt(row.seq),
             opt(row.size),
-            if row.payload.is_some() {
-                "<encrypted>"
-            } else {
-                "-"
-            },
+            if row.payload.is_some() { "<encrypted>" } else { "-" },
         );
     }
 }
@@ -293,11 +274,7 @@ fn fail_error(error: &dyn std::fmt::Display) -> ! {
 }
 
 fn run_restore(config: &Config, args: &[String]) {
-    if let [cmd, dir] = args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
+    if let [cmd, dir] = args.iter().map(String::as_str).collect::<Vec<_>>().as_slice()
         && *cmd == "restore"
     {
         match restore(&config.data, std::path::Path::new(dir)) {
@@ -310,16 +287,17 @@ fn run_restore(config: &Config, args: &[String]) {
 
 /// Runs an admin subcommand. Returns false when `args` is empty and the server must start.
 fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => return false,
         ["pairing-code"] => println!("{}", new_pairing_code(db, config.pairing_ttl_secs)),
         ["devices", "list"] => {
-            for db::DeviceRow { id, name, created, method } in db.list_devices() {
+            for db::DeviceRow {
+                id,
+                name,
+                created,
+                method,
+            } in db.list_devices()
+            {
                 println!("{id}\t{name}\t{}\t{method}", fmt_utc(created));
             }
         }
@@ -337,10 +315,7 @@ fn run_admin(config: &Config, db: &Db, args: &[String]) -> bool {
         ["audit"] => print_audit(db, 0),
         ["audit", "--since", dur] => match parse_duration(dur) {
             Some(secs) => print_audit(db, now_secs() - secs),
-            None => fail(
-                &format!("error: bad duration {dur}. Use 30s, 15m, 2h or 7d."),
-                2,
-            ),
+            None => fail(&format!("error: bad duration {dur}. Use 30s, 15m, 2h or 7d."), 2),
         },
         _ => fail(
             "Usage: obsink-server [pairing-code | devices list | devices revoke <id> | restore <backup-dir> | backup <dest> | audit [--since <dur>]]",
@@ -402,9 +377,7 @@ async fn main() {
     });
     spawn_gc(app_state.clone());
 
-    let listener = tokio::net::TcpListener::bind(&app_state.cfg.bind)
-        .await
-        .expect("bind");
+    let listener = tokio::net::TcpListener::bind(&app_state.cfg.bind).await.expect("bind");
     println!("{}{}", stdout::LISTENING, app_state.cfg.bind);
     axum::serve(listener, router(app_state)).await.unwrap();
 }
@@ -443,11 +416,9 @@ mod tests {
         let content_hash = sha256_hex(&body);
         let path = dir.path().join("blobs").join(&content_hash);
         for _ in 0..50 {
-            app_state.db.record_blob(
-                &content_hash,
-                body.len() as i64,
-                now_secs() - 2 * db::BLOB_GRACE_SECS,
-            );
+            app_state
+                .db
+                .record_blob(&content_hash, body.len() as i64, now_secs() - 2 * db::BLOB_GRACE_SECS);
             let (put_state, gc_state, p, h, b) = (
                 app_state.clone(),
                 app_state.clone(),

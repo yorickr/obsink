@@ -1,11 +1,11 @@
 #![allow(dead_code)]
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sql_query;
 use diesel::sql_types::BigInt;
 use diesel::sqlite::SqliteConnection;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::{SinkExt, StreamExt};
 use obsink_protocol::auth::{new_signing_key, pubkey_b64, sign};
 use obsink_protocol::routes;
@@ -63,12 +63,7 @@ impl Server {
     }
 
     pub async fn post_json(&self, path: &str, body: Value) -> reqwest::Response {
-        self.client
-            .post(self.http(path))
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
+        self.client.post(self.http(path)).json(&body).send().await.unwrap()
     }
 
     pub async fn get_json(&self, path: &str) -> Value {
@@ -109,10 +104,7 @@ impl Server {
             .post_json(routes::AUTH_CHALLENGE, json!({"device_id": device_id}))
             .await;
         assert_eq!(r.status(), 200);
-        r.json::<Value>().await.unwrap()["nonce"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        r.json::<Value>().await.unwrap()["nonce"].as_str().unwrap().to_string()
     }
 
     pub async fn login_raw(&self, body: Value) -> reqwest::Response {
@@ -154,10 +146,9 @@ impl Server {
 
     /// Opens a WebSocket and sends the auth frame. Does not wait for the answer.
     pub async fn ws_raw(&self, session: &str) -> Ws {
-        let (stream, _) =
-            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", self.port, routes::WS))
-                .await
-                .unwrap();
+        let (stream, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}{}", self.port, routes::WS))
+            .await
+            .unwrap();
         let mut ws = Ws { stream };
         ws.send(json!({"t": "auth", "session": session})).await;
         ws
@@ -196,17 +187,12 @@ impl Server {
 }
 
 pub struct Ws {
-    pub stream: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
+    pub stream: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
 }
 
 impl Ws {
     pub async fn send(&mut self, v: Value) {
-        self.stream
-            .send(Message::text(v.to_string()))
-            .await
-            .unwrap();
+        self.stream.send(Message::text(v.to_string())).await.unwrap();
     }
 
     pub async fn recv(&mut self) -> Value {
@@ -244,8 +230,7 @@ impl Ws {
 
     /// Pulls `doc` after `after`. Returns the frames before `synced`, and the `synced` frame.
     pub async fn pull(&mut self, doc: &str, after: i64) -> (Vec<Value>, Value) {
-        self.send(json!({"t": "pull", "doc": doc, "after": after}))
-            .await;
+        self.send(json!({"t": "pull", "doc": doc, "after": after})).await;
         let mut got = vec![];
         loop {
             let m = self.recv().await;
@@ -277,8 +262,7 @@ impl Ws {
     }
 
     pub async fn versions(&mut self) -> Vec<i64> {
-        self.request(json!({"t": "versions", "id": "v", "doc": DOC}))
-            .await["list"]
+        self.request(json!({"t": "versions", "id": "v", "doc": DOC})).await["list"]
             .as_array()
             .unwrap()
             .iter()
@@ -317,10 +301,7 @@ pub fn text(doc: &Doc) -> String {
 }
 
 pub fn full_state(doc: &Doc) -> String {
-    B64.encode(
-        doc.transact()
-            .encode_state_as_update_v1(&yrs::StateVector::default()),
-    )
+    B64.encode(doc.transact().encode_state_as_update_v1(&yrs::StateVector::default()))
 }
 
 pub fn open_db(path: impl AsRef<std::path::Path>) -> SqliteConnection {

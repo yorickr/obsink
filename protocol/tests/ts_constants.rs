@@ -12,7 +12,10 @@ fn constant(name: &str, value: impl std::fmt::Display) -> String {
 }
 
 fn kdf(params: KdfParams) -> String {
-    format!("{{ opslimit: {}, memlimit: {} }} as const", params.opslimit, params.memlimit)
+    format!(
+        "{{ opslimit: {}, memlimit: {} }} as const",
+        params.opslimit, params.memlimit
+    )
 }
 
 fn millis(wait: Duration) -> u128 {
@@ -20,7 +23,10 @@ fn millis(wait: Duration) -> u128 {
 }
 
 fn blob_retry() -> String {
-    let waits: Vec<String> = timers::BLOB_RETRY.iter().map(|wait| millis(*wait).to_string()).collect();
+    let waits: Vec<String> = timers::BLOB_RETRY
+        .iter()
+        .map(|wait| millis(*wait).to_string())
+        .collect();
 
     format!("[{}] as const", waits.join(", "))
 }
@@ -44,7 +50,10 @@ fn route_table() -> String {
         ("WS", routes::WS),
         ("BLOB_PREFIX", blob_prefix.as_str()),
     ];
-    let lines: String = entries.iter().map(|(name, path)| format!("  {name}: \"{path}\",\n")).collect();
+    let lines: String = entries
+        .iter()
+        .map(|(name, path)| format!("  {name}: \"{path}\",\n"))
+        .collect();
 
     format!("export const ROUTE = {{\n{lines}}} as const;\n")
 }

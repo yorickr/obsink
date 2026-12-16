@@ -12,7 +12,9 @@ interface Case {
   values?: Record<string, unknown>;
 }
 
-const cases: Case[] = JSON.parse(readFileSync(new URL("../../protocol/vectors/settings.json", import.meta.url), "utf8")).cases;
+const cases: Case[] = JSON.parse(
+  readFileSync(new URL("../../protocol/vectors/settings.json", import.meta.url), "utf8"),
+).cases;
 const limit = (value: number) => JSON.stringify({ largeFileLimitMiB: value });
 
 describe("settings file", () => {

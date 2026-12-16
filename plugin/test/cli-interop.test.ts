@@ -35,7 +35,10 @@ describe("shared audit log between the CLI and the plugin engine", () => {
     cli.write("cli-note.md", "x");
     await waitFor(() => a.fs.text("cli-note.md") === "x", "note on plugin");
     renameSync(join(cli.folder, "cli-note.md"), join(cli.folder, "cli-moved.md"));
-    await waitFor(async () => (await a.engine.auditLog()).some((e) => e.kind === "rename" && e.path === "cli-moved.md"), "CLI rename in the plugin's audit log");
+    await waitFor(
+      async () => (await a.engine.auditLog()).some((e) => e.kind === "rename" && e.path === "cli-moved.md"),
+      "CLI rename in the plugin's audit log",
+    );
     const rename = (await a.engine.auditLog()).find((e) => e.kind === "rename")!;
     expect(rename.deviceName).toBe("cli");
     expect(rename.message).toBe("from cli-note.md");
@@ -52,10 +55,13 @@ describe("path conflicts with the CLI", () => {
     (b.engine as any).pushDiff = async () => {};
     b.fs.userWrite("same.md", "same text\n");
     await waitFor(() => indexed(b, "same.md"), "B indexed");
-    const run = promisify(execFile)(cliBin, ["--config-dir", cli.cfg, "sync", cli.folder, "--once", "--yes"], { env: { ...process.env, OBSINK_NO_KEYRING: "1" } });
+    const run = promisify(execFile)(cliBin, ["--config-dir", cli.cfg, "sync", cli.folder, "--once", "--yes"], {
+      env: { ...process.env, OBSINK_NO_KEYRING: "1" },
+    });
     await settle(1500);
     delete (b.engine as any).pushDiff;
-    for (const id of (b.engine as any).state.dirtyIds()) await (b.engine as any).pushDiff(await (b.engine as any).loadDoc(id));
+    for (const id of (b.engine as any).state.dirtyIds())
+      await (b.engine as any).pushDiff(await (b.engine as any).loadDoc(id));
     await run;
     expect(cli.run(["log", "--kind", "conflict"]).trim()).toBe("");
     expect(cli.read("same.md")).toBe("same text\n");
@@ -70,7 +76,10 @@ describe("CLI and the plugin engine", () => {
     const p = await cl.client("plugin");
     const png = Uint8Array.from({ length: 4000 }, (_, i) => (i * 13) % 256);
     p.fs.userWrite("Notes/a.md", "---\ntitle: One\ntags: [a, b]\n---\nhello from plugin\n");
-    p.fs.userWrite("c.canvas", '{\n\t"nodes":[\n\t\t{"id":"n1","type":"text","text":"x","x":0,"y":0,"width":5,"height":5}\n\t],\n\t"edges":[]\n}');
+    p.fs.userWrite(
+      "c.canvas",
+      '{\n\t"nodes":[\n\t\t{"id":"n1","type":"text","text":"x","x":0,"y":0,"width":5,"height":5}\n\t],\n\t"edges":[]\n}',
+    );
     p.fs.userWrite("d.json", '{\n  "a": 1,\n  "b": { "c": [1, 2] }\n}\n');
     p.fs.userWrite("y.yaml", "key: value\n# comment\nother: 2\n");
     p.fs.userWrite("img/p.png", png);
@@ -79,7 +88,10 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => json(cli.read("c.canvas"))?.nodes?.[0]?.id === "n1", "canvas on CLI");
     await waitFor(() => isDeepStrictEqual(json(cli.read("d.json")), { a: 1, b: { c: [1, 2] } }), "json on CLI");
     await waitFor(() => cli.read("y.yaml")?.includes("key: value") === true, "yaml on CLI");
-    await waitFor(() => cli.exists("img/p.png") && readFileSync(join(cli.folder, "img/p.png")).equals(png), "attachment on CLI");
+    await waitFor(
+      () => cli.exists("img/p.png") && readFileSync(join(cli.folder, "img/p.png")).equals(png),
+      "attachment on CLI",
+    );
     await waitFor(() => json(cli.read(".obsidian/app.json"))?.vimMode === true, "config on CLI");
     p.fs.userWrite("Notes/a.md", "---\ntitle: Two\ntags: [a, b]\n---\nhello from plugin\n");
     await waitFor(() => cli.read("Notes/a.md")?.includes("title: Two") === true, "fm edit on CLI");
@@ -95,7 +107,10 @@ describe("CLI and the plugin engine", () => {
     cli.write("n.md", "---\ntitle: From CLI\n---\nbody\n");
     cli.write("b.canvas", '{\n\t"nodes":[],\n\t"edges":[]\n}');
     cli.write("j.json", '{"x":1,"y":[1,2]}');
-    cli.write("img/q.png", Uint8Array.from({ length: 3000 }, (_, i) => (i * 5) % 256));
+    cli.write(
+      "img/q.png",
+      Uint8Array.from({ length: 3000 }, (_, i) => (i * 5) % 256),
+    );
     await waitFor(() => p.fs.text("n.md") === "---\ntitle: From CLI\n---\nbody\n", "note on plugin");
     await waitFor(() => json(p.fs.text("b.canvas")) !== undefined, "canvas on plugin");
     await waitFor(() => isDeepStrictEqual(json(p.fs.text("j.json")), { x: 1, y: [1, 2] }), "json on plugin");
@@ -107,7 +122,11 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => p.fs.files.has("renamed.md") && !p.fs.files.has("n.md"), "rename on plugin");
     rmSync(join(cli.folder, "j.json"));
     await waitFor(() => !p.fs.files.has("j.json"), "delete on plugin");
-    await waitFor(async () => (await p.engine.auditLog()).some((e) => e.kind === "delete" && e.path === "j.json" && e.origin === "local"), "local delete from the CLI in the log");
+    await waitFor(
+      async () =>
+        (await p.engine.auditLog()).some((e) => e.kind === "delete" && e.path === "j.json" && e.origin === "local"),
+      "local delete from the CLI in the log",
+    );
   });
 
   it("an old copy of a note deleted by the plugin is kept and not uploaded when a CLI with no state syncs it without a terminal", async () => {
@@ -116,7 +135,10 @@ describe("CLI and the plugin engine", () => {
     await waitFor(() => indexed(p, "gone.md"), "indexed");
     await settle(400);
     p.fs.userRemove("gone.md");
-    await waitFor(() => sql(cl.server, "select count(*) from files where deleted = 1") === "1", "deleted on the server");
+    await waitFor(
+      () => sql(cl.server, "select count(*) from files where deleted = 1") === "1",
+      "deleted on the server",
+    );
     const cli = await startCli(cl, cl.master, "device_key", { "gone.md": "old text\n" });
     await settle(500);
     expect(cli.exists("gone.md")).toBe(true);
@@ -135,7 +157,10 @@ describe("CLI and the plugin engine", () => {
     p.fs.userWrite("m.md", "the quick fox jumps\n");
     await settle(700);
     p.engine.resume();
-    await waitFor(() => p.fs.text("m.md") === "the quick brown fox jumps\n" && cli.read("m.md") === "the quick brown fox jumps\n", "merged");
+    await waitFor(
+      () => p.fs.text("m.md") === "the quick brown fox jumps\n" && cli.read("m.md") === "the quick brown fox jumps\n",
+      "merged",
+    );
   });
 
   it("does not make the plugin and CLI fight over the same file", async () => {
@@ -163,7 +188,10 @@ describe("CLI and the plugin engine", () => {
     pKey.fs.userWrite("pk.md", "from plugin key\n");
     pOidc.fs.userWrite("po.md", "from plugin oidc\n");
     const all = ["k.md", "o.md", "pk.md", "po.md"];
-    await waitFor(() => all.every((f) => cliKey.read(f) && cliOidc.read(f) && pKey.fs.text(f) && pOidc.fs.text(f)), "every note on every device");
+    await waitFor(
+      () => all.every((f) => cliKey.read(f) && cliOidc.read(f) && pKey.fs.text(f) && pOidc.fs.text(f)),
+      "every note on every device",
+    );
     expect(pOidc.fs.text("k.md")).toBe("from cli key\n");
     expect(cliKey.read("po.md")).toBe("from plugin oidc\n");
   });

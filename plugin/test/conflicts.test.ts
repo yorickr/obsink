@@ -4,7 +4,8 @@ import { useCluster, clashBetween, conflictBetween } from "./support/cluster";
 
 const cl = useCluster();
 
-const names = (c: { fs: { files: Map<string, unknown> } }, stem: string) => [...c.fs.files.keys()].filter((p) => p.startsWith(stem)).sort();
+const names = (c: { fs: { files: Map<string, unknown> } }, stem: string) =>
+  [...c.fs.files.keys()].filter((p) => p.startsWith(stem)).sort();
 
 describe("path conflicts", () => {
   it("identical notes at the same path make no conflict copy", async () => {
@@ -169,7 +170,8 @@ describe("path conflicts", () => {
     (b.engine as any).pushDiff = async () => {};
     return async () => {
       delete (b.engine as any).pushDiff;
-      for (const id of (b.engine as any).state.dirtyIds()) await (b.engine as any).pushDiff(await (b.engine as any).loadDoc(id));
+      for (const id of (b.engine as any).state.dirtyIds())
+        await (b.engine as any).pushDiff(await (b.engine as any).loadDoc(id));
     };
   }
 

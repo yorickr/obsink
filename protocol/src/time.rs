@@ -1,10 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
 }
 
 pub fn now_ms() -> i64 {
@@ -42,7 +39,11 @@ pub fn parse_duration(duration_text: &str) -> Option<i64> {
         "d" => 86400,
         _ => return None,
     };
-    amount.parse::<i64>().ok().filter(|amount| *amount >= 0)?.checked_mul(unit_seconds)
+    amount
+        .parse::<i64>()
+        .ok()
+        .filter(|amount| *amount >= 0)?
+        .checked_mul(unit_seconds)
 }
 
 #[cfg(test)]

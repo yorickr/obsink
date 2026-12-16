@@ -1,9 +1,5 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsink_protocol::frames::{
-    AuditDevice, AuditKind, AuditRow, Entry, EntryType, RowKind, VersionInfo,
-};
-use obsink_protocol::ids::FileType;
 use diesel::connection::SimpleConnection;
 use diesel::dsl::{count_star, max};
 use diesel::prelude::*;
@@ -11,6 +7,8 @@ use diesel::sql_types::{Binary, Text};
 use diesel::sqlite::SqliteConnection;
 use diesel::upsert::excluded;
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+use obsink_protocol::frames::{AuditDevice, AuditKind, AuditRow, Entry, EntryType, RowKind, VersionInfo};
+use obsink_protocol::ids::FileType;
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -211,9 +209,8 @@ impl Db {
     pub fn open(path: &Path) -> Result<Db, Error> {
         let url = path.to_str().ok_or("database path is not UTF-8")?;
         let mut connection = SqliteConnection::establish(url)?;
-        connection.batch_execute(
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
-        )?;
+        connection
+            .batch_execute("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
         // The write lock stops a second process from running the same migration.
         connection.immediate_transaction::<_, Error, _>(|transaction| {
             transaction.run_pending_migrations(MIGRATIONS)?;
@@ -369,10 +366,7 @@ impl Db {
         let old = diesel::delete(audit::table.filter(audit::time.lt(now - retention_secs)))
             .execute(connection)
             .unwrap();
-        let newest: Option<i64> = audit::table
-            .select(max(audit::id))
-            .first(connection)
-            .unwrap();
+        let newest: Option<i64> = audit::table.select(max(audit::id)).first(connection).unwrap();
         let over = newest.map_or(0, |newest| {
             diesel::delete(audit::table.filter(audit::id.le(newest - max_rows.max(1))))
                 .execute(connection)
@@ -407,7 +401,10 @@ impl Db {
     pub fn audit_devices(&self) -> Vec<AuditDevice> {
         self.list_devices()
             .into_iter()
-            .map(|device| AuditDevice { id: device.id, name: device.name })
+            .map(|device| AuditDevice {
+                id: device.id,
+                name: device.name,
+            })
             .collect()
     }
 
@@ -430,69 +427,65 @@ impl Db {
 
     pub fn vault_init(&self, value: &Vault) -> bool {
         transaction(&mut self.c(), |transaction| {
-                let exists: i64 = vault::table
-                    .filter(vault::key.eq("salt"))
-                    .select(count_star())
-                    .first(transaction)?;
-                if exists > 0 {
-                    return Ok(false);
-                }
-                for (setting_name, setting_value) in [
-                    ("salt", &value.salt),
-                    ("kdf", &value.kdf),
-                    ("key_check", &value.key_check),
-                ] {
-                    diesel::insert_into(vault::table)
-                        .values((vault::key.eq(setting_name), vault::value.eq(setting_value)))
-                        .execute(transaction)?;
-                }
-                QueryResult::Ok(true)
-            })
-            .unwrap()
+            let exists: i64 = vault::table
+                .filter(vault::key.eq("salt"))
+                .select(count_star())
+                .first(transaction)?;
+            if exists > 0 {
+                return Ok(false);
+            }
+            for (setting_name, setting_value) in [
+                ("salt", &value.salt),
+                ("kdf", &value.kdf),
+                ("key_check", &value.key_check),
+            ] {
+                diesel::insert_into(vault::table)
+                    .values((vault::key.eq(setting_name), vault::value.eq(setting_value)))
+                    .execute(transaction)?;
+            }
+            QueryResult::Ok(true)
+        })
+        .unwrap()
     }
 
     pub fn push_update(&self, doc: &str, data: &[u8], now: i64) -> i64 {
         transaction(&mut self.c(), |transaction| {
-                let seq = doc_seq(transaction, doc)? + 1;
-                diesel::replace_into(docseq::table)
-                    .values((docseq::doc_id.eq(doc), docseq::seq.eq(seq)))
-                    .execute(transaction)?;
-                diesel::insert_into(updates::table)
-                    .values((
-                        updates::doc_id.eq(doc),
-                        updates::seq.eq(seq),
-                        updates::data.eq(data),
-                        updates::created.eq(now),
-                    ))
-                    .execute(transaction)?;
-                QueryResult::Ok(seq)
-            })
-            .unwrap()
+            let seq = doc_seq(transaction, doc)? + 1;
+            diesel::replace_into(docseq::table)
+                .values((docseq::doc_id.eq(doc), docseq::seq.eq(seq)))
+                .execute(transaction)?;
+            diesel::insert_into(updates::table)
+                .values((
+                    updates::doc_id.eq(doc),
+                    updates::seq.eq(seq),
+                    updates::data.eq(data),
+                    updates::created.eq(now),
+                ))
+                .execute(transaction)?;
+            QueryResult::Ok(seq)
+        })
+        .unwrap()
     }
 
     pub fn pull(&self, doc: &str, after: i64) -> PullResult {
         transaction(&mut self.c(), |transaction| {
-                let seq = doc_seq(transaction, doc)?;
-                let snap: Option<Snapshot> = snapshots::table
-                    .filter(snapshots::doc_id.eq(doc))
-                    .order(snapshots::upto.desc())
-                    .select((snapshots::upto, snapshots::data))
-                    .first(transaction)
-                    .optional()?;
-                let snapshot = snap.filter(|snap| after < snap.upto);
-                let from = snapshot.as_ref().map(|chosen| chosen.upto).unwrap_or(after).max(after);
-                let updates = updates::table
-                    .filter(updates::doc_id.eq(doc).and(updates::seq.gt(from)))
-                    .order(updates::seq)
-                    .select((updates::seq, updates::data))
-                    .load(transaction)?;
-                QueryResult::Ok(PullResult {
-                    snapshot,
-                    updates,
-                    seq,
-                })
-            })
-            .unwrap()
+            let seq = doc_seq(transaction, doc)?;
+            let snap: Option<Snapshot> = snapshots::table
+                .filter(snapshots::doc_id.eq(doc))
+                .order(snapshots::upto.desc())
+                .select((snapshots::upto, snapshots::data))
+                .first(transaction)
+                .optional()?;
+            let snapshot = snap.filter(|snap| after < snap.upto);
+            let from = snapshot.as_ref().map(|chosen| chosen.upto).unwrap_or(after).max(after);
+            let updates = updates::table
+                .filter(updates::doc_id.eq(doc).and(updates::seq.gt(from)))
+                .order(updates::seq)
+                .select((updates::seq, updates::data))
+                .load(transaction)?;
+            QueryResult::Ok(PullResult { snapshot, updates, seq })
+        })
+        .unwrap()
     }
 
     pub fn put_snapshot(
@@ -504,40 +497,37 @@ impl Db {
         retention: i64,
     ) -> Result<(), &'static str> {
         transaction(&mut self.c(), |transaction| {
-                if upto < 1 || upto > doc_seq(transaction, doc)? {
-                    return Ok(Err("snapshot beyond log"));
-                }
-                let latest: Option<i64> = snapshots::table
-                    .filter(snapshots::doc_id.eq(doc))
-                    .select(max(snapshots::upto))
-                    .first(transaction)?;
-                if upto <= latest.unwrap_or(0) {
-                    return Ok(Ok(()));
-                }
-                diesel::insert_into(snapshots::table)
-                    .values((
-                        snapshots::doc_id.eq(doc),
-                        snapshots::upto.eq(upto),
-                        snapshots::data.eq(data),
-                        snapshots::created.eq(now),
-                    ))
-                    .execute(transaction)?;
-                diesel::delete(updates::table.filter(updates::doc_id.eq(doc).and(updates::seq.le(upto))))
-                    .execute(transaction)?;
-                let kept: Vec<i64> = snapshots::table
-                    .filter(snapshots::doc_id.eq(doc))
-                    .order(snapshots::upto.desc())
-                    .limit(retention.max(1))
-                    .select(snapshots::upto)
-                    .load(transaction)?;
-                diesel::delete(
-                    snapshots::table
-                        .filter(snapshots::doc_id.eq(doc).and(snapshots::upto.ne_all(kept))),
-                )
+            if upto < 1 || upto > doc_seq(transaction, doc)? {
+                return Ok(Err("snapshot beyond log"));
+            }
+            let latest: Option<i64> = snapshots::table
+                .filter(snapshots::doc_id.eq(doc))
+                .select(max(snapshots::upto))
+                .first(transaction)?;
+            if upto <= latest.unwrap_or(0) {
+                return Ok(Ok(()));
+            }
+            diesel::insert_into(snapshots::table)
+                .values((
+                    snapshots::doc_id.eq(doc),
+                    snapshots::upto.eq(upto),
+                    snapshots::data.eq(data),
+                    snapshots::created.eq(now),
+                ))
                 .execute(transaction)?;
-                QueryResult::Ok(Ok(()))
-            })
-            .unwrap()
+            diesel::delete(updates::table.filter(updates::doc_id.eq(doc).and(updates::seq.le(upto))))
+                .execute(transaction)?;
+            let kept: Vec<i64> = snapshots::table
+                .filter(snapshots::doc_id.eq(doc))
+                .order(snapshots::upto.desc())
+                .limit(retention.max(1))
+                .select(snapshots::upto)
+                .load(transaction)?;
+            diesel::delete(snapshots::table.filter(snapshots::doc_id.eq(doc).and(snapshots::upto.ne_all(kept))))
+                .execute(transaction)?;
+            QueryResult::Ok(Ok(()))
+        })
+        .unwrap()
     }
 
     pub fn list_versions(&self, doc: &str) -> Vec<VersionInfo> {
@@ -709,7 +699,12 @@ impl Db {
                 .unwrap();
         };
         let mut dead = Vec::new();
-        for BlobRow { hash: content_hash, unref_since: since, created } in all {
+        for BlobRow {
+            hash: content_hash,
+            unref_since: since,
+            created,
+        } in all
+        {
             let young = now - created < BLOB_GRACE_SECS;
             if referenced.contains(&content_hash) {
                 if since.is_some() {
@@ -733,8 +728,7 @@ impl Db {
 }
 
 fn row_kind(name: String) -> RowKind {
-    name.parse()
-        .map_or_else(|_| RowKind::Unknown(name), RowKind::Known)
+    name.parse().map_or_else(|_| RowKind::Unknown(name), RowKind::Known)
 }
 
 fn entry_type(name: String) -> EntryType {
@@ -746,10 +740,7 @@ fn entry_type(name: String) -> EntryType {
 
 /// The type changes that a client may make to an existing file.
 fn type_change_allowed(from: FileType, to: FileType) -> bool {
-    from == to
-        || from == FileType::Blob
-        || to == FileType::Blob
-        || (from == FileType::Data && to == FileType::Config)
+    from == to || from == FileType::Blob || to == FileType::Blob || (from == FileType::Data && to == FileType::Config)
 }
 
 /// Rejects an index entry whose type change is not allowed, whose blob is missing or whose path is taken.
@@ -917,10 +908,7 @@ mod tests {
         d.put_snapshot("doc", 3, b"snap", 0, 20).unwrap();
         let p = d.pull("doc", 0);
         assert_eq!(p.snapshot.unwrap().upto, 3);
-        assert_eq!(
-            p.updates.iter().map(|u| u.seq).collect::<Vec<_>>(),
-            vec![4, 5]
-        );
+        assert_eq!(p.updates.iter().map(|u| u.seq).collect::<Vec<_>>(), vec![4, 5]);
         assert_eq!(d.push_update("doc", &[9], 0), 6);
         let p = d.pull("doc", 4);
         assert!(p.snapshot.is_none());
@@ -998,18 +986,8 @@ mod tests {
     #[test]
     fn index_revs_increase() {
         let d = db();
-        let a = d
-            .index_put(&entry("a", "1", false), 0)
-            .ok()
-            .unwrap()
-            .rev
-            .unwrap();
-        let b = d
-            .index_put(&entry("b", "2", false), 0)
-            .ok()
-            .unwrap()
-            .rev
-            .unwrap();
+        let a = d.index_put(&entry("a", "1", false), 0).ok().unwrap().rev.unwrap();
+        let b = d.index_put(&entry("b", "2", false), 0).ok().unwrap().rev.unwrap();
         assert!(b > a);
         let (rev, es) = d.index_since(a);
         assert_eq!(rev, b);
@@ -1094,10 +1072,7 @@ mod tests {
         }
         let v = d.blob_versions(&e.file);
         assert_eq!(v.len(), 2);
-        assert_eq!(
-            (v[0].blob.as_str(), v[0].created, v[0].size),
-            (b.as_str(), 20, 2)
-        );
+        assert_eq!((v[0].blob.as_str(), v[0].created, v[0].size), (b.as_str(), 20, 2));
         assert_eq!(v[1].blob, a);
         assert!(v[0].rev > v[1].rev);
     }
@@ -1163,16 +1138,36 @@ mod tests {
         assert_eq!(d.device_pubkey("dev1").as_deref(), Some("pubkey"));
         let device = &d.list_devices()[0];
         assert_eq!(
-            (device.id.as_str(), device.name.as_str(), device.created, device.method.as_str()),
+            (
+                device.id.as_str(),
+                device.name.as_str(),
+                device.created,
+                device.method.as_str()
+            ),
             ("dev1", "laptop", 10, "device_key")
         );
         assert_eq!(d.vault_get().unwrap().key_check, "check");
         let pulled = d.pull("doc", 0);
-        assert_eq!(pulled.snapshot, Some(Snapshot { upto: 1, data: b"snap".to_vec() }));
-        assert_eq!(pulled.updates, [Update { seq: 2, data: b"two".to_vec() }]);
+        assert_eq!(
+            pulled.snapshot,
+            Some(Snapshot {
+                upto: 1,
+                data: b"snap".to_vec()
+            })
+        );
+        assert_eq!(
+            pulled.updates,
+            [Update {
+                seq: 2,
+                data: b"two".to_vec()
+            }]
+        );
         assert_eq!(d.list_versions("doc")[0].size, 4);
         let (rev, entries) = d.index_since(0);
-        assert_eq!((rev, entries[0].deleted, entries[0].blob.clone()), (1, false, Some("1".repeat(64))));
+        assert_eq!(
+            (rev, entries[0].deleted, entries[0].blob.clone()),
+            (1, false, Some("1".repeat(64)))
+        );
         assert_eq!(d.blob_versions(&"a".repeat(32))[0].size, 7);
         assert_eq!(d.audit_since(0, 0, 10)[0].payload.as_deref(), Some("eA=="));
         assert_eq!(d.push_update("doc", b"three", 7), 3);

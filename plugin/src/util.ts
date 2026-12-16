@@ -4,7 +4,8 @@ import type * as YDoc from "yjs";
 export function b64enc(rawBytes: Uint8Array): string {
   let binaryString = "";
 
-  for (let i = 0; i < rawBytes.length; i += 0x8000) binaryString += String.fromCharCode(...rawBytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < rawBytes.length; i += 0x8000)
+    binaryString += String.fromCharCode(...rawBytes.subarray(i, i + 0x8000));
 
   return btoa(binaryString);
 }
@@ -69,7 +70,9 @@ export function deepEqual(left: unknown, right: unknown): boolean {
 
   if (keysFirst.length !== keysSecond.length) return false;
 
-  return keysFirst.every((fieldKey) => deepEqual((left as Record<string, unknown>)[fieldKey], (right as Record<string, unknown>)[fieldKey]));
+  return keysFirst.every((fieldKey) =>
+    deepEqual((left as Record<string, unknown>)[fieldKey], (right as Record<string, unknown>)[fieldKey]),
+  );
 }
 
 const DIFF_LIMIT = 400_000;
@@ -83,7 +86,8 @@ function commonAffixes(prev: string, next: string): { head: number; tail: number
 
   let tail = 0;
 
-  while (tail < max - head && prev.charCodeAt(prev.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail)) tail++;
+  while (tail < max - head && prev.charCodeAt(prev.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail))
+    tail++;
 
   return { head, tail };
 }

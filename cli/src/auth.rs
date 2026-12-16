@@ -176,9 +176,7 @@ impl Auth {
             .send()
             .await?;
         if response.status().is_client_error() {
-            return relogin(
-                "the identity provider refused the refresh token. Run `obsink login` again.",
-            );
+            return relogin("the identity provider refused the refresh token. Run `obsink login` again.");
         }
         if !response.status().is_success() {
             bail!("token refresh failed ({})", response.status());
@@ -211,10 +209,7 @@ async fn token_request(
         return Ok(Ok(response.json().await?));
     }
     let body: Value = response.json().await.unwrap_or(Value::Null);
-    Ok(Err(body["error"]
-        .as_str()
-        .unwrap_or("unknown error")
-        .to_string()))
+    Ok(Err(body["error"].as_str().unwrap_or("unknown error").to_string()))
 }
 
 /// Runs the device grant (RFC 8628) when the IdP has it, else authorization code with PKCE
@@ -359,10 +354,7 @@ async fn pkce_loopback(
     scopes: &str,
 ) -> Result<TokenResp> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let redirect = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr()?.port()
-    );
+    let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
     let verifier = B64U.encode(rand::random::<[u8; 32]>());
     let challenge = B64U.encode(Sha256::digest(verifier.as_bytes()));
     let oauth_state = hex::encode(rand::random::<[u8; 16]>());

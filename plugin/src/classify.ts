@@ -15,7 +15,12 @@ export const enabledPluginsPath = (configDir: string): string => `${configDir}/$
 export type PluginOverride = "on" | "off";
 
 /** True when a plugin runs on this device: "on" here, or no override and in the shared list. `blocked`: a desktop-only plugin on mobile. */
-export function runsHere(id: string, shared: ReadonlySet<string>, overrides: Record<string, PluginOverride>, blocked = false): boolean {
+export function runsHere(
+  id: string,
+  shared: ReadonlySet<string>,
+  overrides: Record<string, PluginOverride>,
+  blocked = false,
+): boolean {
   if (blocked) return false;
 
   const pluginOverride = overrides[id];
@@ -49,7 +54,12 @@ const PER_DEVICE = new Set(["cache", ENABLED_PLUGINS_FILE]);
 /** True for a path in a hidden folder, or a hidden file. The config folder at the top level and the names
  *  that the allowlist gives are not hidden. */
 export function hiddenSkipped(path: string, opts: ClassifyOptions): boolean {
-  return path.split("/").some((segment, i) => segment.startsWith(".") && !(i === 0 && segment === opts.configDir) && !opts.allowlist.namesHidden(segment));
+  return path
+    .split("/")
+    .some(
+      (segment, i) =>
+        segment.startsWith(".") && !(i === 0 && segment === opts.configDir) && !opts.allowlist.namesHidden(segment),
+    );
 }
 
 /** Matches the path against the allowlist, where `.obsidian` stands for the config folder. */
@@ -95,7 +105,10 @@ const BY_EXTENSION = new Map<string, FileType>([
 
 /** True for a type change that a local edit makes. The server accepts the same changes. */
 export function typeChangeAllowed(from: FileType, to: FileType): boolean {
-  return from !== to && (from === FileType.Blob || to === FileType.Blob || (from === FileType.Data && to === FileType.Config));
+  return (
+    from !== to &&
+    (from === FileType.Blob || to === FileType.Blob || (from === FileType.Data && to === FileType.Config))
+  );
 }
 
 /** The format of a synced file, from its path and type. */

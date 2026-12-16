@@ -6,8 +6,8 @@ use yrs::any::Number;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Doc, GetString, Map as _, MapRef, OffsetKind, Options, Out, ReadTxn, StateVector, Text,
-    TextRef, Transact, TransactionMut, Update,
+    Any, Doc, GetString, Map as _, MapRef, OffsetKind, Options, Out, ReadTxn, StateVector, Text, TextRef, Transact,
+    TransactionMut, Update,
 };
 
 pub type Obj = Map<String, Value>;
@@ -177,8 +177,10 @@ pub fn json_to_any(value: &Value) -> Any {
         Value::String(string_value) => Any::String(Arc::from(string_value.as_str())),
         Value::Array(items) => Any::Array(items.iter().map(json_to_any).collect::<Vec<_>>().into()),
         Value::Object(object_fields) => {
-            let fields: HashMap<String, Any> =
-                object_fields.iter().map(|(field_key, value)| (field_key.clone(), json_to_any(value))).collect();
+            let fields: HashMap<String, Any> = object_fields
+                .iter()
+                .map(|(field_key, value)| (field_key.clone(), json_to_any(value)))
+                .collect();
             Any::Map(Arc::new(fields))
         }
     }
@@ -215,7 +217,9 @@ pub fn apply_text_diff(transaction: &mut TransactionMut, text_ref: &TextRef, nex
             prefix += 1;
         }
         let mut suffix = 0;
-        while suffix < max - prefix && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix] {
+        while suffix < max - prefix
+            && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
+        {
             suffix += 1;
         }
         let del: String = old_chars[prefix..old_chars.len() - suffix].iter().collect();
@@ -270,12 +274,13 @@ pub fn update_sv(update: &[u8]) -> StateVector {
 pub fn apply_update(doc: &Doc, update: &[u8], origin: &str) -> Result<(), String> {
     let decoded_update = Update::decode_v1(update).map_err(|error| error.to_string())?;
     let mut transaction = doc.transact_mut_with(origin);
-    transaction.apply_update(decoded_update).map_err(|error| error.to_string())
+    transaction
+        .apply_update(decoded_update)
+        .map_err(|error| error.to_string())
 }
 
 pub fn encode_full(doc: &Doc) -> Vec<u8> {
-    doc.transact()
-        .encode_state_as_update_v1(&StateVector::default())
+    doc.transact().encode_state_as_update_v1(&StateVector::default())
 }
 
 pub fn encode_diff(doc: &Doc, since: &[u8]) -> Vec<u8> {

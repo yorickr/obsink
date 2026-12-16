@@ -1,7 +1,23 @@
-import { classify, enabledPluginsPath, pluginFileOf, pluginSettingsOf, sharedPluginsPath, PLUGIN_FILE_MAX, PLUGIN_ID } from "./classify";
+import {
+  classify,
+  enabledPluginsPath,
+  pluginFileOf,
+  pluginSettingsOf,
+  sharedPluginsPath,
+  PLUGIN_FILE_MAX,
+  PLUGIN_ID,
+} from "./classify";
 import { FileType } from "./models";
 import { PREFIX } from "./keys";
-import { MANIFEST_FILE, BUNDLE_FAILED, PLUGIN_QUIET_MS, type FileRec, dec, cmpVersion, type SyncEngine } from "./engine";
+import {
+  MANIFEST_FILE,
+  BUNDLE_FAILED,
+  PLUGIN_QUIET_MS,
+  type FileRec,
+  dec,
+  cmpVersion,
+  type SyncEngine,
+} from "./engine";
 
 const BUNDLE_DEBOUNCE_MS = 300;
 
@@ -59,7 +75,12 @@ export class PluginBundles {
     await this.engine.o.plugins?.removing(id);
 
     for (const fileRecord of this.engine.files.values()) {
-      if (fileRecord.deleted || (this.pluginFile(fileRecord.path)?.id ?? pluginSettingsOf(fileRecord.path, this.engine.o.settings().configDir)) !== id) continue;
+      if (
+        fileRecord.deleted ||
+        (this.pluginFile(fileRecord.path)?.id ??
+          pluginSettingsOf(fileRecord.path, this.engine.o.settings().configDir)) !== id
+      )
+        continue;
 
       await this.engine.lock(fileRecord.file, async () => {
         await this.engine.removeLocal(fileRecord);
@@ -115,7 +136,9 @@ export class PluginBundles {
     try {
       const parsedIds = JSON.parse(await this.engine.o.fs.read(path));
 
-      return Array.isArray(parsedIds) ? new Set(parsedIds.filter((item): item is string => typeof item === "string")) : null;
+      return Array.isArray(parsedIds)
+        ? new Set(parsedIds.filter((item): item is string => typeof item === "string"))
+        : null;
     } catch {
       return null;
     }
@@ -151,7 +174,8 @@ export class PluginBundles {
 
     const next = this.sharedAfterToggle(prev, now, over);
 
-    if (next.size !== this.shared.size || [...next].some((id) => !this.shared.has(id))) await this.setSharedPlugins(next);
+    if (next.size !== this.shared.size || [...next].some((id) => !this.shared.has(id)))
+      await this.setSharedPlugins(next);
   }
 
   private sharedAfterToggle(prev: Set<string>, now: Set<string>, over: Record<string, string>): Set<string> {
@@ -172,7 +196,10 @@ export class PluginBundles {
 
     await this.engine.scan();
 
-    for (const id of on) await this.engine.lock("bundle:" + id, () => this.applyBundle(id)).catch((error) => this.engine.log(BUNDLE_FAILED, id, error));
+    for (const id of on)
+      await this.engine
+        .lock("bundle:" + id, () => this.applyBundle(id))
+        .catch((error) => this.engine.log(BUNDLE_FAILED, id, error));
   }
 
   /** A plugin file outside of an upload of its bundle, or a too large one, is not a new file. */
@@ -206,7 +233,10 @@ export class PluginBundles {
       bundleKey,
       setTimeout(() => {
         this.engine.timers.delete(bundleKey);
-        this.engine.background("plugin bundle " + id, this.engine.lock("bundle:" + id, () => this.applyBundle(id)));
+        this.engine.background(
+          "plugin bundle " + id,
+          this.engine.lock("bundle:" + id, () => this.applyBundle(id)),
+        );
       }, BUNDLE_DEBOUNCE_MS),
     );
   }
@@ -228,7 +258,15 @@ export class PluginBundles {
 
   /** The version in the server `manifest.json` of a plugin, or null when the server has none. Cached per blob in kv. */
   private async serverManifestVersion(id: string): Promise<string | null> {
-    const man = this.engine.files.values().find((fileRecord) => !fileRecord.deleted && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id && this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
+    const man = this.engine.files
+      .values()
+      .find(
+        (fileRecord) =>
+          !fileRecord.deleted &&
+          fileRecord.blob &&
+          this.pluginFile(fileRecord.path)?.id === id &&
+          this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE,
+      );
 
     if (!man) return null;
 
@@ -266,7 +304,10 @@ export class PluginBundles {
     this.bundleUploading.add(id);
 
     try {
-      for (const path of [...paths.filter((candidate) => candidate !== man), ...paths.filter((candidate) => candidate === man)]) {
+      for (const path of [
+        ...paths.filter((candidate) => candidate !== man),
+        ...paths.filter((candidate) => candidate === man),
+      ]) {
         const fileRecord = this.engine.recByPath(path);
 
         if (fileRecord && !fileRecord.deleted) await this.engine.reconcile(fileRecord.file);
@@ -286,7 +327,9 @@ export class PluginBundles {
 
       const version = (await this.localManifestVersion(id))!;
       const man = this.manifestPath(id);
-      const paths = (await this.engine.o.fs.list()).filter((path) => this.pluginFile(path)?.id === id && classify(path, this.engine.o.settings()));
+      const paths = (await this.engine.o.fs.list()).filter(
+        (path) => this.pluginFile(path)?.id === id && classify(path, this.engine.o.settings()),
+      );
 
       await this.uploadBundleFiles(id, paths, man);
 
@@ -301,9 +344,21 @@ export class PluginBundles {
   async applyBundle(id: string): Promise<void> {
     if (!this.engine.o.settings().pluginRuns(id) || this.engine.stopped) return;
 
-    const recs = this.engine.files.values().filter((fileRecord) => !fileRecord.deleted && fileRecord.type === FileType.Blob && fileRecord.blob && this.pluginFile(fileRecord.path)?.id === id);
+    const recs = this.engine.files
+      .values()
+      .filter(
+        (fileRecord) =>
+          !fileRecord.deleted &&
+          fileRecord.type === FileType.Blob &&
+          fileRecord.blob &&
+          this.pluginFile(fileRecord.path)?.id === id,
+      );
     const man = recs.find((fileRecord) => this.pluginFile(fileRecord.path)!.file === MANIFEST_FILE);
-    const todo = recs.filter((fileRecord) => this.engine.state.file(fileRecord.file).blobState?.blob !== fileRecord.blob && !this.engine.state.file(fileRecord.file).blobPending);
+    const todo = recs.filter(
+      (fileRecord) =>
+        this.engine.state.file(fileRecord.file).blobState?.blob !== fileRecord.blob &&
+        !this.engine.state.file(fileRecord.file).blobPending,
+    );
 
     if (!man || !todo.length) return;
 
@@ -321,8 +376,14 @@ export class PluginBundles {
   }
 
   private refuseOlder(man: FileRec, id: string, version: string, installed: string): void {
-    this.engine.emit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
-    this.engine.audit("error", { path: man.path, message: `refused ${id} ${version}: older than the installed ${installed}` });
+    this.engine.emit("error", {
+      path: man.path,
+      message: `refused ${id} ${version}: older than the installed ${installed}`,
+    });
+    this.engine.audit("error", {
+      path: man.path,
+      message: `refused ${id} ${version}: older than the installed ${installed}`,
+    });
   }
 
   private async bundleVersion(man: FileRec, got: Map<FileRec, Uint8Array>): Promise<string | null> {
@@ -342,9 +403,12 @@ export class PluginBundles {
     const installed = await this.localManifestVersion(id);
     const lastRev = (await this.engine.o.kv.get<number>(PREFIX.PREV_REV + id)) ?? 0;
 
-    if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev) return this.refuseOlder(man, id, version, installed);
+    if (installed && cmpVersion(version, installed) < 0 && man.rev <= lastRev)
+      return this.refuseOlder(man, id, version, installed);
 
-    for (const fileRecord of [...got.keys()].sort((leftId, rightId) => Number(leftId === man) - Number(rightId === man))) {
+    for (const fileRecord of [...got.keys()].sort(
+      (leftId, rightId) => Number(leftId === man) - Number(rightId === man),
+    )) {
       await this.engine.lock(fileRecord.file, () => this.engine.blobs.writeBlobLocal(fileRecord, got.get(fileRecord)!));
     }
 
@@ -355,7 +419,10 @@ export class PluginBundles {
   private announceBundle(man: FileRec, id: string, version: string, installed: string | null): void {
     const from = this.engine.state.file(man.file).sender ?? null;
 
-    this.engine.emit("plugin", { path: man.path, message: `${installed ? "updated" : "installed"} ${id} ${version}${from ? " from " + from : ""}` });
+    this.engine.emit("plugin", {
+      path: man.path,
+      message: `${installed ? "updated" : "installed"} ${id} ${version}${from ? " from " + from : ""}`,
+    });
     this.engine.o.plugins?.bundleWritten(id, { version, from, update: !!installed });
   }
 }

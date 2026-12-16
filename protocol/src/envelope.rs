@@ -8,12 +8,7 @@ pub const TAG_LEN: usize = 16;
 pub const OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
 
 // Not generic, so the cipher compiles in this crate, which dev builds optimize.
-pub fn encrypt_in_place(
-    key: &[u8; 32],
-    nonce: &[u8; NONCE_LEN],
-    aad: &[u8],
-    data: &mut [u8],
-) -> Option<[u8; TAG_LEN]> {
+pub fn encrypt_in_place(key: &[u8; 32], nonce: &[u8; NONCE_LEN], aad: &[u8], data: &mut [u8]) -> Option<[u8; TAG_LEN]> {
     XChaCha20Poly1305::new(key.into())
         .encrypt_inout_detached(&XNonce::from(*nonce), aad, data.into())
         .ok()

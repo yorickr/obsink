@@ -12,10 +12,7 @@ async fn audit_stamps_the_device_on_server_events() {
     let s = start();
     let (da, db, mut a, mut b) = s.two_clients().await;
     assert_eq!(a.request(push_json("1", DOC, b"abc")).await["seq"], 1);
-    assert_eq!(
-        a.request(index_put("2", index_entry("a"))).await["t"],
-        "ack"
-    );
+    assert_eq!(a.request(index_put("2", index_entry("a"))).await["t"], "ack");
     b.send(index_put("3", index_entry("b"))).await;
     loop {
         let m = b.recv().await;
@@ -35,18 +32,11 @@ async fn audit_stamps_the_device_on_server_events() {
     let conflict = kinds(&rows, "path_conflict");
     assert_eq!(conflict[0]["device"], db.id.as_str());
     assert_eq!(conflict[0]["doc"], "b".repeat(32));
-    let connects: Vec<_> = kinds(&rows, "connect")
-        .iter()
-        .map(|r| r["device"].clone())
-        .collect();
+    let connects: Vec<_> = kinds(&rows, "connect").iter().map(|r| r["device"].clone()).collect();
     assert!(connects.contains(&json!(da.id)) && connects.contains(&json!(db.id)));
     assert_eq!(kinds(&rows, "auth_ok").len(), 2);
     assert_eq!(kinds(&rows, "pair").len(), 2);
-    assert!(
-        devices
-            .iter()
-            .any(|d| d["id"] == da.id.as_str() && d["name"] == "a")
-    );
+    assert!(devices.iter().any(|d| d["id"] == da.id.as_str() && d["name"] == "a"));
 }
 
 #[tokio::test]
@@ -54,14 +44,12 @@ async fn audit_put_checks_kind_and_size_and_stamps_device_and_time() {
     let s = start();
     let d = s.pair_dev("a").await;
     let mut ws = s.ws(&s.login(&d).await).await;
-    let put = |kind: &str, bytes: &[u8]| json!({"t": "audit_put", "id": "p", "kind": kind, "payload": B64.encode(bytes)});
+    let put =
+        |kind: &str, bytes: &[u8]| json!({"t": "audit_put", "id": "p", "kind": kind, "payload": B64.encode(bytes)});
     assert_eq!(ws.request(put("push", b"x")).await["t"], "error");
     assert_eq!(ws.request(put("nonsense", b"x")).await["t"], "error");
     assert_eq!(ws.request(put("Conflict", b"x")).await["t"], "error");
-    assert_eq!(
-        ws.request(put("conflict", &vec![0u8; 4097])).await["t"],
-        "error"
-    );
+    assert_eq!(ws.request(put("conflict", &vec![0u8; 4097])).await["t"], "error");
     let r = ws
         .request(json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": "!!"}))
         .await;
@@ -86,9 +74,7 @@ async fn audit_keeps_only_the_newest_rows() {
     let mut ws = s.ws(&s.login(&d).await).await;
     for i in 0..10u8 {
         let r = ws
-            .request(
-                json!({"t": "audit_put", "id": "p", "kind": "error", "payload": B64.encode([i])}),
-            )
+            .request(json!({"t": "audit_put", "id": "p", "kind": "error", "payload": B64.encode([i])}))
             .await;
         assert_eq!(r["t"], "ack");
     }
@@ -100,10 +86,7 @@ async fn audit_keeps_only_the_newest_rows() {
         .take(3)
         .map(|r| r["payload"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        last,
-        vec![B64.encode([9u8]), B64.encode([8u8]), B64.encode([7u8])]
-    );
+    assert_eq!(last, vec![B64.encode([9u8]), B64.encode([8u8]), B64.encode([7u8])]);
 }
 
 #[tokio::test]
@@ -133,7 +116,9 @@ async fn audit_records_failed_logins_revoke_and_the_admin_listing_hides_payloads
     let nonce = s.challenge(&d.id).await;
     assert_eq!(s.key_login(&d.id, &other.key, &nonce).await.status(), 401);
     let mut ws = s.ws(&s.login(&other).await).await;
-    let r = ws.request(json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": B64.encode(b"secret-path.md")})).await;
+    let r = ws
+        .request(json!({"t": "audit_put", "id": "p", "kind": "conflict", "payload": B64.encode(b"secret-path.md")}))
+        .await;
     assert_eq!(r["t"], "ack");
     assert!(s.admin(&["devices", "revoke", &d.id]).status.success());
     let (rows, _) = ws.audit_pull().await;

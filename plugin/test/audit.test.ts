@@ -17,8 +17,20 @@ describe("shared audit log", () => {
   });
 
   it("lists the newest local delete of each file", () => {
-    const entry = (id: number, doc: string, extra: Partial<AuditEntry>): AuditEntry => ({ id, time: id, device: "d", deviceName: "D", kind: "delete", doc, ...extra });
-    const deletions = localDeletions([entry(3, "a", { origin: "local" }), entry(2, "b", { message: "old copy of x.md" }), entry(1, "a", { origin: "local" })]);
+    const entry = (id: number, doc: string, extra: Partial<AuditEntry>): AuditEntry => ({
+      id,
+      time: id,
+      device: "d",
+      deviceName: "D",
+      kind: "delete",
+      doc,
+      ...extra,
+    });
+    const deletions = localDeletions([
+      entry(3, "a", { origin: "local" }),
+      entry(2, "b", { message: "old copy of x.md" }),
+      entry(1, "a", { origin: "local" }),
+    ]);
 
     expect([...deletions.keys()]).toEqual(["a"]);
     expect(deletions.get("a")!.id).toBe(3);
@@ -33,7 +45,10 @@ describe("shared audit log", () => {
       return onA.some((e) => e.kind === "conflict");
     }, "conflict in the audit log");
     const onB = await b.engine.auditLog();
-    const pick = (l: typeof onA) => l.filter((e) => e.kind === "conflict").map((e) => ({ device: e.deviceName, path: e.path, other: e.otherDevice, message: e.message }));
+    const pick = (l: typeof onA) =>
+      l
+        .filter((e) => e.kind === "conflict")
+        .map((e) => ({ device: e.deviceName, path: e.path, other: e.otherDevice, message: e.message }));
     expect(pick(onA)).toEqual(pick(onB));
     const [c] = pick(onA);
     expect(c.device).toBe("B");
@@ -71,7 +86,10 @@ describe("shared audit log", () => {
     a.fs.userRename("q.md", "q2.md");
     await settle(300);
     a.engine.resume();
-    await waitFor(async () => (await b.engine.auditLog()).some((e) => e.kind === "rename" && e.path === "q2.md"), "rename in the log");
+    await waitFor(
+      async () => (await b.engine.auditLog()).some((e) => e.kind === "rename" && e.path === "q2.md"),
+      "rename in the log",
+    );
   });
 
   it("keeps paths and messages out of the database", async () => {

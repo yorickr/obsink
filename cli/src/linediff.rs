@@ -78,8 +78,14 @@ mod tests {
     #[test]
     fn keeps_both_edits_and_ours_on_overlap() {
         let base = "one\ntwo\nthree\n";
-        assert_eq!(merge3(base, "one\ntwo\nthree L\n", "one R\ntwo\nthree\n"), "one R\ntwo\nthree L\n");
-        assert_eq!(merge3(base, "one L\ntwo\nthree\n", "one R\ntwo\nthree R\n"), "one L\ntwo\nthree R\n");
+        assert_eq!(
+            merge3(base, "one\ntwo\nthree L\n", "one R\ntwo\nthree\n"),
+            "one R\ntwo\nthree L\n"
+        );
+        assert_eq!(
+            merge3(base, "one L\ntwo\nthree\n", "one R\ntwo\nthree R\n"),
+            "one L\ntwo\nthree R\n"
+        );
     }
 
     #[test]

@@ -10,7 +10,20 @@ import { fileId, indexed, settle, waitFor, type TestClient } from "./support/cli
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const g = globalThis as Record<string, unknown>;
-for (const k of ["window", "document", "navigator", "Window", "HTMLElement", "Node", "Text", "Element", "getSelection", "MutationObserver", "getComputedStyle", "DOMParser"] as const) {
+for (const k of [
+  "window",
+  "document",
+  "navigator",
+  "Window",
+  "HTMLElement",
+  "Node",
+  "Text",
+  "Element",
+  "getSelection",
+  "MutationObserver",
+  "getComputedStyle",
+  "DOMParser",
+] as const) {
   if (!(k in g)) g[k] = (dom.window as unknown as Record<string, unknown>)[k];
 }
 

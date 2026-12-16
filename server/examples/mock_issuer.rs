@@ -48,9 +48,7 @@ fn rand_id() -> String {
 fn make_key(kid: &'static str) -> Key {
     let sk = new_signing_key();
     let point = sk.verifying_key().to_sec1_bytes();
-    let der = p256::SecretKey::from(sk.as_nonzero_scalar())
-        .to_pkcs8_der()
-        .unwrap();
+    let der = p256::SecretKey::from(sk.as_nonzero_scalar()).to_pkcs8_der().unwrap();
     use p256::pkcs8::EncodePublicKey;
     let pem_pub = sk
         .verifying_key()
@@ -86,11 +84,7 @@ fn mint(st: &St, m: Mint) -> String {
         "exp": now_secs() + m.exp.unwrap_or(300),
     });
     let kid = m.kid.unwrap_or_else(|| "k1".into());
-    let key = if kid == "k2" {
-        &st.keys[1]
-    } else {
-        &st.keys[0]
-    };
+    let key = if kid == "k2" { &st.keys[1] } else { &st.keys[0] };
     match m.alg.as_deref() {
         Some("none") => {
             let h = B64U.encode(json!({"alg": "none", "typ": "JWT", "kid": kid}).to_string());
@@ -99,12 +93,7 @@ fn mint(st: &St, m: Mint) -> String {
         Some("HS256") => {
             let mut h = Header::new(Algorithm::HS256);
             h.kid = Some(kid);
-            jsonwebtoken::encode(
-                &h,
-                &claims,
-                &EncodingKey::from_secret(&key.pem_pub).unwrap(),
-            )
-            .unwrap()
+            jsonwebtoken::encode(&h, &claims, &EncodingKey::from_secret(&key.pem_pub).unwrap()).unwrap()
         }
         _ => {
             let mut h = Header::new(Algorithm::ES256);
@@ -116,10 +105,7 @@ fn mint(st: &St, m: Mint) -> String {
 
 fn tokens(st: &St) -> Response {
     let refresh = rand_id();
-    st.refresh
-        .lock()
-        .unwrap()
-        .insert(refresh.clone(), String::new());
+    st.refresh.lock().unwrap().insert(refresh.clone(), String::new());
     Json(json!({"access_token": mint(st, Mint::default()), "token_type": "Bearer", "expires_in": 300, "refresh_token": refresh}))
         .into_response()
 }
@@ -149,21 +135,16 @@ async fn jwks(State(st): S) -> Json<Value> {
 }
 
 async fn authorize(State(st): S, Query(q): Query<HashMap<String, String>>) -> Response {
-    let (Some(redirect), Some(state), Some(challenge)) = (
-        q.get("redirect_uri"),
-        q.get("state"),
-        q.get("code_challenge"),
-    ) else {
+    let (Some(redirect), Some(state), Some(challenge)) =
+        (q.get("redirect_uri"), q.get("state"), q.get("code_challenge"))
+    else {
         return oauth_err("invalid_request");
     };
     if q.get("code_challenge_method").map(String::as_str) != Some("S256") {
         return oauth_err("invalid_request");
     }
     let code = rand_id();
-    st.codes
-        .lock()
-        .unwrap()
-        .insert(code.clone(), challenge.clone());
+    st.codes.lock().unwrap().insert(code.clone(), challenge.clone());
     let sep = if redirect.contains('?') { '&' } else { '?' };
     Redirect::to(&format!("{redirect}{sep}code={code}&state={state}")).into_response()
 }
@@ -203,13 +184,7 @@ async fn token(State(st): S, Form(f): Form<HashMap<String, String>>) -> Response
             tokens(&st)
         }
         "refresh_token" => {
-            if st
-                .refresh
-                .lock()
-                .unwrap()
-                .remove(&get("refresh_token"))
-                .is_none()
-            {
+            if st.refresh.lock().unwrap().remove(&get("refresh_token")).is_none() {
                 return oauth_err("invalid_grant");
             }
             tokens(&st)
@@ -241,9 +216,7 @@ async fn main() {
         .route("/token", post(token))
         .route(
             "/stats",
-            get(|State(st): S| async move {
-                Json(json!({"jwks_hits": st.jwks_hits.load(Ordering::SeqCst)}))
-            }),
+            get(|State(st): S| async move { Json(json!({"jwks_hits": st.jwks_hits.load(Ordering::SeqCst)})) }),
         )
         .route(
             "/rotate",

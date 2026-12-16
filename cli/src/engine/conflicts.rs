@@ -31,11 +31,16 @@ impl Engine {
     }
 
     pub(super) async fn keep_both(&mut self, cur: &Rec, other_file_id: &str) -> Result<()> {
-        self.move_to_conflict_copy(cur, "same path as another file", Some(other_file_id)).await?;
+        self.move_to_conflict_copy(cur, "same path as another file", Some(other_file_id))
+            .await?;
         if cur.ftype != FileType::Blob {
             self.store.add_conflict(&cur.file, other_file_id, &cur.path)?;
         }
-        if self.files.get(other_file_id).is_some_and(|file_record| !file_record.deleted) {
+        if self
+            .files
+            .get(other_file_id)
+            .is_some_and(|file_record| !file_record.deleted)
+        {
             if self.files[other_file_id].ftype.is_doc() {
                 self.pull_doc(other_file_id).await?;
                 self.schedule_reconcile(other_file_id, Duration::ZERO);
@@ -201,7 +206,12 @@ impl Engine {
                 self.local_deleted(&row.file).await?;
             }
             Resolve::KeepMine => {
-                if let Some(theirs) = self.files.get(&row.other).filter(|file_record| !file_record.deleted).cloned() {
+                if let Some(theirs) = self
+                    .files
+                    .get(&row.other)
+                    .filter(|file_record| !file_record.deleted)
+                    .cloned()
+                {
                     self.remove_local(&theirs)?;
                     self.local_deleted(&row.other).await?;
                 }

@@ -17,7 +17,10 @@ afterEach(() => {
 
 function open(doc: Y.Doc, text: string): EditorView {
   applyFile(doc, Format.Markdown, text);
-  const view = new EditorView({ state: EditorState.create({ doc: text, extensions: [bindingHost] }), parent: document.body });
+  const view = new EditorView({
+    state: EditorState.create({ doc: text, extensions: [bindingHost] }),
+    parent: document.body,
+  });
   views.push(view);
   handles.push(createNoteBinding(view, doc, new Awareness(doc), () => {}));
   return view;
@@ -42,9 +45,20 @@ describe("note editor binding", () => {
     const doc = new Y.Doc();
     let valid = true;
     applyFile(doc, Format.Markdown, "note A");
-    const view = new EditorView({ state: EditorState.create({ doc: "note A", extensions: [bindingHost] }), parent: document.body });
+    const view = new EditorView({
+      state: EditorState.create({ doc: "note A", extensions: [bindingHost] }),
+      parent: document.body,
+    });
     views.push(view);
-    handles.push(createNoteBinding(view, doc, new Awareness(doc), () => {}, () => valid));
+    handles.push(
+      createNoteBinding(
+        view,
+        doc,
+        new Awareness(doc),
+        () => {},
+        () => valid,
+      ),
+    );
     valid = false;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "note B, different" } });
     expect(doc.getText("body").toString()).toBe("note A");
@@ -144,8 +158,15 @@ describe("editor host", () => {
         return () => h.destroy();
       },
     };
-    const host = editorHost(() => engine, () => "note.md", () => ({ name: "a", color: "#000" }));
-    const view = new EditorView({ state: EditorState.create({ doc: "hello\n", extensions: [bindingHost, host] }), parent: document.body });
+    const host = editorHost(
+      () => engine,
+      () => "note.md",
+      () => ({ name: "a", color: "#000" }),
+    );
+    const view = new EditorView({
+      state: EditorState.create({ doc: "hello\n", extensions: [bindingHost, host] }),
+      parent: document.body,
+    });
     views.push(view);
     await new Promise((r) => setTimeout(r, 100));
     view.dispatch({ changes: { from: 6, insert: "world\n" } });
@@ -162,8 +183,15 @@ describe("editor host", () => {
         return () => {};
       },
     };
-    const host = editorHost(() => engine, (v) => (isNestedEditor(v) ? null : "note.md"), () => ({ name: "a", color: "#000" }));
-    const main = new EditorView({ state: EditorState.create({ doc: "| a | b |\n", extensions: [host] }), parent: document.body });
+    const host = editorHost(
+      () => engine,
+      (v) => (isNestedEditor(v) ? null : "note.md"),
+      () => ({ name: "a", color: "#000" }),
+    );
+    const main = new EditorView({
+      state: EditorState.create({ doc: "| a | b |\n", extensions: [host] }),
+      parent: document.body,
+    });
     views.push(main);
     const cell = new EditorView({ state: EditorState.create({ doc: "a", extensions: [host] }), parent: main.dom });
     views.push(cell);

@@ -1,7 +1,17 @@
 import sodium from "libsodium-wrappers-sumo";
 import type { Codec, SealKind } from "./codec";
 import { foldPath } from "./paths";
-import { ENVELOPE_OVERHEAD, ENVELOPE_VERSION, KDF_INTERACTIVE, KDF_MAX_MEMLIMIT, KDF_MAX_OPSLIMIT, KDF_MIN_MEMLIMIT, KDF_MIN_OPSLIMIT, NONCE_LEN, SALT_LEN } from "./protocol-constants";
+import {
+  ENVELOPE_OVERHEAD,
+  ENVELOPE_VERSION,
+  KDF_INTERACTIVE,
+  KDF_MAX_MEMLIMIT,
+  KDF_MAX_OPSLIMIT,
+  KDF_MIN_MEMLIMIT,
+  KDF_MIN_OPSLIMIT,
+  NONCE_LEN,
+  SALT_LEN,
+} from "./protocol-constants";
 import { b64dec, b64enc, toHex } from "./util";
 
 export interface KdfParams {
@@ -14,13 +24,16 @@ const KEY_CHECK_TEXT = "obsink-key-check";
 
 /** Checks values that the server sent before they go to the key derivation. */
 export function validateKdf(kdf: KdfParams | null, saltLen: number): void {
-  if (!kdf || !Number.isInteger(kdf.opslimit) || !Number.isInteger(kdf.memlimit)) throw new Error("server sent no kdf parameters");
+  if (!kdf || !Number.isInteger(kdf.opslimit) || !Number.isInteger(kdf.memlimit))
+    throw new Error("server sent no kdf parameters");
 
   if (saltLen !== SALT_LEN) throw new Error("server sent a salt of the wrong length");
 
-  if (kdf.opslimit < KDF_MIN_OPSLIMIT || kdf.opslimit > KDF_MAX_OPSLIMIT) throw new Error("server sent kdf opslimit out of range");
+  if (kdf.opslimit < KDF_MIN_OPSLIMIT || kdf.opslimit > KDF_MAX_OPSLIMIT)
+    throw new Error("server sent kdf opslimit out of range");
 
-  if (kdf.memlimit < KDF_MIN_MEMLIMIT || kdf.memlimit > KDF_MAX_MEMLIMIT) throw new Error("server sent kdf memlimit out of range");
+  if (kdf.memlimit < KDF_MIN_MEMLIMIT || kdf.memlimit > KDF_MAX_MEMLIMIT)
+    throw new Error("server sent kdf memlimit out of range");
 }
 
 export async function defaultKdf(): Promise<KdfParams> {
@@ -61,7 +74,13 @@ export class SodiumCodec implements Codec {
 
   seal(sealKind: SealKind, id: string, plainBytes: Uint8Array): Uint8Array {
     const nonce = this.fixedNonce ?? sodium.randombytes_buf(NONCE_LEN);
-    const content = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plainBytes, `${sealKind}:${id}`, null, nonce, this.contentKey);
+    const content = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      plainBytes,
+      `${sealKind}:${id}`,
+      null,
+      nonce,
+      this.contentKey,
+    );
     const out = new Uint8Array(1 + nonce.length + content.length);
 
     out[0] = ENVELOPE_VERSION;
@@ -76,7 +95,13 @@ export class SodiumCodec implements Codec {
 
     const nonce = sealedBytes.subarray(1, 1 + NONCE_LEN);
 
-    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealedBytes.subarray(1 + NONCE_LEN), `${sealKind}:${id}`, nonce, this.contentKey);
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      null,
+      sealedBytes.subarray(1 + NONCE_LEN),
+      `${sealKind}:${id}`,
+      nonce,
+      this.contentKey,
+    );
   }
 
   pathKey(path: string): string {

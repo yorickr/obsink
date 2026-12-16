@@ -34,7 +34,12 @@ export class BlobSync {
   async uploadBlob(fileRecord: FileRec): Promise<boolean> {
     const plugin = this.engine.bundles.pluginFile(fileRecord.path);
 
-    if (plugin && (((await this.engine.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX || !(await this.engine.bundles.localManifestVersion(plugin.id)))) return false;
+    if (
+      plugin &&
+      (((await this.engine.o.fs.stat(fileRecord.path))?.size ?? 0) > PLUGIN_FILE_MAX ||
+        !(await this.engine.bundles.localManifestVersion(plugin.id)))
+    )
+      return false;
 
     const diskBytes = await this.engine.o.fs.readBinary(fileRecord.path);
     const plain = await sha256Hex(diskBytes);
@@ -47,7 +52,10 @@ export class BlobSync {
       this.engine.log("blob upload deferred", fileRecord.path, error);
       this.engine.state.markBlobPending(fileRecord.file, true);
       // The synced blob stays, so that a newer remote version is still seen.
-      this.engine.state.setBlobState(fileRecord.file, { blob: this.engine.state.file(fileRecord.file).blobState?.blob ?? "", plain });
+      this.engine.state.setBlobState(fileRecord.file, {
+        blob: this.engine.state.file(fileRecord.file).blobState?.blob ?? "",
+        plain,
+      });
 
       return false;
     }
@@ -181,7 +189,14 @@ export class BlobSync {
         this.engine.timers.delete(retryKey);
         const cur = this.engine.files.get(fileRecord.file);
 
-        if (this.engine.stopped || !cur || cur.deleted || !cur.blob || cur.blob !== attempts.blob || this.engine.state.file(cur.file).blobState?.blob === cur.blob) {
+        if (
+          this.engine.stopped ||
+          !cur ||
+          cur.deleted ||
+          !cur.blob ||
+          cur.blob !== attempts.blob ||
+          this.engine.state.file(cur.file).blobState?.blob === cur.blob
+        ) {
           this.engine.state.file(fileRecord.file).download = undefined;
 
           return;
@@ -194,7 +209,10 @@ export class BlobSync {
 
   /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `fileRecord`. */
   async keepBlobCopy(fileRecord: FileRec): Promise<void> {
-    const alt = await this.engine.moveToConflictCopy(fileRecord.path, "attachment changed on both sides", { doc: fileRecord.file, pending: true });
+    const alt = await this.engine.moveToConflictCopy(fileRecord.path, "attachment changed on both sides", {
+      doc: fileRecord.file,
+      pending: true,
+    });
 
     this.engine.state.markBlobPending(fileRecord.file, false);
     this.engine.keptAfterDelete.add(alt);
@@ -204,11 +222,23 @@ export class BlobSync {
     this.engine.keptAfterDelete.delete(alt);
     const copy = this.engine.recByPath(alt);
 
-    if (copy && !copy.deleted) await this.engine.conflicts.addConflict({ file: copy.file, other: fileRecord.file, origPath: fileRecord.path, kind: "blob" });
+    if (copy && !copy.deleted)
+      await this.engine.conflicts.addConflict({
+        file: copy.file,
+        other: fileRecord.file,
+        origPath: fileRecord.path,
+        kind: "blob",
+      });
   }
 
   private missingBlob(fileRecord: FileRec): boolean {
-    if (fileRecord.deleted || fileRecord.type !== FileType.Blob || !fileRecord.blob || this.engine.state.file(fileRecord.file).blobPending) return false;
+    if (
+      fileRecord.deleted ||
+      fileRecord.type !== FileType.Blob ||
+      !fileRecord.blob ||
+      this.engine.state.file(fileRecord.file).blobPending
+    )
+      return false;
 
     return this.engine.state.file(fileRecord.file).blobState?.blob !== fileRecord.blob;
   }
@@ -227,11 +257,19 @@ export class BlobSync {
       else await this.onRemoteBlob(fileRecord);
     }
 
-    for (const id of bundles) if (alive()) await this.engine.lock("bundle:" + id, () => this.engine.bundles.applyBundle(id)).catch((error) => this.engine.log(BUNDLE_FAILED, id, error));
+    for (const id of bundles)
+      if (alive())
+        await this.engine
+          .lock("bundle:" + id, () => this.engine.bundles.applyBundle(id))
+          .catch((error) => this.engine.log(BUNDLE_FAILED, id, error));
   }
 
   /** A new local file at the path of a synced blob: the same content is adopted, other content moves aside. */
-  private async meetRemoteBlob(fileRecord: FileRec, plain: string, stat: { mtime: number; size: number }): Promise<void> {
+  private async meetRemoteBlob(
+    fileRecord: FileRec,
+    plain: string,
+    stat: { mtime: number; size: number },
+  ): Promise<void> {
     const remote = await this.tryDownloadAttachment(fileRecord);
 
     if (!remote) return;
@@ -243,7 +281,11 @@ export class BlobSync {
       return;
     }
 
-    this.engine.debounceLocal(await this.engine.moveToConflictCopy(fileRecord.path, "attachment differs from the synced file", { doc: fileRecord.file }));
+    this.engine.debounceLocal(
+      await this.engine.moveToConflictCopy(fileRecord.path, "attachment differs from the synced file", {
+        doc: fileRecord.file,
+      }),
+    );
     await this.writeBlobLocal(fileRecord, remote);
   }
 
@@ -287,7 +329,12 @@ export class BlobSync {
   private remoteWaits(fileRecord: FileRec): boolean {
     const synced = this.engine.state.file(fileRecord.file).blobState;
 
-    return !!synced?.blob && !!fileRecord.blob && synced.blob !== fileRecord.blob && !this.engine.bundles.pluginFile(fileRecord.path);
+    return (
+      !!synced?.blob &&
+      !!fileRecord.blob &&
+      synced.blob !== fileRecord.blob &&
+      !this.engine.bundles.pluginFile(fileRecord.path)
+    );
   }
 
   /** A local edit while a remote version waits follows the rule for an attachment changed on both sides. */
@@ -300,11 +347,17 @@ export class BlobSync {
   }
 
   /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */
-  private async publishBlob(fileRecord: FileRec, plain: string, stat: { mtime: number; size: number }, known: boolean): Promise<void> {
+  private async publishBlob(
+    fileRecord: FileRec,
+    plain: string,
+    stat: { mtime: number; size: number },
+    known: boolean,
+  ): Promise<void> {
     const plugin = this.engine.bundles.pluginFile(fileRecord.path);
 
     if (plugin && !this.engine.bundles.bundleUploading.has(plugin.id)) {
-      if (!known && fileRecord.blob && this.engine.o.settings().pluginRuns(plugin.id)) this.engine.bundles.scheduleBundle(plugin.id);
+      if (!known && fileRecord.blob && this.engine.o.settings().pluginRuns(plugin.id))
+        this.engine.bundles.scheduleBundle(plugin.id);
 
       return;
     }
@@ -314,8 +367,14 @@ export class BlobSync {
     await this.engine.publishEdit(fileRecord, known && !plugin);
   }
 
-  async blobVersions(file: string): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
-    const blobVersionsReply = expectReply(await this.engine.transport.request({ "t": "blob_versions", file }), "blob_versions", "blob versions failed");
+  async blobVersions(
+    file: string,
+  ): Promise<{ rev: number; blob: string; created: number; device: string | null; size: number }[]> {
+    const blobVersionsReply = expectReply(
+      await this.engine.transport.request({ "t": "blob_versions", file }),
+      "blob_versions",
+      "blob versions failed",
+    );
 
     return blobVersionsReply.list.map((value: WireBlobVersion) => {
       let device: string | null = null;
@@ -332,12 +391,19 @@ export class BlobSync {
     });
   }
 
-  async listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
+  async listBlobVersions(
+    path: string,
+  ): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
     const fileRecord = this.engine.recByPath(path);
 
     if (!fileRecord || fileRecord.deleted) return [];
 
-    return (await this.blobVersions(fileRecord.file)).map(({ rev, created, device, size }) => ({ rev, created, device, size }));
+    return (await this.blobVersions(fileRecord.file)).map(({ rev, created, device, size }) => ({
+      rev,
+      created,
+      device,
+      size,
+    }));
   }
 
   async downloadAttachment(file: string, blobHash: string): Promise<Uint8Array> {

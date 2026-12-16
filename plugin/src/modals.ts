@@ -1,5 +1,13 @@
 import { Modal, Notice, type App } from "obsidian";
-import type { ActivityEvent, ConflictChoice, Failure, FileInfo, PendingConflict, SyncEngine, VersionInfo } from "./engine";
+import type {
+  ActivityEvent,
+  ConflictChoice,
+  Failure,
+  FileInfo,
+  PendingConflict,
+  SyncEngine,
+  VersionInfo,
+} from "./engine";
 import { diffLines } from "./linediff";
 import { cleanPath } from "./paths";
 import { localDeletions, auditText, type AuditEntry } from "./audit";
@@ -36,7 +44,13 @@ function eventText(activityEvent: ActivityEvent): string {
 function eventRow(parent: HTMLElement, activityEvent: ActivityEvent): HTMLElement {
   const row = parent.createDiv({ text: eventText(activityEvent) });
 
-  css(row, { fontFamily: MONOSPACE_FONT, fontSize: SMALLEST_FONT, padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+  css(row, {
+    fontFamily: MONOSPACE_FONT,
+    fontSize: SMALLEST_FONT,
+    padding: "2px 0",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-all",
+  });
 
   if (activityEvent.kind === "error") row.style.color = ERROR_COLOR;
 
@@ -64,13 +78,23 @@ export class ActivityModal extends Modal {
 
   onOpen(): void {
     this.titleEl.setText("Sync activity");
-    css(this.modalEl, { width: WIDE_MODAL, maxWidth: "95vw", height: "min(800px, 90vh)", maxHeight: "90vh", display: "flex", flexDirection: "column" });
+    css(this.modalEl, {
+      width: WIDE_MODAL,
+      maxWidth: "95vw",
+      height: "min(800px, 90vh)",
+      maxHeight: "90vh",
+      display: "flex",
+      flexDirection: "column",
+    });
     css(this.contentEl, { flex: "1", minHeight: "0", display: "flex", flexDirection: "column" });
     const tabs = this.contentEl.createDiv();
 
     css(tabs, { display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "8px" });
 
-    for (const [id, label] of [["local", "This device"], ["shared", "Shared audit log"]] as const) {
+    for (const [id, label] of [
+      ["local", "This device"],
+      ["shared", "Shared audit log"],
+    ] as const) {
       const button = tabs.createEl("button", { text: label });
 
       button.addEventListener("click", () => {
@@ -82,7 +106,9 @@ export class ActivityModal extends Modal {
     tabs.createEl("button", { text: "Copy all" }).addEventListener("click", () => {
       if (!this.listEl) return;
 
-      void navigator.clipboard.writeText([...this.listEl.children].map((row) => row.textContent).join("\n")).then(() => new Notice("Copied"));
+      void navigator.clipboard
+        .writeText([...this.listEl.children].map((row) => row.textContent).join("\n"))
+        .then(() => new Notice("Copied"));
     });
 
     const bar = this.contentEl.createEl("label");
@@ -149,16 +175,26 @@ export class ActivityModal extends Modal {
         if (token !== this.token || this.tab !== "shared") return;
 
         element.empty();
-        const shown = rows.filter((entry) => !this.errorsOnly || entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail");
+        const shown = rows.filter(
+          (entry) =>
+            !this.errorsOnly || entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail",
+        );
 
         if (!shown.length) element.createDiv({ text: "No events" });
 
         for (const entry of shown) {
           const row = element.createDiv({ text: auditText(entry) });
 
-          css(row, { fontFamily: MONOSPACE_FONT, fontSize: SMALLEST_FONT, padding: "2px 0", whiteSpace: "pre-wrap", wordBreak: "break-all" });
+          css(row, {
+            fontFamily: MONOSPACE_FONT,
+            fontSize: SMALLEST_FONT,
+            padding: "2px 0",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-all",
+          });
 
-          if (entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail") row.style.color = ERROR_COLOR;
+          if (entry.kind === "error" || entry.kind === "auth_fail" || entry.kind === "reauth_fail")
+            row.style.color = ERROR_COLOR;
         }
       },
       (error) => {
@@ -200,7 +236,10 @@ export class FileInfoModal extends Modal {
     if (i.versionsError) element.createDiv({ text: `Cannot list versions: ${i.versionsError}` });
     else if (!i.versions.length) element.createDiv({ text: "No versions" });
 
-    for (const versionInfo of [...i.versions].reverse()) element.createDiv({ text: `${stamp(versionInfo.created * 1000)}  ${versionInfo.size} bytes  seq ${versionInfo.upto}` });
+    for (const versionInfo of [...i.versions].reverse())
+      element.createDiv({
+        text: `${stamp(versionInfo.created * 1000)}  ${versionInfo.size} bytes  seq ${versionInfo.upto}`,
+      });
 
     element.createEl("h4", { text: "Recent activity" });
 
@@ -238,7 +277,13 @@ export class RestoreModal extends Modal {
 
     css(body, { display: "flex", gap: "12px", height: "60vh" });
     this.listEl = body.createDiv();
-    css(this.listEl, { width: "260px", flexShrink: "0", overflowY: "auto", borderRight: "1px solid var(--background-modifier-border)", paddingRight: "8px" });
+    css(this.listEl, {
+      width: "260px",
+      flexShrink: "0",
+      overflowY: "auto",
+      borderRight: "1px solid var(--background-modifier-border)",
+      paddingRight: "8px",
+    });
     const element = body.createDiv();
 
     css(element, { flex: "1", display: "flex", flexDirection: "column", minWidth: "0" });
@@ -396,7 +441,10 @@ export class DeletedModal extends Modal {
     this.contentEl.empty();
   }
 
-  private buildRow(parent: HTMLElement, file: { file: string; path: string }): { row: HTMLElement; detail: HTMLElement } {
+  private buildRow(
+    parent: HTMLElement,
+    file: { file: string; path: string },
+  ): { row: HTMLElement; detail: HTMLElement } {
     const row = parent.createDiv();
 
     css(row, { display: "flex", gap: "8px", alignItems: "center", padding: "4px 0" });
@@ -433,7 +481,9 @@ export class DeletedModal extends Modal {
 
     list.empty();
     const time = (file: { file: string }) => this.deletions.get(file.file)?.time ?? 0;
-    const shown = this.files.filter((file) => file.path.toLowerCase().includes(this.query)).sort((left, right) => time(right) - time(left) || left.path.localeCompare(right.path));
+    const shown = this.files
+      .filter((file) => file.path.toLowerCase().includes(this.query))
+      .sort((left, right) => time(right) - time(left) || left.path.localeCompare(right.path));
 
     if (!shown.length) list.createDiv({ text: "No matches" });
 
@@ -456,7 +506,12 @@ export class DeletedModal extends Modal {
       if (deletion) {
         const date = new Date(deletion.time);
 
-        parts.push(deletion.deviceName, isToday ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : date.toLocaleDateString([], { day: "numeric", month: "short" }));
+        parts.push(
+          deletion.deviceName,
+          isToday
+            ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : date.toLocaleDateString([], { day: "numeric", month: "short" }),
+        );
       }
 
       detail.setText(parts.filter(Boolean).join(" · "));
@@ -533,7 +588,17 @@ export class ConflictModal extends Modal {
 
   constructor(
     app: App,
-    private engine: Pick<SyncEngine, "pendingConflicts" | "conflictTexts" | "conflictInfo" | "resolveConflict" | "pendingFailures" | "retryFailure" | "proposedName" | "renameFailure">,
+    private engine: Pick<
+      SyncEngine,
+      | "pendingConflicts"
+      | "conflictTexts"
+      | "conflictInfo"
+      | "resolveConflict"
+      | "pendingFailures"
+      | "retryFailure"
+      | "proposedName"
+      | "renameFailure"
+    >,
   ) {
     super(app);
   }
@@ -575,7 +640,11 @@ export class ConflictModal extends Modal {
 
     css(diffEl, { maxHeight: "50vh", overflow: "auto", margin: "8px 0" });
     const row = element.createDiv({ cls: BUTTON_ROW_CLASS });
-    const choices: [string, ConflictChoice][] = [["Keep mine", "mine"], ["Keep theirs", "theirs"], ["Keep both", "both"]];
+    const choices: [string, ConflictChoice][] = [
+      ["Keep mine", "mine"],
+      ["Keep theirs", "theirs"],
+      ["Keep both", "both"],
+    ];
 
     for (const [label, choice] of choices) {
       row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(chunk, choice));
@@ -598,10 +667,20 @@ export class ConflictModal extends Modal {
 
         input.value = this.engine.proposedName(failure.path);
         css(input, { flex: "1" });
-        row.createEl("button", { text: "Rename" }).addEventListener("click", () => void this.act("Rename failed: ", () => this.engine.renameFailure(failure.file, input.value)));
+        row
+          .createEl("button", { text: "Rename" })
+          .addEventListener(
+            "click",
+            () => void this.act("Rename failed: ", () => this.engine.renameFailure(failure.file, input.value)),
+          );
       }
 
-      row.createEl("button", { text: "Try again" }).addEventListener("click", () => void this.act("Try again failed: ", () => this.engine.retryFailure(failure.file)));
+      row
+        .createEl("button", { text: "Try again" })
+        .addEventListener(
+          "click",
+          () => void this.act("Try again failed: ", () => this.engine.retryFailure(failure.file)),
+        );
     }
   }
 
@@ -615,14 +694,20 @@ export class ConflictModal extends Modal {
     await this.render();
   }
 
-  private async renderDiff(diffEl: HTMLElement, chunk: ReturnType<SyncEngine["pendingConflicts"]>[number], token: number): Promise<void> {
+  private async renderDiff(
+    diffEl: HTMLElement,
+    chunk: ReturnType<SyncEngine["pendingConflicts"]>[number],
+    token: number,
+  ): Promise<void> {
     try {
       if (chunk.kind === "blob") {
         const i = await this.engine.conflictInfo(chunk.file);
 
         if (token !== this.token) return;
 
-        diffEl.createDiv({ text: `Mine: ${i.mine.device}, ${new Date(i.mine.mtime).toLocaleString()}, ${i.mine.size} bytes` });
+        diffEl.createDiv({
+          text: `Mine: ${i.mine.device}, ${new Date(i.mine.mtime).toLocaleString()}, ${i.mine.size} bytes`,
+        });
         diffEl.createDiv({ text: `Theirs: ${i.theirs.device ?? "another device"}, ${i.theirs.size} bytes` });
 
         return;
@@ -683,13 +768,18 @@ export class OldCopyModal extends Modal {
       return;
     }
 
-    element.createEl("p", { text: "These files have the same content as files deleted on the server. They are not synced until you choose." });
+    element.createEl("p", {
+      text: "These files have the same content as files deleted on the server. They are not synced until you choose.",
+    });
 
     for (const item of list) {
       const row = element.createDiv({ cls: BUTTON_ROW_CLASS });
 
       row.createSpan({ text: item.path });
-      const choices: [string, "remove" | "keep"][] = [["Remove local copy", "remove"], ["Keep and sync as new file", "keep"]];
+      const choices: [string, "remove" | "keep"][] = [
+        ["Remove local copy", "remove"],
+        ["Keep and sync as new file", "keep"],
+      ];
 
       for (const [label, choice] of choices) {
         row.createEl("button", { text: label }).addEventListener("click", () => void this.resolve(item.path, choice));

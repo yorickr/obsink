@@ -38,7 +38,9 @@ describe("concurrent edits", () => {
     await converged([a, b]);
     const lines = a.fs.text("big.md")!.split("\n").filter(Boolean);
     expect(lines.length).toBe(150);
-    expect(lines.every((l) => l.includes("ALPHA") && l.includes("first") && l.endsWith(" beta gamma " + l.split(" ").pop()))).toBe(true);
+    expect(
+      lines.every((l) => l.includes("ALPHA") && l.includes("first") && l.endsWith(" beta gamma " + l.split(" ").pop())),
+    ).toBe(true);
     expect(a.fs.text("big.md")!.length).toBeGreaterThan(base.length);
   });
 
@@ -95,7 +97,12 @@ describe("concurrent edits", () => {
     cl.track(b);
     await waitFor(() => a.fs.paths().length === 2 && b.fs.paths().length === 2, "both notes on both devices");
     await converged([a, b]);
-    expect(a.fs.paths().map((p) => a.fs.text(p)).sort()).toEqual(["from A", "from B"]);
+    expect(
+      a.fs
+        .paths()
+        .map((p) => a.fs.text(p))
+        .sort(),
+    ).toEqual(["from A", "from B"]);
   });
 
   it("syncs the rename of a folder with 1000 files", async () => {
@@ -104,10 +111,17 @@ describe("concurrent edits", () => {
     const a = await makeClient(cl.server, "A", cl.master, { fs: fa });
     const b = await makeClient(cl.server, "B", cl.master);
     cl.track(a, b);
-    await waitFor(() => b.fs.paths().length === 1000 && livePaths(b).length === 1000 && b.engine.files.values().every((r) => r.rev > 0), "1000 notes on B");
+    await waitFor(
+      () =>
+        b.fs.paths().length === 1000 && livePaths(b).length === 1000 && b.engine.files.values().every((r) => r.rev > 0),
+      "1000 notes on B",
+    );
     await settle(500);
     for (let i = 0; i < 1000; i++) a.fs.userRename(`dir/f${i}.md`, `dir2/f${i}.md`);
-    await waitFor(() => b.fs.paths().length === 1000 && b.fs.paths().every((p) => p.startsWith("dir2/")), "renamed on B");
+    await waitFor(
+      () => b.fs.paths().length === 1000 && b.fs.paths().every((p) => p.startsWith("dir2/")),
+      "renamed on B",
+    );
     expect(b.fs.text("dir2/f999.md")).toBe("note 999");
     expect(a.fs.paths().every((p) => p.startsWith("dir2/"))).toBe(true);
   });
@@ -121,7 +135,12 @@ describe("concurrent edits", () => {
     cl.track(a, b);
     await waitFor(() => b.fs.paths().length === 2, "two notes on B");
     await settle(1000);
-    expect(b.fs.paths().map((p) => b.fs.text(p)).sort()).toEqual(["lower", "upper"]);
+    expect(
+      b.fs
+        .paths()
+        .map((p) => b.fs.text(p))
+        .sort(),
+    ).toEqual(["lower", "upper"]);
     expect(new Set(folded(b.fs.paths())).size).toBe(2);
   });
 
@@ -131,10 +150,16 @@ describe("concurrent edits", () => {
     await waitFor(() => b.fs.text("Note.md") === "content" && indexed(b, "Note.md"), "base on B");
     await settle(300);
     a.fs.userRename("Note.md", "note.md");
-    await waitFor(() => b.fs.paths().join() === "note.md" && a.fs.paths().join() === "note.md", "case-only rename from A on B");
+    await waitFor(
+      () => b.fs.paths().join() === "note.md" && a.fs.paths().join() === "note.md",
+      "case-only rename from A on B",
+    );
     await settle(300);
     b.fs.userRename("note.md", "NOTE.md");
-    await waitFor(() => a.fs.paths().join() === "NOTE.md" && b.fs.paths().join() === "NOTE.md", "case-only rename from B on A");
+    await waitFor(
+      () => a.fs.paths().join() === "NOTE.md" && b.fs.paths().join() === "NOTE.md",
+      "case-only rename from B on A",
+    );
     expect(a.fs.text("NOTE.md")).toBe("content");
     expect(livePaths(a)).toEqual(["NOTE.md"]);
   });
@@ -160,7 +185,13 @@ describe("concurrent edits", () => {
           return "";
         }
       };
-      await waitFor(() => tagsOf(a) !== "" && tagsOf(a) === tagsOf(b) && [a, b].every((c) => c.engine.connected && c.engine.summary().working === 0), `tags equal in round ${round}`);
+      await waitFor(
+        () =>
+          tagsOf(a) !== "" &&
+          tagsOf(a) === tagsOf(b) &&
+          [a, b].every((c) => c.engine.connected && c.engine.summary().working === 0),
+        `tags equal in round ${round}`,
+      );
       await settle(500);
       expect(tagsOf(a)).toBe(tagsOf(b));
       const tags: string[] = parse(a.fs.text("fm.md")!.split("---")[1]).tags;

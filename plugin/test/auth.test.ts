@@ -7,7 +7,13 @@ const v = JSON.parse(readFileSync(new URL("../../protocol/vectors/auth.json", im
 const ALG = { name: "ECDSA", hash: "SHA-256" };
 
 async function publicKey(): Promise<CryptoKey> {
-  return crypto.subtle.importKey("raw", b64dec(v.pubkey) as BufferSource, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  return crypto.subtle.importKey(
+    "raw",
+    b64dec(v.pubkey) as BufferSource,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"],
+  );
 }
 
 describe("auth vectors with WebCrypto", () => {

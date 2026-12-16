@@ -54,7 +54,12 @@ describe("note body", () => {
 
   it("keeps a concurrent remote edit when an external edit touches another place", () => {
     const base = "first line\nsecond line\nthird line\n";
-    const out = merge(Format.Markdown, base, "FIRST line\nsecond line\nthird line\n", "first line\nsecond line\nthird LINE\n");
+    const out = merge(
+      Format.Markdown,
+      base,
+      "FIRST line\nsecond line\nthird line\n",
+      "first line\nsecond line\nthird LINE\n",
+    );
     expect(out).toBe("FIRST line\nsecond line\nthird LINE\n");
   });
 });
@@ -63,14 +68,24 @@ describe("frontmatter map", () => {
   const base = "---\ntitle: A\ntags:\n  - x\nstatus: draft\n---\nbody\n";
 
   it("keeps changes to different properties from both sides", () => {
-    const out = merge(Format.Markdown, base, base.replace("title: A", "title: B"), base.replace("status: draft", "status: done"));
+    const out = merge(
+      Format.Markdown,
+      base,
+      base.replace("title: A", "title: B"),
+      base.replace("status: draft", "status: done"),
+    );
     const s = splitNote(out);
     expect(s.fm).toEqual({ title: "B", tags: ["x"], status: "done" });
     expect(s.body).toBe("body\n");
   });
 
   it("resolves the same property to one value on both sides", () => {
-    const out = merge(Format.Markdown, base, base.replace("title: A", "title: B"), base.replace("title: A", "title: C"));
+    const out = merge(
+      Format.Markdown,
+      base,
+      base.replace("title: A", "title: B"),
+      base.replace("title: A", "title: C"),
+    );
     expect(["B", "C"]).toContain(splitNote(out).fm!.title);
   });
 
@@ -114,13 +129,14 @@ describe("frontmatter map", () => {
 });
 
 describe("canvas", () => {
-  const canvas = (nodes: object[], edges: object[] = []) =>
-    JSON.stringify({ nodes, edges });
+  const canvas = (nodes: object[], edges: object[] = []) => JSON.stringify({ nodes, edges });
   const n = (id: string, x: number, text = id) => ({ id, type: "text", text, x, y: 0, width: 100, height: 50 });
 
   it("keeps nodes added on both sides", () => {
     const base = canvas([n("a", 0)]);
-    const out = JSON.parse(merge(Format.Canvas, base, canvas([n("a", 0), n("b", 10)]), canvas([n("a", 0), n("c", 20)])));
+    const out = JSON.parse(
+      merge(Format.Canvas, base, canvas([n("a", 0), n("b", 10)]), canvas([n("a", 0), n("c", 20)])),
+    );
     expect(out.nodes.map((x: any) => x.id).sort()).toEqual(["a", "b", "c"]);
   });
 

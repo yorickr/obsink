@@ -155,10 +155,7 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        let p = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../protocol/vectors/paths.json"
-        );
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/vectors/paths.json");
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
@@ -182,10 +179,7 @@ mod tests {
     #[test]
     fn fold_vectors() {
         for v in vectors()["fold"].as_array().unwrap() {
-            assert_eq!(
-                fold_path(v["in"].as_str().unwrap()),
-                v["out"].as_str().unwrap()
-            );
+            assert_eq!(fold_path(v["in"].as_str().unwrap()), v["out"].as_str().unwrap());
         }
     }
 
@@ -197,10 +191,17 @@ mod tests {
     fn allowlist_vectors() {
         for v in vectors()["allowlist"].as_array().unwrap() {
             let allow = compile_allowlist(&strings(&v["patterns"])).unwrap();
-            assert_eq!(allow.matches(v["path"].as_str().unwrap()), v["match"].as_bool().unwrap(), "{v}");
+            assert_eq!(
+                allow.matches(v["path"].as_str().unwrap()),
+                v["match"].as_bool().unwrap(),
+                "{v}"
+            );
         }
         for pattern in strings(&vectors()["invalid_allowlist"]) {
-            assert!(compile_allowlist(std::slice::from_ref(&pattern)).is_err(), "{pattern:?}");
+            assert!(
+                compile_allowlist(std::slice::from_ref(&pattern)).is_err(),
+                "{pattern:?}"
+            );
         }
     }
 

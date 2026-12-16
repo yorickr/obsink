@@ -9,7 +9,10 @@ const enc = (s: string) => new TextEncoder().encode(s);
 describe("a local edit of an attachment while a remote version waits", () => {
   it("keeps both versions", async () => {
     let failGet = false;
-    const http: Http = { request: (m, u, o) => (failGet && m === "GET" && u.includes("/blob/") ? Promise.reject(new Error("down")) : fetchHttp.request(m, u, o)) };
+    const http: Http = {
+      request: (m, u, o) =>
+        failGet && m === "GET" && u.includes("/blob/") ? Promise.reject(new Error("down")) : fetchHttp.request(m, u, o),
+    };
     const a = await makeClient(cl.server, "A", cl.master);
     const b = await makeClient(cl.server, "B", cl.master, { http });
     cl.track(a, b);
@@ -23,6 +26,10 @@ describe("a local edit of an attachment while a remote version waits", () => {
     b.fs.userWrite("p.png", enc("v3 from B"));
     await sleep(1500);
     failGet = false;
-    for (const c of [a, b]) await waitFor(() => c.fs.text("p.png") === "v2 from A" && c.fs.text("p (conflict B).png") === "v3 from B", "both versions: " + c.fs.paths().join());
+    for (const c of [a, b])
+      await waitFor(
+        () => c.fs.text("p.png") === "v2 from A" && c.fs.text("p (conflict B).png") === "v3 from B",
+        "both versions: " + c.fs.paths().join(),
+      );
   });
 });

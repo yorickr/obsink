@@ -4,7 +4,13 @@ import { compileAllowlist } from "../src/paths";
 import { DEFAULT_ALLOWLIST } from "../src/protocol-constants";
 
 const MIB = 1024 * 1024;
-const opts = { configDir: ".obsidian", allowlist: compileAllowlist(DEFAULT_ALLOWLIST), largeFileBytes: () => MIB, pluginSync: () => false, pluginRuns: () => false };
+const opts = {
+  configDir: ".obsidian",
+  allowlist: compileAllowlist(DEFAULT_ALLOWLIST),
+  largeFileBytes: () => MIB,
+  pluginSync: () => false,
+  pluginRuns: () => false,
+};
 
 describe("classify", () => {
   it.each([

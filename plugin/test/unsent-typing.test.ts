@@ -27,7 +27,10 @@ describe("typing in an open note during the catch-up", () => {
     type("typed during the catch-up\n");
     await sleep(500);
     release();
-    await waitFor(() => b.fs.text("n.md") === "base\ntyped offline\ntyped during the catch-up\n", "all text on B: " + JSON.stringify(b.fs.text("n.md")));
+    await waitFor(
+      () => b.fs.text("n.md") === "base\ntyped offline\ntyped during the catch-up\n",
+      "all text on B: " + JSON.stringify(b.fs.text("n.md")),
+    );
     expect(b.fs.text("n.md")).toContain("typed offline");
   });
 });

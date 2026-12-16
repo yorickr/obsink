@@ -37,7 +37,9 @@ describe("ObsidianInternals", () => {
 
   it("removes the changed listener with offref", () => {
     const removed: unknown[] = [];
-    const off = internals({ plugins: { on: () => "ref", offref: (ref: unknown) => removed.push(ref) } }).onPluginsChanged(() => {});
+    const off = internals({
+      plugins: { on: () => "ref", offref: (ref: unknown) => removed.push(ref) },
+    }).onPluginsChanged(() => {});
 
     off!();
     expect(removed).toEqual(["ref"]);

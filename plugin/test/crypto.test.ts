@@ -2,7 +2,15 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import sodium from "libsodium-wrappers-sumo";
 import { SodiumCodec, defaultKdf, deriveMasterKey, validateKdf } from "../src/crypto";
-import { ENVELOPE_OVERHEAD, ENVELOPE_VERSION, KDF_MAX_MEMLIMIT, KDF_MAX_OPSLIMIT, KDF_MIN_MEMLIMIT, KDF_MIN_OPSLIMIT, SALT_LEN } from "../src/protocol-constants";
+import {
+  ENVELOPE_OVERHEAD,
+  ENVELOPE_VERSION,
+  KDF_MAX_MEMLIMIT,
+  KDF_MAX_OPSLIMIT,
+  KDF_MIN_MEMLIMIT,
+  KDF_MIN_OPSLIMIT,
+  SALT_LEN,
+} from "../src/protocol-constants";
 import { b64enc, fromHex, toHex } from "../src/util";
 
 const v = JSON.parse(readFileSync(new URL("../../protocol/vectors/crypto.json", import.meta.url), "utf8"));
@@ -89,8 +97,10 @@ describe("protocol limits", () => {
   });
 
   it("rejects kdf values and salts out of range", async () => {
-    for (const change of [{ opslimit: KDF_MAX_OPSLIMIT + 1 }, { opslimit: KDF_MIN_OPSLIMIT - 1 }]) await expect(withKdf(change)()).rejects.toThrow("opslimit");
-    for (const change of [{ memlimit: KDF_MAX_MEMLIMIT + 1 }, { memlimit: KDF_MIN_MEMLIMIT - 1 }]) await expect(withKdf(change)()).rejects.toThrow("memlimit");
+    for (const change of [{ opslimit: KDF_MAX_OPSLIMIT + 1 }, { opslimit: KDF_MIN_OPSLIMIT - 1 }])
+      await expect(withKdf(change)()).rejects.toThrow("opslimit");
+    for (const change of [{ memlimit: KDF_MAX_MEMLIMIT + 1 }, { memlimit: KDF_MIN_MEMLIMIT - 1 }])
+      await expect(withKdf(change)()).rejects.toThrow("memlimit");
 
     const kdf = await defaultKdf();
 

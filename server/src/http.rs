@@ -1,4 +1,3 @@
-use obsink_protocol::frames::AuditKind;
 use crate::AppState;
 use crate::auth::authed;
 use axum::Json;
@@ -7,6 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use obsink_protocol::auth::parse_pubkey;
+use obsink_protocol::frames::AuditKind;
 use obsink_protocol::http::{PairReq, PairResp, VaultInfo, VaultInit};
 use obsink_protocol::ids::{HASH_HEX, is_hex, sha256_hex};
 use obsink_protocol::time::now_secs;
@@ -25,10 +25,7 @@ pub async fn pair(State(app_state): Shared, Json(req): Json<PairReq>) -> Respons
         return StatusCode::BAD_REQUEST.into_response();
     }
     let code = req.code.trim().to_uppercase();
-    if !app_state
-        .db
-        .consume_pairing(&sha256_hex(code.as_bytes()), now_secs())
-    {
+    if !app_state.db.consume_pairing(&sha256_hex(code.as_bytes()), now_secs()) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let id = hex::encode(random::<[u8; 8]>());
@@ -58,11 +55,7 @@ pub async fn vault_get(State(app_state): Shared, headers: HeaderMap) -> Response
     Json(info).into_response()
 }
 
-pub async fn vault_put(
-    State(app_state): Shared,
-    headers: HeaderMap,
-    Json(req): Json<VaultInit>,
-) -> StatusCode {
+pub async fn vault_put(State(app_state): Shared, headers: HeaderMap, Json(req): Json<VaultInit>) -> StatusCode {
     if let Err(denied) = authed(&app_state, &headers) {
         return denied;
     }
@@ -190,11 +183,7 @@ pub async fn blob_get(State(app_state): Shared, headers: HeaderMap, Path(content
         .into_response()
 }
 
-pub async fn blob_head(
-    State(app_state): Shared,
-    headers: HeaderMap,
-    Path(content_hash): Path<String>,
-) -> StatusCode {
+pub async fn blob_head(State(app_state): Shared, headers: HeaderMap, Path(content_hash): Path<String>) -> StatusCode {
     if let Err(denied) = authed(&app_state, &headers) {
         return denied;
     }

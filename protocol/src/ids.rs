@@ -52,14 +52,14 @@ impl Serialize for FileType {
 impl<'de> Deserialize<'de> for FileType {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<FileType, D::Error> {
         let name = String::deserialize(deserializer)?;
-        FileType::parse(&name)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown file type {name}")))
+        FileType::parse(&name).ok_or_else(|| serde::de::Error::custom(format!("unknown file type {name}")))
     }
 }
 
 pub fn is_hex(hex_text: &str, len: usize) -> bool {
     hex_text.len() == len
-        && hex_text.bytes()
+        && hex_text
+            .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 

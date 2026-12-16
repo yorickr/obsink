@@ -8,7 +8,11 @@ export interface HttpResponse {
 }
 
 export interface Http {
-  request(method: string, url: string, opts?: { headers?: Record<string, string>; body?: Uint8Array | string; maxBytes?: number }): Promise<HttpResponse>;
+  request(
+    method: string,
+    url: string,
+    opts?: { headers?: Record<string, string>; body?: Uint8Array | string; maxBytes?: number },
+  ): Promise<HttpResponse>;
 }
 
 function tooLarge(max: number): Error {
@@ -71,7 +75,10 @@ export const fetchHttp: Http = {
     const body = requestBody(headers, opts?.body);
     const response = await fetch(url, { method, headers, body });
     const max = opts?.maxBytes;
-    const bodyBytes = max === undefined || !response.body ? new Uint8Array(await response.arrayBuffer()) : await readLimited(response, max);
+    const bodyBytes =
+      max === undefined || !response.body
+        ? new Uint8Array(await response.arrayBuffer())
+        : await readLimited(response, max);
 
     return {
       status: response.status,
@@ -82,23 +89,39 @@ export const fetchHttp: Http = {
 };
 
 export class Api {
-  constructor(private http: Http, private base: string, private auth: Auth | null) {}
+  constructor(
+    private http: Http,
+    private base: string,
+    private auth: Auth | null,
+  ) {}
 
   private url(path: string): string {
     return this.base.replace(/\/+$/, "") + path;
   }
 
   /** Sends with the current session. On 401 it logs in again and retries one time. */
-  private async call(method: string, path: string, body?: Uint8Array | string, maxBytes?: number): Promise<HttpResponse> {
+  private async call(
+    method: string,
+    path: string,
+    body?: Uint8Array | string,
+    maxBytes?: number,
+  ): Promise<HttpResponse> {
     for (let fresh = false; ; fresh = true) {
-      const headers: Record<string, string> = this.auth ? { authorization: `Bearer ${await this.auth.session(fresh)}` } : {};
+      const headers: Record<string, string> = this.auth
+        ? { authorization: `Bearer ${await this.auth.session(fresh)}` }
+        : {};
       const response = await this.http.request(method, this.url(path), { headers, body, maxBytes });
 
       if (response.status !== 401 || !this.auth || fresh) return response;
     }
   }
 
-  async getVault(): Promise<{ initialized: boolean; salt: string | null; kdf: { opslimit: number; memlimit: number } | null; key_check: string | null }> {
+  async getVault(): Promise<{
+    initialized: boolean;
+    salt: string | null;
+    kdf: { opslimit: number; memlimit: number } | null;
+    key_check: string | null;
+  }> {
     const response = await this.call("GET", ROUTE.VAULT);
 
     if (response.status !== 200) throw new Error(`vault request failed (${response.status})`);
@@ -106,7 +129,11 @@ export class Api {
     return response.json();
   }
 
-  async putVault(vault: { salt: string; kdf: { opslimit: number; memlimit: number }; key_check: string }): Promise<boolean> {
+  async putVault(vault: {
+    salt: string;
+    kdf: { opslimit: number; memlimit: number };
+    key_check: string;
+  }): Promise<boolean> {
     const response = await this.call("PUT", ROUTE.VAULT, JSON.stringify(vault));
 
     if (response.status === 409) return false;

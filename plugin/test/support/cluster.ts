@@ -1,6 +1,16 @@
 import { afterEach, beforeEach } from "vitest";
 import { startServer, restartServer, type TestServer } from "./server";
-import { makeClient, makeMaster, waitFor, settle, indexed, deviceReport, forgetDevices, type ClientOptions, type TestClient } from "./client";
+import {
+  makeClient,
+  makeMaster,
+  waitFor,
+  settle,
+  indexed,
+  deviceReport,
+  forgetDevices,
+  type ClientOptions,
+  type TestClient,
+} from "./client";
 import type { FakeFS } from "./fs";
 
 export interface Cluster {
@@ -121,7 +131,13 @@ export function useCluster(opts: { serverEnv?: Record<string, string> } = {}): C
 }
 
 /** Two devices write the same path while both are offline. A syncs first, then B. */
-export async function clashBetween(a: TestClient, b: TestClient, path: string, textA = "from A", textB = "from B"): Promise<void> {
+export async function clashBetween(
+  a: TestClient,
+  b: TestClient,
+  path: string,
+  textA = "from A",
+  textB = "from B",
+): Promise<void> {
   a.engine.pause();
   b.engine.pause();
   await settle(200);
