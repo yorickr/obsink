@@ -49,6 +49,7 @@ yrs = "0.28.2"
 diesel = { version = "2.4", features = ["sqlite"] }
 diesel_migrations = { version = "2.4.0", features = ["sqlite"] }
 libsqlite3-sys = { version = "0.40", features = ["bundled"] }
+similar = "3.3.0"
 
 [dev-dependencies]
 obsink-protocol = { path = "../protocol", features = ["testkit"] }
