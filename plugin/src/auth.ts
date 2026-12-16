@@ -37,10 +37,17 @@ const REFRESH_LEAD_SECS = 60;
 const ECDSA = { name: "ECDSA", namedCurve: "P-256" } as const;
 
 /** Makes a non-extractable P-256 key and pairs it with the server. */
-export async function pairDevice(http: Http, base: string, code: string, name: string): Promise<{ deviceId: string; key: CryptoKey }> {
+export async function pairDevice(
+  http: Http,
+  base: string,
+  code: string,
+  name: string,
+): Promise<{ deviceId: string; key: CryptoKey }> {
   const pair = await crypto.subtle.generateKey(ECDSA, false, ["sign"]);
   const pubkey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const response = await http.request("POST", url(base, ROUTE.PAIR), { body: JSON.stringify({ code, name, pubkey: b64enc(pubkey) }) });
+  const response = await http.request("POST", url(base, ROUTE.PAIR), {
+    body: JSON.stringify({ code, name, pubkey: b64enc(pubkey) }),
+  });
 
   if (response.status !== 200) throw new Error(`pairing failed (${response.status})`);
 
@@ -52,7 +59,10 @@ export abstract class Auth {
   private cached: { session: string; refreshAt: number } | null = null;
   private pending: Promise<string> | null = null;
 
-  constructor(protected http: Http, protected base: string) {}
+  constructor(
+    protected http: Http,
+    protected base: string,
+  ) {}
 
   /** Time (ms) at which the session must be renewed. */
   get refreshAt(): number {
@@ -87,17 +97,28 @@ export abstract class Auth {
 }
 
 export class DeviceKeyAuth extends Auth {
-  constructor(http: Http, base: string, private deviceId: string, private key: CryptoKey) {
+  constructor(
+    http: Http,
+    base: string,
+    private deviceId: string,
+    private key: CryptoKey,
+  ) {
     super(http, base);
   }
 
   protected async credentials(): Promise<Record<string, unknown>> {
-    const response = await this.http.request("POST", url(this.base, ROUTE.AUTH_CHALLENGE), { body: JSON.stringify({ device_id: this.deviceId }) });
+    const response = await this.http.request("POST", url(this.base, ROUTE.AUTH_CHALLENGE), {
+      body: JSON.stringify({ device_id: this.deviceId }),
+    });
 
     if (response.status !== 200) throw new Error(`challenge failed (${response.status})`);
 
     const nonce: string = response.json().nonce;
-    const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.key, signedMessage(this.deviceId, b64dec(nonce)) as BufferSource);
+    const sig = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      this.key,
+      signedMessage(this.deviceId, b64dec(nonce)) as BufferSource,
+    );
 
     return { method: "device_key", device_id: this.deviceId, nonce, sig: b64enc(new Uint8Array(sig)) };
   }
@@ -118,10 +139,15 @@ export interface TokenStore {
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
 
-async function tokenRequest(http: Http, endpoint: string, form: Record<string, string>): Promise<{ access_token: string; refresh_token?: string }> {
+async function tokenRequest(
+  http: Http,
+  endpoint: string,
+  form: Record<string, string>,
+): Promise<{ access_token: string; refresh_token?: string }> {
   const response = await http.request("POST", endpoint, { headers: FORM, body: new URLSearchParams(form).toString() });
 
-  if (response.status >= 400 && response.status < 500) throw new LoginRequired(`token request failed (${response.status})`);
+  if (response.status >= 400 && response.status < 500)
+    throw new LoginRequired(`token request failed (${response.status})`);
 
   if (response.status !== 200) throw new Error(`token request failed (${response.status})`);
 
@@ -129,7 +155,14 @@ async function tokenRequest(http: Http, endpoint: string, form: Record<string, s
 }
 
 export class OidcAuth extends Auth {
-  constructor(http: Http, base: string, private client: OidcClient, private deviceId: string, private name: string, private tokens: TokenStore) {
+  constructor(
+    http: Http,
+    base: string,
+    private client: OidcClient,
+    private deviceId: string,
+    private name: string,
+    private tokens: TokenStore,
+  ) {
     super(http, base);
   }
 
@@ -138,7 +171,11 @@ export class OidcAuth extends Auth {
 
     if (!token) throw new LoginRequired("no refresh token");
 
-    const item = await tokenRequest(this.http, this.client.tokenEndpoint, { grant_type: "refresh_token", refresh_token: token, client_id: this.client.clientId });
+    const item = await tokenRequest(this.http, this.client.tokenEndpoint, {
+      grant_type: "refresh_token",
+      refresh_token: token,
+      client_id: this.client.clientId,
+    });
 
     if (item.refresh_token && item.refresh_token !== token) this.tokens.set(item.refresh_token);
 
@@ -159,7 +196,11 @@ export interface PkceRequest {
 }
 
 /** Builds the authorization code request with PKCE S256 (RFC 7636, RFC 8252). */
-export async function startCodeLogin(http: Http, oidcConfig: NonNullable<AuthConfig["oidc"]>, redirectUri: string): Promise<PkceRequest> {
+export async function startCodeLogin(
+  http: Http,
+  oidcConfig: NonNullable<AuthConfig["oidc"]>,
+  redirectUri: string,
+): Promise<PkceRequest> {
   const response = await http.request("GET", url(oidcConfig.issuer, "/.well-known/openid-configuration"));
 
   if (response.status !== 200) throw new Error(`IdP discovery failed (${response.status})`);
@@ -189,7 +230,11 @@ export async function startCodeLogin(http: Http, oidcConfig: NonNullable<AuthCon
 }
 
 /** Checks `state` and trades the code for tokens. Returns the refresh token. */
-export async function finishCodeLogin(http: Http, req: PkceRequest, params: { code?: string; state?: string; error?: string }): Promise<string> {
+export async function finishCodeLogin(
+  http: Http,
+  req: PkceRequest,
+  params: { code?: string; state?: string; error?: string },
+): Promise<string> {
   if (params.state !== req.state) throw new Error("login failed: the state does not match");
 
   if (params.error || !params.code) throw new Error(`login failed: ${params.error ?? "no code"}`);
@@ -202,7 +247,8 @@ export async function finishCodeLogin(http: Http, req: PkceRequest, params: { co
     code_verifier: req.verifier,
   });
 
-  if (!tokens.refresh_token) throw new Error("the identity provider sent no refresh token. Allow the offline_access scope.");
+  if (!tokens.refresh_token)
+    throw new Error("the identity provider sent no refresh token. Allow the offline_access scope.");
 
   return tokens.refresh_token;
 }

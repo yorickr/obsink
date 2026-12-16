@@ -1,3 +1,4 @@
+use crate::auth::Session;
 use crate::db::PutError;
 use crate::{AppState, Event};
 use axum::extract::State;
@@ -7,7 +8,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use crate::auth::Session;
 use obsink_protocol::frames::{
     AUDIT_PAYLOAD_MAX, AuditKind, BlobVersionInfo, ClientMsg, Entry, RejectReason, ServerMsg,
 };
@@ -62,10 +62,7 @@ fn err(sender: &Outbox, id: &str, reason: &str) {
     );
 }
 
-async fn first_session(
-    stream: &mut SplitStream<WebSocket>,
-    state: &AppState,
-) -> Option<(String, Session)> {
+async fn first_session(stream: &mut SplitStream<WebSocket>, state: &AppState) -> Option<(String, Session)> {
     let first_frame = tokio::time::timeout(AUTH_FRAME_TIMEOUT, stream.next()).await;
     let Ok(Some(Ok(Message::Text(first_text)))) = first_frame else {
         return None;
@@ -73,10 +70,7 @@ async fn first_session(
     let Ok(ClientMsg::Auth { session }) = serde_json::from_str::<ClientMsg>(&first_text) else {
         return None;
     };
-    state
-        .auth
-        .session(&state.db, &session)
-        .map(|found| (session, found))
+    state.auth.session(&state.db, &session).map(|found| (session, found))
 }
 
 fn spawn_writer(
@@ -100,25 +94,16 @@ fn spawn_writer(
 
 fn event_frame(event: &Event, connection: u64) -> Option<ServerMsg> {
     match event {
-        Event::Update {
-            origin,
-            doc,
-            seq,
-            data,
-        } if *origin != connection => Some(ServerMsg::Update {
+        Event::Update { origin, doc, seq, data } if *origin != connection => Some(ServerMsg::Update {
             doc: doc.clone(),
             seq: *seq,
             data: data.clone(),
         }),
-        Event::Index { origin, entry } if *origin != connection => Some(ServerMsg::IndexEntry {
-            entry: entry.clone(),
+        Event::Index { origin, entry } if *origin != connection => Some(ServerMsg::IndexEntry { entry: entry.clone() }),
+        Event::Awareness { origin, from, data } if *origin != connection => Some(ServerMsg::Awareness {
+            from: from.clone(),
+            data: data.clone(),
         }),
-        Event::Awareness { origin, from, data } if *origin != connection => {
-            Some(ServerMsg::Awareness {
-                from: from.clone(),
-                data: data.clone(),
-            })
-        }
         _ => None,
     }
 }
@@ -161,12 +146,7 @@ fn is_oversize_error(error: axum::Error) -> bool {
 }
 
 /// Handles one text frame. Returns false when the connection must close.
-fn handle_text(
-    app_state: &AppState,
-    context: &Ctx,
-    login: &mut (String, Session),
-    frame_text: &str,
-) -> bool {
+fn handle_text(app_state: &AppState, context: &Ctx, login: &mut (String, Session), frame_text: &str) -> bool {
     match serde_json::from_str::<ClientMsg>(frame_text) {
         Ok(ClientMsg::Reauth { session }) => match app_state.auth.session(&app_state.db, &session) {
             Some(found) if found.device == context.device && found.method == login.1.method => {
@@ -208,7 +188,12 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
         queued: queued.clone(),
     };
     let writer = spawn_writer(sink, receiver, queued);
-    let forwarder = spawn_forwarder(app_state.tx.subscribe(), sender.clone(), connection, app_state.cfg.max_queued_events);
+    let forwarder = spawn_forwarder(
+        app_state.tx.subscribe(),
+        sender.clone(),
+        connection,
+        app_state.cfg.max_queued_events,
+    );
 
     app_state.audit(&device, AuditKind::Connect, None, None, None);
     send(
@@ -224,6 +209,15 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
         device: &device,
         sender: &sender,
     };
+    read_frames(&mut stream, &context, &mut login).await;
+    app_state.audit(&device, AuditKind::Disconnect, None, None, None);
+    forwarder.abort();
+    drop(sender);
+    let _ = writer.await;
+}
+
+/// Handles the frames of the client until the socket closes or the session expires.
+async fn read_frames(stream: &mut SplitStream<WebSocket>, context: &Ctx<'_>, login: &mut (String, Session)) {
     loop {
         let expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(login.1.deadline));
         let frame = tokio::select! {
@@ -234,21 +228,19 @@ async fn run(sock: WebSocket, app_state: Arc<AppState>) {
             Some(Ok(Message::Text(frame_text))) => frame_text,
             Some(Err(error)) => {
                 if is_oversize_error(error) {
-                    app_state.audit(&device, AuditKind::Oversize, None, None, None);
+                    context
+                        .app_state
+                        .audit(context.device, AuditKind::Oversize, None, None, None);
                 }
                 break;
             }
             Some(Ok(Message::Close(_))) | None => break,
             Some(Ok(_)) => continue,
         };
-        if !handle_text(&app_state, &context, &mut login, &frame_text) {
+        if !handle_text(context.app_state, context, login, &frame_text) {
             break;
         }
     }
-    app_state.audit(&device, AuditKind::Disconnect, None, None, None);
-    forwarder.abort();
-    drop(sender);
-    let _ = writer.await;
 }
 
 fn decode(sender: &Outbox, id: &str, data: &str) -> Option<Vec<u8>> {
@@ -269,18 +261,18 @@ struct Ctx<'a> {
 }
 
 fn handle(context: &Ctx, message: ClientMsg) {
-    let &Ctx { app_state, conn: connection, device, sender } = context;
+    let &Ctx {
+        app_state,
+        conn: connection,
+        device,
+        sender,
+    } = context;
     match message {
         ClientMsg::Auth { .. } | ClientMsg::Reauth { .. } => {}
         ClientMsg::Ping => send(sender, &ServerMsg::Pong),
         ClientMsg::Pull { doc, after } => handle_pull(context, doc, after),
         ClientMsg::Push { id, doc, data } => handle_push(context, id, doc, data),
-        ClientMsg::Snapshot {
-            id,
-            doc,
-            upto,
-            data,
-        } => handle_snapshot(context, id, doc, upto, data),
+        ClientMsg::Snapshot { id, doc, upto, data } => handle_snapshot(context, id, doc, upto, data),
         ClientMsg::Versions { id, doc } => {
             let list = app_state.db.list_versions(&doc);
             send(sender, &ServerMsg::Versions { id, doc, list });
@@ -305,7 +297,9 @@ fn handle(context: &Ctx, message: ClientMsg) {
         ClientMsg::IndexPut { id, entry } => handle_index_put(context, id, entry),
         ClientMsg::AuditPut { id, kind, payload } => handle_audit_put(context, id, kind, payload),
         ClientMsg::AuditPull { id, after, limit } => {
-            let rows = app_state.db.audit_since(after, 0, limit.clamp(1, app_state.cfg.audit_max_page));
+            let rows = app_state
+                .db
+                .audit_since(after, 0, limit.clamp(1, app_state.cfg.audit_max_page));
             let devices = app_state.db.audit_devices();
             send(sender, &ServerMsg::Audit { id, rows, devices });
         }
@@ -443,7 +437,8 @@ fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
     match context.app_state.db.index_put(&entry, now_secs()) {
         Ok(stored) => {
             let rev = stored.rev;
-            context.app_state
+            context
+                .app_state
                 .audit(context.device, AuditKind::IndexPut, Some(&stored.file), rev, None);
             let _ = context.app_state.tx.send(Arc::new(Event::Index {
                 origin: context.conn,
@@ -460,7 +455,8 @@ fn handle_index_put(context: &Ctx, id: String, entry: Entry) {
             );
         }
         Err(PutError::Conflict(file)) => {
-            context.app_state
+            context
+                .app_state
                 .audit(context.device, AuditKind::PathConflict, Some(&entry.file), None, None);
             send(
                 context.sender,
@@ -485,7 +481,8 @@ fn handle_audit_put(context: &Ctx, id: String, kind: AuditKind, payload: String)
     if payload_bytes.len() > AUDIT_PAYLOAD_MAX {
         return err(context.sender, &id, "audit payload too large");
     }
-    context.app_state
+    context
+        .app_state
         .audit_row(context.device, kind, None, None, None, Some(&payload_bytes));
     send(
         context.sender,
@@ -507,8 +504,14 @@ mod tests {
     fn oversize_is_only_a_message_that_is_too_long() {
         let too_long = tungstenite::Error::Capacity(CapacityError::MessageTooLong { size: 2, max_size: 1 });
         assert!(is_oversize_error(axum::Error::new(too_long)));
-        assert!(!is_oversize_error(axum::Error::new(tungstenite::Error::Capacity(CapacityError::TooManyHeaders))));
-        assert!(!is_oversize_error(axum::Error::new(tungstenite::Error::ConnectionClosed)));
-        assert!(!is_oversize_error(axum::Error::new(std::io::Error::other("frame limit reached"))));
+        assert!(!is_oversize_error(axum::Error::new(tungstenite::Error::Capacity(
+            CapacityError::TooManyHeaders
+        ))));
+        assert!(!is_oversize_error(axum::Error::new(
+            tungstenite::Error::ConnectionClosed
+        )));
+        assert!(!is_oversize_error(axum::Error::new(std::io::Error::other(
+            "frame limit reached"
+        ))));
     }
 }

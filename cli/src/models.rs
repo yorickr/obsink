@@ -3,13 +3,9 @@ use serde_json::Value;
 use std::sync::LazyLock;
 use yaml_splice::render::{EmitOptions, render_value};
 use yaml_splice::{EditOptions, FieldEdit, Mapping, edit_yaml_with};
-use yrs::{
-    Array, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, Out, ReadTxn, Transact, TransactionMut,
-};
+use yrs::{Array, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, Out, ReadTxn, Transact, TransactionMut};
 
-use crate::codec::{
-    Obj, any_to_json, apply_text_diff, cmp_utf16, js_order, json_to_any, map_to_object,
-};
+use crate::codec::{Obj, any_to_json, apply_text_diff, cmp_utf16, js_order, json_to_any, map_to_object};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -67,7 +63,10 @@ pub fn order_like(value: &Value, hint: Option<&Value>, top_order: &[String]) -> 
     let mut out = Obj::new();
     for field_key in hint_value.keys() {
         if let Some(field_value) = obj.get(field_key) {
-            out.insert(field_key.clone(), order_like(field_value, hint_value.get(field_key), &[]));
+            out.insert(
+                field_key.clone(),
+                order_like(field_value, hint_value.get(field_key), &[]),
+            );
         }
     }
     for field_key in top_order {
@@ -165,23 +164,22 @@ fn set_root(transaction: &mut TransactionMut, map: &MapRef, value: &Value) {
     }
 }
 
-fn get_root<T: ReadTxn>(
-    transaction: &T,
-    map: &MapRef,
-    hint: Option<&Value>,
-    top_order: &[String],
-) -> Value {
+fn get_root<T: ReadTxn>(transaction: &T, map: &MapRef, hint: Option<&Value>, top_order: &[String]) -> Value {
     if let Some(Out::YMap(set)) = map.get(transaction, "$set") {
         let keys: Vec<String> = set.keys(transaction).map(|field_key| field_key.to_string()).collect();
         let hint_keys: Vec<String> = match hint {
-            Some(Value::Array(left_key)) => left_key
-                .iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect(),
+            Some(Value::Array(left_key)) => left_key.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
             _ => Vec::new(),
         };
-        let mut out: Vec<String> = hint_keys.iter().filter(|field_key| keys.contains(field_key)).cloned().collect();
-        let mut rest: Vec<String> = keys.into_iter().filter(|field_key| !hint_keys.contains(field_key)).collect();
+        let mut out: Vec<String> = hint_keys
+            .iter()
+            .filter(|field_key| keys.contains(field_key))
+            .cloned()
+            .collect();
+        let mut rest: Vec<String> = keys
+            .into_iter()
+            .filter(|field_key| !hint_keys.contains(field_key))
+            .collect();
         rest.sort_by(|left_key, right_key| cmp_utf16(left_key, right_key));
         out.extend(rest);
         return Value::Array(out.into_iter().map(Value::String).collect());
@@ -293,11 +291,7 @@ pub fn patch_yaml(inner_hint: Option<&str>, obj: &Obj) -> String {
             });
         }
     }
-    match edit_yaml_with(
-        hint.as_bytes(),
-        &edits,
-        &EditOptions::default().case_sensitive(true),
-    ) {
+    match edit_yaml_with(hint.as_bytes(), &edits, &EditOptions::default().case_sensitive(true)) {
         Ok(fields) => {
             let out = String::from_utf8(fields.bytes).unwrap_or_default();
             if out.ends_with('\n') || out.is_empty() {
@@ -319,9 +313,8 @@ pub struct NoteSplit {
     pub body: String,
 }
 
-static FM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)^---[ \t]*\r?\n(?:(.*?)\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)").unwrap()
-});
+static FM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)^---[ \t]*\r?\n(?:(.*?)\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)").unwrap());
 
 pub fn split_note(note_text: &str) -> NoteSplit {
     let plain = || NoteSplit {
@@ -362,10 +355,7 @@ pub fn split_note(note_text: &str) -> NoteSplit {
 }
 
 pub fn note_fm_block(doc: &Doc, current_block: &str) -> String {
-    let (fm_map, fm_order) = (
-        doc.get_or_insert_map("fm"),
-        doc.get_or_insert_array("fmOrder"),
-    );
+    let (fm_map, fm_order) = (doc.get_or_insert_map("fm"), doc.get_or_insert_array("fmOrder"));
     let transaction = doc.transact();
     let obj = map_to_object(&transaction, &fm_map);
     let order = array_strings(&transaction, &fm_order);
@@ -383,7 +373,10 @@ pub fn note_fm_block(doc: &Doc, current_block: &str) -> String {
     if obj.is_empty() {
         return String::new();
     }
-    let hint_fm = hint.as_ref().and_then(|hint_split| hint_split.front_matter.clone()).map(Value::Object);
+    let hint_fm = hint
+        .as_ref()
+        .and_then(|hint_split| hint_split.front_matter.clone())
+        .map(Value::Object);
     let ordered = order_like(&Value::Object(obj), hint_fm.as_ref(), &order);
     let Value::Object(ordered) = ordered else {
         unreachable!()
@@ -465,15 +458,8 @@ fn hint_id(item: &Value) -> Option<&str> {
 }
 
 /// Lists the canvas items of `map`, ordered like the hint, then the rest by UTF-16 order.
-fn canvas_list(
-    transaction: &yrs::Transaction,
-    map: &MapRef,
-    hint_arr: &[Value],
-) -> Vec<Value> {
-    let hint_ids: Vec<Option<String>> = hint_arr
-        .iter()
-        .map(|item| hint_id(item).map(String::from))
-        .collect();
+fn canvas_list(transaction: &yrs::Transaction, map: &MapRef, hint_arr: &[Value]) -> Vec<Value> {
+    let hint_ids: Vec<Option<String>> = hint_arr.iter().map(|item| hint_id(item).map(String::from)).collect();
     let ids: Vec<String> = map.keys(transaction).map(|field_key| field_key.to_string()).collect();
     let mut ordered: Vec<String> = hint_ids
         .iter()
@@ -491,9 +477,7 @@ fn canvas_list(
     ordered
         .into_iter()
         .map(|id| {
-            let hinted = hint_arr
-                .iter()
-                .find(|item| hint_id(item) == Some(id.as_str()));
+            let hinted = hint_arr.iter().find(|item| hint_id(item) == Some(id.as_str()));
             let obj = match map.get(transaction, &id) {
                 Some(Out::YMap(inner)) => map_to_object(transaction, &inner),
                 _ => Obj::new(),
@@ -563,9 +547,7 @@ fn parse_data(format: Format, raw: &str) -> Result<Value, ParseError> {
             if raw.trim().is_empty() {
                 Ok(Value::Object(Obj::new()))
             } else {
-                serde_json::from_str::<Value>(raw)
-                    .map(js_order)
-                    .map_err(|_| ParseError)
+                serde_json::from_str::<Value>(raw).map(js_order).map_err(|_| ParseError)
             }
         }
         _ => match parse_yaml(raw)? {
@@ -583,10 +565,7 @@ fn apply_data(doc: &Doc, format: Format, raw: &str, origin: &str) -> bool {
         .as_object()
         .map(|object| object.keys().cloned().collect())
         .unwrap_or_default();
-    let (root, root_order) = (
-        doc.get_or_insert_map("root"),
-        doc.get_or_insert_array("rootOrder"),
-    );
+    let (root, root_order) = (doc.get_or_insert_map("root"), doc.get_or_insert_array("rootOrder"));
     let mut transaction = doc.transact_mut_with(origin);
     set_root(&mut transaction, &root, &value);
     sync_order(&mut transaction, &root_order, &keys);
@@ -614,11 +593,7 @@ impl serde_json::ser::Formatter for JsFormatter<'_> {
     fn end_array<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
         self.0.end_array(w)
     }
-    fn begin_array_value<W: ?Sized + std::io::Write>(
-        &mut self,
-        w: &mut W,
-        is_first: bool,
-    ) -> std::io::Result<()> {
+    fn begin_array_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W, is_first: bool) -> std::io::Result<()> {
         self.0.begin_array_value(w, is_first)
     }
     fn end_array_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
@@ -630,11 +605,7 @@ impl serde_json::ser::Formatter for JsFormatter<'_> {
     fn end_object<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
         self.0.end_object(w)
     }
-    fn begin_object_key<W: ?Sized + std::io::Write>(
-        &mut self,
-        w: &mut W,
-        is_first: bool,
-    ) -> std::io::Result<()> {
+    fn begin_object_key<W: ?Sized + std::io::Write>(&mut self, w: &mut W, is_first: bool) -> std::io::Result<()> {
         self.0.begin_object_key(w, is_first)
     }
     fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
@@ -665,10 +636,7 @@ pub fn json_stringify(value: &Value, indent: &[u8]) -> String {
 
 fn render_data(doc: &Doc, format: Format, hint: Option<&str>) -> String {
     let hash_value = hint.and_then(|hint_text| parse_data_hint(format, hint_text));
-    let (root, root_order) = (
-        doc.get_or_insert_map("root"),
-        doc.get_or_insert_array("rootOrder"),
-    );
+    let (root, root_order) = (doc.get_or_insert_map("root"), doc.get_or_insert_array("rootOrder"));
     let transaction = doc.transact();
     let order = array_strings(&transaction, &root_order);
     let value = get_root(&transaction, &root, hash_value.as_ref(), &order);
@@ -753,21 +721,14 @@ pub fn merge_data(format: Format, remote: &str, local: &str) -> Option<String> {
     if !matches!(format, Format::Json | Format::Yaml) {
         return None;
     }
-    let (remote_value, line) = (
-        parse_data(format, remote).ok()?,
-        parse_data(format, local).ok()?,
-    );
+    let (remote_value, line) = (parse_data(format, remote).ok()?, parse_data(format, local).ok()?);
     if !remote_value.is_object() || !line.is_object() {
         return None;
     }
     let value = merge_values(remote_value, line);
     if format == Format::Json {
         let out = json_stringify(&value, &indent_of(Some(local)));
-        return Some(if local.ends_with('\n') {
-            out + "\n"
-        } else {
-            out
-        });
+        return Some(if local.ends_with('\n') { out + "\n" } else { out });
     }
     Some(yaml_fresh(&value))
 }
@@ -846,7 +807,10 @@ mod same_value_tests {
         assert_eq!(sv(&a), sv(&b));
         let ra = render_file(&a, Format::Json, None);
         assert_eq!(ra, render_file(&b, Format::Json, None));
-        assert_eq!(serde_json::from_str::<Value>(&ra).unwrap(), serde_json::json!({"x": "y"}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&ra).unwrap(),
+            serde_json::json!({"x": "y"})
+        );
     }
 
     #[test]
@@ -858,10 +822,7 @@ mod same_value_tests {
         )
         .unwrap();
         let v: Value = serde_json::from_str(&m).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({"a": 9, "n": {"x": 1, "y": 2}, "b": 2})
-        );
+        assert_eq!(v, serde_json::json!({"a": 9, "n": {"x": 1, "y": 2}, "b": 2}));
     }
 }
 

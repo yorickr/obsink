@@ -51,9 +51,11 @@ function installedFs(version: string, code = "code " + version): FakeFS {
 const enabled = (c: TestClient): string[] => JSON.parse(c.fs.text(ENABLED_PLUGINS) ?? "[]");
 const shared = (c: TestClient): string[] => [...c.engine.sharedPlugins()].sort();
 /** What `PluginReloader.syncEnabled` runs: the plugin is installed and runs here. */
-const runs = (c: TestClient, id: string): boolean => c.fs.files.has(`.obsidian/plugins/${id}/manifest.json`) && (c.engine as any).o.settings().pluginRuns(id);
+const runs = (c: TestClient, id: string): boolean =>
+  c.fs.files.has(`.obsidian/plugins/${id}/manifest.json`) && (c.engine as any).o.settings().pluginRuns(id);
 
-const version = (c: TestClient) => (c.fs.text(P + "manifest.json") ? JSON.parse(c.fs.text(P + "manifest.json")!).version : null);
+const version = (c: TestClient) =>
+  c.fs.text(P + "manifest.json") ? JSON.parse(c.fs.text(P + "manifest.json")!).version : null;
 
 describe("plugin bundles", () => {
   it("does not send or apply plugin files when the toggle is off", async () => {
@@ -61,7 +63,10 @@ describe("plugin bundles", () => {
     const b = await cl.client("B");
     b.fs.userWrite(P + "main.js", "local on B");
     install(a, "1.0.0");
-    await waitFor(() => a.engine.summary().unsynced === 0 && !!a.engine.recByPath(P + "manifest.json")?.rev, "A indexed");
+    await waitFor(
+      () => a.engine.summary().unsynced === 0 && !!a.engine.recByPath(P + "manifest.json")?.rev,
+      "A indexed",
+    );
     await settle(600);
     expect(b.fs.text(P + "main.js")).toBe("local on B");
     expect(b.fs.files.has(P + "manifest.json")).toBe(false);
@@ -142,7 +147,10 @@ describe("plugin bundles", () => {
 
     a.fs.userWrite(P + "main.js", "code 1.1.0");
     a.fs.userWrite(P + "manifest.json", JSON.stringify({ id: "foo", version: "1.1.0" }));
-    await waitFor(() => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "1.1.0 indexed");
+    await waitFor(
+      () => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0,
+      "1.1.0 indexed",
+    );
     await settle(600);
     expect(version(b)).toBe("1.0.0");
     expect(b.engine.remotePlugins()).toEqual(["foo"]);
@@ -185,7 +193,8 @@ describe("plugin bundles", () => {
     const backup = backupData(cl.server);
     await cl.restart();
 
-    const again = (c: TestClient) => cl.client(c.name, { syncPluginCode: true, fs: c.fs, vaultId: c.vaultId, auth: (c.engine as any).o.auth });
+    const again = (c: TestClient) =>
+      cl.client(c.name, { syncPluginCode: true, fs: c.fs, vaultId: c.vaultId, auth: (c.engine as any).o.auth });
     const a2 = await again(a);
     const b2 = await again(b);
     a2.fs.userWrite(P + "main.js", "code 2.0.0");
@@ -199,7 +208,10 @@ describe("plugin bundles", () => {
     await cl.restart();
 
     const b3 = await again(b2);
-    await waitFor(() => b3.engine.activity().some((e) => e.kind === "error" && e.message?.includes("refused foo 1.0.0")), "rollback refused");
+    await waitFor(
+      () => b3.engine.activity().some((e) => e.kind === "error" && e.message?.includes("refused foo 1.0.0")),
+      "rollback refused",
+    );
     expect(version(b3)).toBe("2.0.0");
     expect(b3.fs.text(P + "main.js")).toBe("code 2.0.0");
   });
@@ -243,7 +255,10 @@ describe("shared plugin list", () => {
     const a = await cl.client("A", { syncPluginCode: true });
     const b = await cl.client("B", { syncPluginCode: true, pluginOverrides: { foo: "on" } });
     writePlugin(a, "1.0.0");
-    await waitFor(() => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "foo uploaded");
+    await waitFor(
+      () => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0,
+      "foo uploaded",
+    );
     await waitFor(() => version(b) === "1.0.0", "foo on B");
     expect(runs(b, "foo")).toBe(true);
     b.fs.userWrite(ENABLED_PLUGINS, JSON.stringify(["obsink"]));
@@ -280,7 +295,8 @@ describe("shared plugin list", () => {
     expect(a.engine.recByPath(ENABLED_PLUGINS)).toBeUndefined();
     expect(b.engine.recByPath(ENABLED_PLUGINS)).toBeUndefined();
     expect(b.fs.files.has(ENABLED_PLUGINS)).toBe(false);
-    const pk = (key: string) => sql(cl.server, `SELECT COUNT(*) FROM files WHERE path_key = '${(a.engine as any).o.codec.pathKey(key)}'`);
+    const pk = (key: string) =>
+      sql(cl.server, `SELECT COUNT(*) FROM files WHERE path_key = '${(a.engine as any).o.codec.pathKey(key)}'`);
     expect(pk(SHARED_PLUGINS)).toBe("1");
     expect(pk(ENABLED_PLUGINS)).toBe("0");
   });
@@ -329,13 +345,20 @@ describe("upload of installed plugins", () => {
     await settle(600);
     expect(shared(a)).toEqual([]);
     expect([...a.fs.files.keys()].some((p) => p.startsWith(P))).toBe(false);
-    expect([...b.fs.files.keys()].filter((p) => p.startsWith(P)).sort()).toEqual([P + "main.js", P + "manifest.json", P + "styles.css"]);
+    expect([...b.fs.files.keys()].filter((p) => p.startsWith(P)).sort()).toEqual([
+      P + "main.js",
+      P + "manifest.json",
+      P + "styles.css",
+    ]);
   });
 
   async function serverAt2(): Promise<{ a: TestClient; rev: number }> {
     const a = await cl.client("A", { syncPluginCode: true });
     install(a, "2.0.0");
-    await waitFor(() => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0, "2.0.0 indexed");
+    await waitFor(
+      () => !!a.engine.recByPath(P + "manifest.json")?.rev && a.engine.summary().unsynced === 0,
+      "2.0.0 indexed",
+    );
     return { a, rev: a.engine.recByPath(P + "manifest.json")!.rev };
   }
 
@@ -363,7 +386,11 @@ describe("upload of installed plugins", () => {
   it("does not upload the same version with other bytes", async () => {
     const { a, rev } = await serverAt2();
     const mainRev = a.engine.recByPath(P + "main.js")!.rev;
-    const b = await cl.client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" }, fs: installedFs("2.0.0", "changed") });
+    const b = await cl.client("B", {
+      syncPluginCode: true,
+      pluginOverrides: { foo: "off" },
+      fs: installedFs("2.0.0", "changed"),
+    });
     await waitFor(() => b.engine.remotePlugins().includes("foo"), "foo listed on B");
     b.fs.userWrite(P + "main.js", "changed again");
     await settle(800);

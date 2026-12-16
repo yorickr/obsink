@@ -61,10 +61,7 @@ async fn a_client_that_never_reads_is_closed_when_it_lags() {
             Ok(Some(Ok(_))) => {}
         }
     };
-    assert!(
-        closed_early && got < total,
-        "received {got} of {total} frames"
-    );
+    assert!(closed_early && got < total, "received {got} of {total} frames");
 }
 
 #[tokio::test]

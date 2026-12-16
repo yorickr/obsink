@@ -46,10 +46,7 @@ fn check(case: &Value, what: &str, got: &str, expected: &str, format: Format) {
         "{name} {what}\n got:      {got:?}\n expected: {expected:?}"
     );
     for c in comment_lines(expected) {
-        assert!(
-            got.contains(&c),
-            "{name} {what}: comment {c:?} lost in {got:?}"
-        );
+        assert!(got.contains(&c), "{name} {what}: comment {c:?} lost in {got:?}");
     }
 }
 
@@ -58,13 +55,7 @@ fn ts_updates_decode_and_render() {
     for c in load()["cases"].as_array().unwrap() {
         let f = fmt(s(c, "format"));
         let base = doc_from(s(c, "update_base"));
-        check(
-            c,
-            "render base",
-            &render_file(&base, f, None),
-            s(c, "rendered_base"),
-            f,
-        );
+        check(c, "render base", &render_file(&base, f, None), s(c, "rendered_base"), f);
         apply_update(&base, &B64.decode(s(c, "update_edit")).unwrap(), REMOTE).unwrap();
         check(
             c,
@@ -142,18 +133,13 @@ fn rust_edit_on_ts_state_keeps_content() {
 fn sealed_snapshots_open_and_apply() {
     let v = load();
     let crypto = load_vector("crypto.json");
-    let master: [u8; 32] = hex::decode(s(&crypto, "master_key_hex"))
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let master: [u8; 32] = hex::decode(s(&crypto, "master_key_hex")).unwrap().try_into().unwrap();
     let codec = Codec::new(&master);
     let _ = (derive_master_key, KdfParams::INTERACTIVE);
     for c in v["cases"].as_array().unwrap() {
         let f = fmt(s(c, "format"));
         let sealed = hex::decode(s(c, "sealed_snapshot_hex")).unwrap();
-        let plain = codec
-            .open(Kind::Snapshot, s(&v, "doc_id"), &sealed)
-            .unwrap();
+        let plain = codec.open(Kind::Snapshot, s(&v, "doc_id"), &sealed).unwrap();
         assert_eq!(B64.encode(&plain), s(c, "update_full"), "{}", s(c, "name"));
         let d = new_doc();
         apply_update(&d, &plain, REMOTE).unwrap();

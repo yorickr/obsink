@@ -38,8 +38,8 @@ impl std::fmt::Display for PathError {
 impl std::error::Error for PathError {}
 
 const WIN_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Names that Windows cannot hold. Checked on every OS for names that come from the server, so a vault that
@@ -96,14 +96,15 @@ impl Root {
         if rel == IGNORE_FILE {
             return true;
         }
-        self.ignore
-            .matched_path_or_any_parents(rel, is_dir)
-            .is_ignore()
+        self.ignore.matched_path_or_any_parents(rel, is_dir).is_ignore()
     }
 
     /// True for a hidden folder that no walk or watch goes into.
     pub fn skips_dir(&self, rel: &str) -> bool {
-        hidden_skipped(rel, &self.rules.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+        hidden_skipped(
+            rel,
+            &self.rules.read().unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Resolves a relative path from the server or from a watch event. Rejects anything that leaves the root.
@@ -331,7 +332,10 @@ impl Root {
 }
 
 fn is_absent(error: &std::io::Error) -> bool {
-    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 fn tmp_name(dir: &Path) -> PathBuf {
@@ -383,10 +387,7 @@ mod tests {
         assert!(r.resolve("a/b.md").is_ok());
         assert!(r.resolve("../x").is_err());
         assert!(r.resolve("a/../../x").is_err());
-        assert!(
-            r.resolve("/etc/passwd")
-                .is_ok_and(|p| p.starts_with(&r.path))
-        );
+        assert!(r.resolve("/etc/passwd").is_ok_and(|p| p.starts_with(&r.path)));
     }
 
     #[cfg(unix)]
@@ -426,11 +427,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                r.resolve("x/y/a.md").unwrap(),
-                std::fs::Permissions::from_mode(0o640),
-            )
-            .unwrap();
+            std::fs::set_permissions(r.resolve("x/y/a.md").unwrap(), std::fs::Permissions::from_mode(0o640)).unwrap();
             r.write_atomic("x/y/a.md", b"two").unwrap();
             assert_eq!(
                 std::fs::metadata(r.resolve("x/y/a.md").unwrap())

@@ -89,7 +89,22 @@ function newDoc(): DocEntry {
   return { dirty: false, compacting: false, changed: false, invalid: false, broken: false };
 }
 
-const FILE_PREFIXES = [PREFIX.INDEX, PREFIX.CURSOR, PREFIX.LAST_HASH, PREFIX.STAT, PREFIX.SEEN, PREFIX.PENDING_INDEX, PREFIX.STATE_VECTOR, PREFIX.DIRTY, PREFIX.CONFLICT, PREFIX.FAILED, PREFIX.BLOB_STATE, PREFIX.BLOB_PENDING, PREFIX.SNAPSHOT, PREFIX.BASE];
+const FILE_PREFIXES = [
+  PREFIX.INDEX,
+  PREFIX.CURSOR,
+  PREFIX.LAST_HASH,
+  PREFIX.STAT,
+  PREFIX.SEEN,
+  PREFIX.PENDING_INDEX,
+  PREFIX.STATE_VECTOR,
+  PREFIX.DIRTY,
+  PREFIX.CONFLICT,
+  PREFIX.FAILED,
+  PREFIX.BLOB_STATE,
+  PREFIX.BLOB_PENDING,
+  PREFIX.SNAPSHOT,
+  PREFIX.BASE,
+];
 const DOC_PREFIXES = [PREFIX.CURSOR, PREFIX.SNAPSHOT, PREFIX.STATE_VECTOR, PREFIX.DIRTY, PREFIX.LAST_HASH, PREFIX.BASE];
 
 /** The records of the files, and their copy in the local store. */
@@ -149,7 +164,10 @@ export class SyncState {
 
   /** The files with a change that the server does not have. */
   unpushedIds(): Set<string> {
-    return new Set([...this.dirtyIds(), ...this.fileIds((entry) => entry.pendingVer !== undefined || entry.blobPending)]);
+    return new Set([
+      ...this.dirtyIds(),
+      ...this.fileIds((entry) => entry.pendingVer !== undefined || entry.blobPending),
+    ]);
   }
 
   private save(prefix: string, id: string, value: unknown): Promise<void> {
@@ -295,7 +313,14 @@ export class SyncState {
     docState?.awareness?.destroy();
     await docState?.persistence?.clearData();
     docState?.ydoc.destroy();
-    Object.assign(this.doc(id), { cursor: undefined, snapUpto: undefined, lastHash: undefined, dirty: false, invalid: false, broken: false });
+    Object.assign(this.doc(id), {
+      cursor: undefined,
+      snapUpto: undefined,
+      lastHash: undefined,
+      dirty: false,
+      invalid: false,
+      broken: false,
+    });
     await Promise.all(DOC_PREFIXES.map((prefix) => this.save(prefix, id, undefined)));
   }
 
@@ -313,7 +338,10 @@ export class SyncState {
     await this.loadEach<boolean>(PREFIX.DIRTY, (id) => (this.doc(id).dirty = true));
     await this.loadEach<PendingConflict>(PREFIX.CONFLICT, (id, conflict) => (this.file(id).conflict = conflict));
     await this.loadEach<string>(PREFIX.FAILED, (id, message) => (this.file(id).failure = message));
-    await this.loadEach<{ blob: string; plain: string }>(PREFIX.BLOB_STATE, (id, blobState) => (this.file(id).blobState = blobState));
+    await this.loadEach<{ blob: string; plain: string }>(
+      PREFIX.BLOB_STATE,
+      (id, blobState) => (this.file(id).blobState = blobState),
+    );
     await this.loadEach<boolean>(PREFIX.BLOB_PENDING, (id) => (this.file(id).blobPending = true));
     await this.loadEach<number>(PREFIX.SNAPSHOT, (id, upto) => (this.doc(id).snapUpto = upto));
   }

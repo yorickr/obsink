@@ -1,7 +1,7 @@
 use super::common::*;
-use diesel::connection::SimpleConnection;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use diesel::connection::SimpleConnection;
 use obsink_protocol::routes;
 use serde_json::json;
 use yrs::{Doc, ReadTxn, Transact};
@@ -81,16 +81,11 @@ async fn compaction_serves_snapshot_then_tail() {
     let da = Doc::new();
     for i in 0..4 {
         let at = text(&da).len() as u32;
-        a.request(push_json("p", DOC, &edit(&da, at, &format!("{i}"))))
-            .await;
+        a.request(push_json("p", DOC, &edit(&da, at, &format!("{i}")))).await;
     }
-    let full = da
-        .transact()
-        .encode_state_as_update_v1(&yrs::StateVector::default());
+    let full = da.transact().encode_state_as_update_v1(&yrs::StateVector::default());
     let r = a
-        .request(
-            json!({"t": "snapshot", "id": "s", "doc": DOC, "upto": 3, "data": B64.encode(&full)}),
-        )
+        .request(json!({"t": "snapshot", "id": "s", "doc": DOC, "upto": 3, "data": B64.encode(&full)}))
         .await;
     assert_eq!(r["t"], "ack");
 
@@ -111,9 +106,7 @@ async fn compaction_serves_snapshot_then_tail() {
     assert_eq!(kinds, vec!["snapshot", "update"]);
     assert_eq!(text(&db), "0123");
 
-    let v = b
-        .request(json!({"t": "versions", "id": "v", "doc": DOC}))
-        .await;
+    let v = b.request(json!({"t": "versions", "id": "v", "doc": DOC})).await;
     assert_eq!(v["list"][0]["upto"], 3);
 }
 
@@ -140,15 +133,7 @@ async fn blobs_verify_hash_and_auth() {
     let bad = s.http(&routes::blob(&"0".repeat(64)));
     assert_eq!(put(&bad, Some(&token)).await.unwrap().status(), 400);
     assert_eq!(put(&url, Some(&token)).await.unwrap().status(), 204);
-    assert_eq!(
-        c.head(&url)
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
+    assert_eq!(c.head(&url).bearer_auth(&token).send().await.unwrap().status(), 200);
     assert_eq!(
         c.get(&url)
             .bearer_auth(&token)
@@ -161,15 +146,7 @@ async fn blobs_verify_hash_and_auth() {
             .to_vec(),
         body
     );
-    assert_eq!(
-        c.get(&bad)
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
+    assert_eq!(c.get(&bad).bearer_auth(&token).send().await.unwrap().status(), 404);
 }
 
 #[tokio::test]
@@ -217,7 +194,8 @@ async fn compaction_with_a_lower_upto_is_ignored() {
         a.push_text(&da, "p", at, &i.to_string()).await;
     }
     let full = full_state(&da);
-    let snap = |id: &str, upto: i64, data: &str| json!({"t": "snapshot", "id": id, "doc": DOC, "upto": upto, "data": data});
+    let snap =
+        |id: &str, upto: i64, data: &str| json!({"t": "snapshot", "id": id, "doc": DOC, "upto": upto, "data": data});
     assert_eq!(a.request(snap("s1", 4, &full)).await["t"], "ack");
     let r = a.request(snap("s2", 3, "AAAA")).await;
     assert_eq!(r["t"], "ack");
@@ -438,6 +416,8 @@ async fn stored_row_with_an_unknown_type_is_sent_unchanged() {
     let s = start();
     let mut a = s.ws(&s.pair("a").await).await;
     assert_eq!(a.request(index_put("1", index_entry("a"))).await["t"], "ack");
-    open_db(s.db_path()).batch_execute("UPDATE files SET type = 'folder'").unwrap();
+    open_db(s.db_path())
+        .batch_execute("UPDATE files SET type = 'folder'")
+        .unwrap();
     assert_eq!(a.index_pull().await["entries"][0]["type"], "folder");
 }

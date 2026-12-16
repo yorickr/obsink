@@ -19,7 +19,8 @@ describe("an index entry with an unknown file type", () => {
 
     expect(b.fs.files.has("odd.md")).toBe(false);
     expect(b.notices).toEqual([expect.stringContaining('unknown file type "folder"')]);
-    const errors = async () => (await b.engine.auditLog()).filter((entry) => entry.kind === "error" && entry.deviceName === "B");
+    const errors = async () =>
+      (await b.engine.auditLog()).filter((entry) => entry.kind === "error" && entry.deviceName === "B");
     await waitFor(async () => (await errors()).length === 1, "audit row");
   });
 });
@@ -36,7 +37,10 @@ describe("an audit row with an unknown kind", () => {
     expect(first.some((entry) => entry.kind === "index_put")).toBe(true);
     expect(first.some((entry) => entry.kind === "bogus")).toBe(false);
     expect(a.notices).toEqual([expect.stringContaining('unknown audit kind "bogus"')]);
-    await waitFor(async () => (await a.engine.auditLog()).filter((entry) => entry.kind === "error").length === 1, "audit row");
+    await waitFor(
+      async () => (await a.engine.auditLog()).filter((entry) => entry.kind === "error").length === 1,
+      "audit row",
+    );
     expect(a.notices).toHaveLength(1);
   });
 });

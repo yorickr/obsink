@@ -17,6 +17,10 @@ describe("a disk edit before a remote change is written", () => {
     await sleep(800);
     engine.scheduleReconcile = real;
     b.fs.userWrite("n.md", "one\ntwo\nthree LOCAL\n");
-    for (const c of [a, b]) await waitFor(() => c.fs.text("n.md") === "one REMOTE\ntwo\nthree LOCAL\n", "both edits: " + JSON.stringify(c.fs.text("n.md")));
+    for (const c of [a, b])
+      await waitFor(
+        () => c.fs.text("n.md") === "one REMOTE\ntwo\nthree LOCAL\n",
+        "both edits: " + JSON.stringify(c.fs.text("n.md")),
+      );
   });
 });

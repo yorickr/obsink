@@ -2,7 +2,16 @@ import { dbName } from "../src/keys";
 import { STATUS_TEXT, type StatusReason } from "../src/engine";
 import { describe, expect, it } from "vitest";
 import { withOidc } from "./support/issuer";
-import { oidcLogin, makeClient, waitFor, settle, type TestClient, indexed, fileId, countingSocket } from "./support/client";
+import {
+  oidcLogin,
+  makeClient,
+  waitFor,
+  settle,
+  type TestClient,
+  indexed,
+  fileId,
+  countingSocket,
+} from "./support/client";
 import { useCluster } from "./support/cluster";
 import { FakeFS } from "./support/fs";
 import { LoginRequired } from "../src/auth";
@@ -63,7 +72,10 @@ describe("two clients and the real server", () => {
     a.fs.userWrite("x/y/d.md", "d");
     a.fs.userWrite("k/keep.md", "keep");
     a.fs.userWrite("k/m/e.md", "e");
-    await waitFor(() => ["x/y/c.md", "x/y/d.md", "k/keep.md", "k/m/e.md"].every((p) => b.fs.files.has(p)), "notes on B");
+    await waitFor(
+      () => ["x/y/c.md", "x/y/d.md", "k/keep.md", "k/m/e.md"].every((p) => b.fs.files.has(p)),
+      "notes on B",
+    );
     a.fs.userRename("x/y/c.md", "moved/c.md");
     a.fs.userRename("x/y/d.md", "moved/d.md");
     a.fs.userRename("k/m/e.md", "k/e.md");
@@ -107,7 +119,10 @@ describe("two clients and the real server", () => {
     b.fs.userWrite("m.md", "the quick fox jumps");
     await settle(300);
     b.engine.resume();
-    await waitFor(() => a.fs.text("m.md") === "the quick brown fox jumps" && b.fs.text("m.md") === "the quick brown fox jumps", "merged text");
+    await waitFor(
+      () => a.fs.text("m.md") === "the quick brown fox jumps" && b.fs.text("m.md") === "the quick brown fox jumps",
+      "merged text",
+    );
   });
 
   it("merges a rename with a concurrent edit", async () => {
@@ -120,7 +135,10 @@ describe("two clients and the real server", () => {
     b.fs.userWrite("old.md", "line plus");
     await settle(300);
     b.engine.resume();
-    await waitFor(() => a.fs.text("folder/new.md") === "line plus" && b.fs.text("folder/new.md") === "line plus", "renamed and edited");
+    await waitFor(
+      () => a.fs.text("folder/new.md") === "line plus" && b.fs.text("folder/new.md") === "line plus",
+      "renamed and edited",
+    );
     expect(a.fs.files.has("old.md")).toBe(false);
     expect(b.fs.files.has("old.md")).toBe(false);
   });
@@ -132,7 +150,10 @@ describe("two clients and the real server", () => {
     await waitFor(() => b.fs.text("linker.md") === "see [[target]]" && b.fs.text("target.md") === "t", "base on B");
     a.fs.userRename("target.md", "renamed.md");
     a.fs.userWrite("linker.md", "see [[renamed]]");
-    await waitFor(() => b.fs.text("linker.md") === "see [[renamed]]" && b.fs.text("renamed.md") === "t", "rename and rewrite on B");
+    await waitFor(
+      () => b.fs.text("linker.md") === "see [[renamed]]" && b.fs.text("renamed.md") === "t",
+      "rename and rewrite on B",
+    );
     expect(b.fs.files.has("target.md")).toBe(false);
   });
 
@@ -181,7 +202,10 @@ describe("two clients and the real server", () => {
     const ids = (c: TestClient) => {
       try {
         const o = JSON.parse(c.fs.text("c.canvas") ?? "{}");
-        return o.nodes.map((n: any) => `${n.id}@${n.x}`).sort().join(",");
+        return o.nodes
+          .map((n: any) => `${n.id}@${n.x}`)
+          .sort()
+          .join(",");
       } catch {
         return "";
       }
@@ -198,7 +222,10 @@ describe("two clients and the real server", () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("t.base", "name: x\nviews: []\n");
     a.fs.userWrite("data.json", '{\n  "a": 1\n}\n');
-    await waitFor(() => !!b.fs.text("t.base")?.includes("views") && !!b.fs.text("data.json")?.includes("a"), "data on B");
+    await waitFor(
+      () => !!b.fs.text("t.base")?.includes("views") && !!b.fs.text("data.json")?.includes("a"),
+      "data on B",
+    );
     b.engine.pause();
     await waitFor(() => !b.engine.connected, "B offline");
     a.fs.userWrite("data.json", '{\n  "a": 2\n}\n');
@@ -223,12 +250,17 @@ describe("two clients and the real server", () => {
     expect([...(await b.fs.readBinary("img/pic.png"))]).toEqual([...bytes]);
     const bytes2 = bytes.map((x) => 255 - x);
     a.fs.userWrite("img/pic.png", bytes2);
-    await waitFor(async () => [...(await b.fs.readBinary("img/pic.png"))].join() === [...bytes2].join(), "updated blob on B");
+    await waitFor(
+      async () => [...(await b.fs.readBinary("img/pic.png"))].join() === [...bytes2].join(),
+      "updated blob on B",
+    );
   });
 
   it("syncs .obsidian config, workspace and graph files", async () => {
     const [a, b] = await cl.pairOf();
-    const files = ["appearance", "workspace", "workspace-mobile", "workspaces", "graph"].map((n) => `.obsidian/${n}.json`);
+    const files = ["appearance", "workspace", "workspace-mobile", "workspaces", "graph"].map(
+      (n) => `.obsidian/${n}.json`,
+    );
     files.push(".obsidian/plugins/foo/data.json");
     for (const path of files) a.fs.userWrite(path, '{\n  "x": 1\n}\n');
     await waitFor(() => files.every((path) => !!b.fs.text(path)), "config on B");
@@ -278,8 +310,14 @@ describe("reconnect and recovery", () => {
     b.fs.userWrite("r3.md", "created offline on B");
     await settle(400);
     b.engine.resume();
-    await waitFor(() => b.fs.text("r2.md") === "created while B offline" && a.fs.text("r3.md") === "created offline on B", "files cross over");
-    await waitFor(() => b.fs.text("r1.md") === a.fs.text("r1.md") && a.fs.text("r1.md")!.includes("aaaaa"), "r1 converged");
+    await waitFor(
+      () => b.fs.text("r2.md") === "created while B offline" && a.fs.text("r3.md") === "created offline on B",
+      "files cross over",
+    );
+    await waitFor(
+      () => b.fs.text("r1.md") === a.fs.text("r1.md") && a.fs.text("r1.md")!.includes("aaaaa"),
+      "r1 converged",
+    );
   });
 
   it("restores local state from IndexedDB after a restart and syncs only what changed", async () => {
@@ -297,7 +335,10 @@ describe("reconnect and recovery", () => {
     const auth = (b1.engine as any).o.auth;
     const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
     cl.track(b2);
-    await waitFor(() => fsB.text("p.md") === "persist more" && a.fs.text("q.md") === "written while B app closed", "caught up");
+    await waitFor(
+      () => fsB.text("p.md") === "persist more" && a.fs.text("q.md") === "written while B app closed",
+      "caught up",
+    );
   });
 
   it("downloads a blob that no note links to after a restart", async () => {
@@ -309,7 +350,10 @@ describe("reconnect and recovery", () => {
     await b1.stop();
     const bytes = new Uint8Array(4000).map((_, i) => (i * 3) % 256);
     a.fs.userWrite("files/lonely.pdf", bytes);
-    await waitFor(() => a.engine.files.values().some((r) => r.path === "files/lonely.pdf" && r.rev > 0 && !!r.blob), "A indexed");
+    await waitFor(
+      () => a.engine.files.values().some((r) => r.path === "files/lonely.pdf" && r.rev > 0 && !!r.blob),
+      "A indexed",
+    );
     const auth = (b1.engine as any).o.auth;
     const b2 = await makeClient(cl.server, "B", cl.master, { fs: fsB, vaultId: b1.vaultId, auth });
     cl.track(b2);
@@ -352,7 +396,10 @@ describe("reconnect and recovery", () => {
       const names = [...b.fs.files.keys()].filter((p) => p.startsWith("same"));
       return names.length === 2 && [...a.fs.files.keys()].filter((p) => p.startsWith("same")).length === 2;
     }, "both versions kept");
-    const texts = [...b.fs.files.entries()].filter(([p]) => p.startsWith("same")).map(([, f]) => new TextDecoder().decode(f.data)).sort();
+    const texts = [...b.fs.files.entries()]
+      .filter(([p]) => p.startsWith("same"))
+      .map(([, f]) => new TextDecoder().decode(f.data))
+      .sort();
     expect(texts).toEqual(["from A", "from B"]);
   });
 });
@@ -400,7 +447,10 @@ describe("a saved record without a format", () => {
   });
 
   it("takes the other device's layout after it synced the file as text", async () => {
-    const own = new Map([[".obsidian/workspace.json", layout("b")], [".obsidian/workspace-mobile.json", ""]]);
+    const own = new Map([
+      [".obsidian/workspace.json", layout("b")],
+      [".obsidian/workspace-mobile.json", ""],
+    ]);
     const paths = [...own.keys()];
     const [a, b1] = await syncedPair(paths);
     const kv = await KV.open(dbName(b1.vaultId));

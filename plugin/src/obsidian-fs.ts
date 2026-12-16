@@ -241,20 +241,38 @@ function contentTypeOf(type: string | undefined, body: Uint8Array | string | und
   return body ? "application/octet-stream" : undefined;
 }
 
-function exceedsLimit(response: { headers: Record<string, string>; arrayBuffer: ArrayBuffer }, max: number | undefined): boolean {
-  return max !== undefined && (Number(response.headers["content-length"] ?? 0) > max || response.arrayBuffer.byteLength > max);
+function exceedsLimit(
+  response: { headers: Record<string, string>; arrayBuffer: ArrayBuffer },
+  max: number | undefined,
+): boolean {
+  return (
+    max !== undefined &&
+    (Number(response.headers["content-length"] ?? 0) > max || response.arrayBuffer.byteLength > max)
+  );
 }
 
 export const obsidianHttp: Http = {
   async request(method, url, opts) {
     const body = opts?.body;
     const { "content-type": type, ...headers } = opts?.headers ?? {};
-    const requestUrlResponse = await requestUrl({ url, method, headers, body: requestBody(body), contentType: contentTypeOf(type, body), throw: false });
+    const requestUrlResponse = await requestUrl({
+      url,
+      method,
+      headers,
+      body: requestBody(body),
+      contentType: contentTypeOf(type, body),
+      throw: false,
+    });
 
-    if (exceedsLimit(requestUrlResponse, opts?.maxBytes)) throw new Error(`response is larger than ${opts?.maxBytes} bytes`);
+    if (exceedsLimit(requestUrlResponse, opts?.maxBytes))
+      throw new Error(`response is larger than ${opts?.maxBytes} bytes`);
 
     const blobBytes = new Uint8Array(requestUrlResponse.arrayBuffer);
 
-    return { status: requestUrlResponse.status, bytes: blobBytes, json: () => JSON.parse(new TextDecoder().decode(blobBytes)) };
+    return {
+      status: requestUrlResponse.status,
+      bytes: blobBytes,
+      json: () => JSON.parse(new TextDecoder().decode(blobBytes)),
+    };
   },
 };

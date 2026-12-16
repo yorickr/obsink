@@ -12,15 +12,17 @@ use crate::audit;
 use crate::auth::{Auth, idp_login, server_login};
 use crate::config::{Config, DEVICE_KEY, Pairing, REFRESH_TOKEN, VAULT_PIN, try_lock};
 use crate::crypto::{Codec, derive_master_key, random_salt};
-use crate::engine::{Action, BlobVer, Engine, EngineCfg, Fatal, FsEvent, PULL_BATCH, Resolve, blob_versions, fatal, list_versions};
-use crate::keys;
+use crate::engine::{
+    Action, BlobVer, Engine, EngineCfg, Fatal, FsEvent, PULL_BATCH, Resolve, blob_versions, fatal, list_versions,
+};
 use crate::fs::Root;
+use crate::keys;
 use crate::store::Store;
-use crate::unknown::UnknownSeen;
 use crate::transport::{Api, Conn, Event, b64d, b64e, run_connection};
+use crate::unknown::UnknownSeen;
 use crate::{paths, watcher};
 use obsink_protocol::auth::{new_signing_key, pubkey_b64};
-use obsink_protocol::frames::{VersionInfo, AuditKind, AuditRow, ClientMsg, RowKind, ServerMsg};
+use obsink_protocol::frames::{AuditKind, AuditRow, ClientMsg, RowKind, ServerMsg, VersionInfo};
 use obsink_protocol::http::{KdfParams, LoginReq, VaultInfo};
 use obsink_protocol::ids::FileType;
 use obsink_protocol::limits::DEFAULT_COMPACT_AFTER;
@@ -29,11 +31,7 @@ use obsink_protocol::time::{fmt_utc, now_secs, parse_duration};
 const ONE_SHOT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
-#[command(
-    name = "obsink",
-    version,
-    about = "Sync a folder with an Obsink server"
-)]
+#[command(name = "obsink", version, about = "Sync a folder with an Obsink server")]
 pub struct Cli {
     /// Folder for config and state. Default: the OS config directory under obsink/
     #[arg(long, global = true)]
@@ -192,18 +190,12 @@ pub async fn pair(config: &Config, server: &str, code: &str, name: Option<String
 pub async fn login(config: &Config, server: &str, name: Option<String>) -> Result<()> {
     let name = name.unwrap_or_else(hostname);
     let server = server.trim_end_matches('/').to_string();
-    let conf = Api::new(&server, None)
-        .auth_config()
-        .await
-        .map_err(|error| Fatal {
-            code: 4,
-            msg: format!("server unreachable: {error:#}"),
-        })?;
+    let conf = Api::new(&server, None).auth_config().await.map_err(|error| Fatal {
+        code: 4,
+        msg: format!("server unreachable: {error:#}"),
+    })?;
     let Some(oidc_conf) = conf.oidc else {
-        return fatal(
-            1,
-            "this server has no OpenID Connect login. Use `obsink pair`.",
-        );
+        return fatal(1, "this server has no OpenID Connect login. Use `obsink pair`.");
     };
     let http = crate::auth::http_client();
     let (oidc, tokens) = idp_login(&http, &oidc_conf.issuer, &oidc_conf.client_id, &oidc_conf.scopes)
@@ -274,29 +266,16 @@ async fn create_vault(config: &Config, api: &Api, from_stdin: bool, has_pin: boo
     Ok(true)
 }
 
-fn open_vault(
-    cfg: &Config,
-    vault: &VaultInfo,
-    pin: Option<&String>,
-    from_stdin: bool,
-) -> Result<()> {
-    let salt_b64 = vault
-        .salt
-        .as_deref()
-        .ok_or_else(|| anyhow!("server sent no salt"))?;
+fn open_vault(cfg: &Config, vault: &VaultInfo, pin: Option<&String>, from_stdin: bool) -> Result<()> {
+    let salt_b64 = vault.salt.as_deref().ok_or_else(|| anyhow!("server sent no salt"))?;
     let now = vault_pin(salt_b64, vault.key_check.as_deref().unwrap_or(""));
     if let Some(path) = pin
         && *path != now
     {
-        return fatal(
-            3,
-            "the vault on the server changed since this device first unlocked.",
-        );
+        return fatal(3, "the vault on the server changed since this device first unlocked.");
     }
     let salt = b64d(salt_b64)?;
-    let kdf = vault
-        .kdf
-        .ok_or_else(|| anyhow!("server sent no kdf parameters"))?;
+    let kdf = vault.kdf.ok_or_else(|| anyhow!("server sent no kdf parameters"))?;
     kdf.validate(salt.len()).map_err(|meta| Fatal {
         code: 3,
         msg: meta.to_string(),
@@ -457,9 +436,7 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
     }
     let running = try_lock(dir)?.is_none();
     let store = Store::open(&db)?;
-    let connection_state = store
-        .meta_get(keys::CONN_STATE)?
-        .unwrap_or_else(|| "unknown".into());
+    let connection_state = store.meta_get(keys::CONN_STATE)?.unwrap_or_else(|| "unknown".into());
     println!(
         "  connection:  {}",
         if running {
@@ -479,10 +456,7 @@ fn print_profile(folder: &Path, dir: &Path) -> Result<()> {
     );
     let files = store.files()?.iter().filter(|file| !file.deleted).count();
     println!("  files:       {files}");
-    println!(
-        "  pending:     {}",
-        store.count_pending()? + store.count_dirty_docs()?
-    );
+    println!("  pending:     {}", store.count_pending()? + store.count_dirty_docs()?);
     let old: Vec<String> = store
         .old_copies()?
         .into_iter()
@@ -556,10 +530,7 @@ fn locate(config: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
         code: 1,
         msg: "this path is not inside a synced folder".into(),
     })?;
-    let rel = abs
-        .strip_prefix(&folder)?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let rel = abs.strip_prefix(&folder)?.to_string_lossy().replace('\\', "/");
     Ok((folder, dir, rel))
 }
 
@@ -567,12 +538,7 @@ async fn open_session(config: &Config) -> Result<(Arc<Conn>, watch::Sender<bool>
     let auth = Auth::load(config)?;
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
-    tokio::spawn(run_connection(
-        auth.pairing.server.clone(),
-        auth,
-        sender,
-        stop_rx,
-    ));
+    tokio::spawn(run_connection(auth.pairing.server.clone(), auth, sender, stop_rx));
     let wait_result = tokio::time::timeout(ONE_SHOT_TIMEOUT, async {
         while let Some(event) = receiver.recv().await {
             match event {
@@ -623,7 +589,14 @@ pub async fn history(config: &Config, path: &Path) -> Result<()> {
 fn print_history(ftype: FileType, blobs: Vec<BlobVer>, mut snapshots: Vec<VersionInfo>) {
     let is_blob = ftype == FileType::Blob;
     if blobs.is_empty() && snapshots.is_empty() {
-        println!("{}", if is_blob { "no older versions" } else { "no saved versions yet" });
+        println!(
+            "{}",
+            if is_blob {
+                "no older versions"
+            } else {
+                "no saved versions yet"
+            }
+        );
     }
     if is_blob || !blobs.is_empty() {
         println!("{:>8}  {:<24} {:>10}  device", "rev", "time", "size");
@@ -641,7 +614,12 @@ fn print_history(ftype: FileType, blobs: Vec<BlobVer>, mut snapshots: Vec<Versio
     if !is_blob || !snapshots.is_empty() {
         println!("{:>8}  {:<24} {:>10}", "version", "time", "size");
         for version in snapshots {
-            println!("{:>8}  {:<24} {:>10}", version.upto, fmt_utc(version.created), version.size);
+            println!(
+                "{:>8}  {:<24} {:>10}",
+                version.upto,
+                fmt_utc(version.created),
+                version.size
+            );
         }
     }
 }
@@ -682,10 +660,12 @@ pub async fn log(
     };
     for audit_entry in audit::open_rows(&codec, rows, &devices) {
         if audit_entry.time < min_time
-            || kind.as_ref().is_some_and(|kind_filter| *kind_filter != audit_entry.kind)
-            || device
+            || kind
                 .as_ref()
-                .is_some_and(|device_filter| *device_filter != audit_entry.device && *device_filter != audit_entry.device_name)
+                .is_some_and(|kind_filter| *kind_filter != audit_entry.kind)
+            || device.as_ref().is_some_and(|device_filter| {
+                *device_filter != audit_entry.device && *device_filter != audit_entry.device_name
+            })
         {
             continue;
         }
@@ -721,12 +701,7 @@ async fn report_unknown_kinds(connection: &Conn, codec: &Codec, rows: &[AuditRow
     Ok(())
 }
 
-pub async fn restore(
-    config: &Config,
-    path: &Path,
-    version: Option<i64>,
-    deleted: bool,
-) -> Result<()> {
+pub async fn restore(config: &Config, path: &Path, version: Option<i64>, deleted: bool) -> Result<()> {
     let (folder, _, rel) = locate(config, path)?;
     let action = if deleted {
         Action::RestoreDeleted { path: rel }
@@ -794,10 +769,7 @@ pub async fn conflicts_diff(config: &Config, path: &Path) -> Result<()> {
     })?;
     let theirs = std::fs::read(folder.join(&row.orig_path))?;
     let ours = std::fs::read(folder.join(&mine))?;
-    let (Ok(theirs), Ok(ours)) = (
-        String::from_utf8(theirs.clone()),
-        String::from_utf8(ours.clone()),
-    ) else {
+    let (Ok(theirs), Ok(ours)) = (String::from_utf8(theirs.clone()), String::from_utf8(ours.clone())) else {
         println!("--- {} (theirs, {} bytes)", row.orig_path, theirs.len());
         println!("+++ {mine} (mine, {} bytes)", ours.len());
         println!("binary files differ");
@@ -813,7 +785,8 @@ pub async fn conflicts_diff(config: &Config, path: &Path) -> Result<()> {
 fn line_diff(local_text: &str, remote_text: &str) -> String {
     const BASE: u32 = 0xF0000;
     fn enc(diff_text: &str, ids: &mut HashMap<String, char>, lines: &mut Vec<String>) -> String {
-        diff_text.split_inclusive('\n')
+        diff_text
+            .split_inclusive('\n')
             .map(|line| {
                 *ids.entry(line.to_string()).or_insert_with(|| {
                     lines.push(line.to_string());
@@ -856,9 +829,7 @@ async fn conflicts_dispatch(config: &Config, cmd: ConflictCmd) -> Result<()> {
         ConflictCmd::List { folder } => conflicts_list(config, folder).await,
         ConflictCmd::Diff { path } => conflicts_diff(config, &path).await,
         ConflictCmd::KeepMine { path } => conflicts_resolve(config, &path, Resolve::KeepMine).await,
-        ConflictCmd::KeepTheirs { path } => {
-            conflicts_resolve(config, &path, Resolve::KeepTheirs).await
-        }
+        ConflictCmd::KeepTheirs { path } => conflicts_resolve(config, &path, Resolve::KeepTheirs).await,
         ConflictCmd::KeepBoth { path } => conflicts_resolve(config, &path, Resolve::KeepBoth).await,
     }
 }
@@ -872,16 +843,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Cmd::Sync(args) => sync(&config, args).await,
         Cmd::Status { folder } => status(&config, folder).await,
         Cmd::History { path } => history(&config, &path).await,
-        Cmd::Log {
-            since,
-            device,
-            kind,
-        } => log(&config, since, device, kind).await,
-        Cmd::Restore {
-            path,
-            version,
-            deleted,
-        } => restore(&config, &path, version, deleted).await,
+        Cmd::Log { since, device, kind } => log(&config, since, device, kind).await,
+        Cmd::Restore { path, version, deleted } => restore(&config, &path, version, deleted).await,
         Cmd::Conflicts { cmd } => conflicts_dispatch(&config, cmd).await,
     }
     .context("")

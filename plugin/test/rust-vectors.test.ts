@@ -7,7 +7,9 @@ import { isMassDelete, validateMassDelete } from "../src/settings";
 
 const dir = new URL("../../protocol/vectors/", import.meta.url);
 const ts = JSON.parse(readFileSync(new URL("models.json", dir), "utf8")).cases;
-const rust: Record<string, any> = Object.fromEntries(JSON.parse(readFileSync(new URL("rust-models.json", dir), "utf8")).cases.map((c: any) => [c.name, c]));
+const rust: Record<string, any> = Object.fromEntries(
+  JSON.parse(readFileSync(new URL("rust-models.json", dir), "utf8")).cases.map((c: any) => [c.name, c]),
+);
 
 function same(c: any, got: string, want: string) {
   if (got === want) return;
@@ -24,7 +26,11 @@ describe("updates written by the Rust CLI", () => {
       Y.applyUpdate(doc, b64dec(r.update_base));
       same(c, renderFile(doc, c.format, null), c.rendered_base);
       Y.applyUpdate(doc, b64dec(r.update_edit));
-      expect(contentEqual(c.format, renderFile(doc, c.format, c.base), c.edited) || c.name === "json-set" || c.format === Format.Text).toBe(true);
+      expect(
+        contentEqual(c.format, renderFile(doc, c.format, c.base), c.edited) ||
+          c.name === "json-set" ||
+          c.format === Format.Text,
+      ).toBe(true);
       if (c.format === Format.Text) expect(renderFile(doc, c.format, null)).toBe(c.edited);
     });
   }
@@ -34,7 +40,8 @@ describe("mass delete rule", () => {
   const vectors = JSON.parse(readFileSync(new URL("../../protocol/vectors/mass_delete.json", import.meta.url), "utf8"));
 
   it("counts like the Rust rule", () => {
-    for (const c of vectors.cases) expect(isMassDelete(validateMassDelete(c.rule), c.count, c.total), JSON.stringify(c)).toBe(c.mass);
+    for (const c of vectors.cases)
+      expect(isMassDelete(validateMassDelete(c.rule), c.count, c.total), JSON.stringify(c)).toBe(c.mass);
   });
 
   it("rejects the invalid rules", () => {

@@ -18,7 +18,10 @@ describe("a remote rename", () => {
     await sleep(600);
     b.engine.resume();
     for (const c of [a, b]) {
-      await waitFor(() => c.fs.text("y.md") === "content of x\n" && c.fs.text("y (conflict B).md") === "B's own new note\n", "both files on " + c.fs.paths().join());
+      await waitFor(
+        () => c.fs.text("y.md") === "content of x\n" && c.fs.text("y (conflict B).md") === "B's own new note\n",
+        "both files on " + c.fs.paths().join(),
+      );
       expect(c.fs.paths()).not.toContain("x.md");
     }
   });

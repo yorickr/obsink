@@ -10,5 +10,15 @@ await esbuild.build({
   sourcemap: false,
   minify: true,
   logLevel: "info",
-  external: ["obsidian", "electron", "@codemirror/state", "@codemirror/view", "@codemirror/language", "@codemirror/commands", "@lezer/common", "@lezer/highlight", "@lezer/lr"],
+  external: [
+    "obsidian",
+    "electron",
+    "@codemirror/state",
+    "@codemirror/view",
+    "@codemirror/language",
+    "@codemirror/commands",
+    "@lezer/common",
+    "@lezer/highlight",
+    "@lezer/lr",
+  ],
 });

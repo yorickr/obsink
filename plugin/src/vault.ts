@@ -9,12 +9,17 @@ export async function vaultPin(salt: string, keyCheck: string): Promise<string> 
 }
 
 /** Derives the master key. With a stored `pin`, the server must still hold the same vault. Returns the key and the pin to store. */
-export async function unlockVault(api: Api, passphrase: string, pin: string | null): Promise<{ master: Uint8Array; pin: string }> {
+export async function unlockVault(
+  api: Api,
+  passphrase: string,
+  pin: string | null,
+): Promise<{ master: Uint8Array; pin: string }> {
   for (;;) {
     const vault = await api.getVault();
 
     if (!vault.initialized) {
-      if (pin) throw new Error("the server has no vault, but this device used one before. Refusing to create a new vault");
+      if (pin)
+        throw new Error("the server has no vault, but this device used one before. Refusing to create a new vault");
 
       const salt = await randomSalt();
       const kdf = await defaultKdf();

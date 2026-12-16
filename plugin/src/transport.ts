@@ -150,7 +150,11 @@ export class Transport {
 
     ws.onmessage = (messageEvent) => {
       this.lastSeen = Date.now();
-      const serverMessage: ServerMessage = JSON.parse(typeof messageEvent.data === "string" ? messageEvent.data : new TextDecoder().decode(messageEvent.data as ArrayBuffer));
+      const serverMessage: ServerMessage = JSON.parse(
+        typeof messageEvent.data === "string"
+          ? messageEvent.data
+          : new TextDecoder().decode(messageEvent.data as ArrayBuffer),
+      );
 
       if (serverMessage.t === "pong") return;
 
@@ -208,7 +212,8 @@ export class Transport {
 
         if (gen === this.gen) this.send({ "t": "reauth", session });
       } catch (error) {
-        if (gen === this.gen && !this.authFailed(error)) this.reauthTimer = setTimeout(() => void run(), REAUTH_RETRY_MS);
+        if (gen === this.gen && !this.authFailed(error))
+          this.reauthTimer = setTimeout(() => void run(), REAUTH_RETRY_MS);
       }
     };
 

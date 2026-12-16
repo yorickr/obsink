@@ -75,7 +75,10 @@ export class PluginReloader implements PluginHooks {
   }
 
   bundleWritten(id: string, info: { version: string; from: string | null; update: boolean } | null): void {
-    if (info) new Notice(`Obsink: ${info.update ? "updated" : "installed"} ${id} ${info.version}${info.from ? ` from ${info.from}` : ""}`);
+    if (info)
+      new Notice(
+        `Obsink: ${info.update ? "updated" : "installed"} ${id} ${info.version}${info.from ? ` from ${info.from}` : ""}`,
+      );
 
     if (!this.caught) return void (this.changedEarly = true);
 
@@ -85,7 +88,8 @@ export class PluginReloader implements PluginHooks {
   configWritten(path: string): void {
     if (!this.caught) return void (this.changedEarly = true);
 
-    if (path.startsWith(`${this.configDir}/`) && CORE_CONFIG.has(path.slice(this.configDir.length + 1))) return this.appReload();
+    if (path.startsWith(`${this.configDir}/`) && CORE_CONFIG.has(path.slice(this.configDir.length + 1)))
+      return this.appReload();
 
     const id = pluginSettingsOf(path, this.configDir);
 
@@ -126,10 +130,13 @@ export class PluginReloader implements PluginHooks {
 
     if (!settings.syncPluginCode) return;
 
-    if (!this.internals.supports("loadManifests", "enablePlugin", "disablePlugin")) return this.restartNeeded("community plugins");
+    if (!this.internals.supports("loadManifests", "enablePlugin", "disablePlugin"))
+      return this.restartNeeded("community plugins");
 
     await this.internals.loadManifests();
-    const want = new Set(Object.keys(this.internals.manifests()).filter((id) => id !== this.selfId && settings.runs(id)));
+    const want = new Set(
+      Object.keys(this.internals.manifests()).filter((id) => id !== this.selfId && settings.runs(id)),
+    );
 
     await this.applyRunning(want);
     want.add(this.selfId);
@@ -140,13 +147,15 @@ export class PluginReloader implements PluginHooks {
   private async applyRunning(want: Set<string>): Promise<void> {
     for (const id of want) if (!this.internals.isRunning(id)) await this.internals.enable(id);
 
-    for (const id of this.internals.runningIds()) if (id !== this.selfId && !want.has(id)) await this.internals.disable(id);
+    for (const id of this.internals.runningIds())
+      if (id !== this.selfId && !want.has(id)) await this.internals.disable(id);
   }
 
   private async reloadSettings(id: string): Promise<void> {
     if (id === this.selfId || !this.internals.isRunning(id)) return;
 
-    if (this.internals.settingsTabOpen(id)) return this.schedule("settings:" + id, () => this.reloadSettings(id), TAB_RETRY_MS);
+    if (this.internals.settingsTabOpen(id))
+      return this.schedule("settings:" + id, () => this.reloadSettings(id), TAB_RETRY_MS);
 
     await this.reload(id);
   }

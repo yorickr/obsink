@@ -261,9 +261,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Link<'_, WebSocketStream<T>> {
         match tokio::time::timeout(REFRESH_TIMEOUT, self.auth.fresh()).await {
             Ok(Ok(session)) => {
                 self.refresh_at = session.refresh_at;
-                let message = ClientMsg::Reauth {
-                    session: session.token,
-                };
+                let message = ClientMsg::Reauth { session: session.token };
                 self.send_text(serde_json::to_string(&message).unwrap()).await
             }
             outcome => {
@@ -406,8 +404,7 @@ pub async fn run_connection(
     }
 }
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_and_auth(
     url: &str,
@@ -480,10 +477,7 @@ impl Api {
     ) -> Result<reqwest::Response> {
         let mut fresh = false;
         loop {
-            let mut response = build(
-                self.http
-                    .request(method.clone(), format!("{}{}", self.base, path)),
-            );
+            let mut response = build(self.http.request(method.clone(), format!("{}{}", self.base, path)));
             if let Some(provider) = &self.auth {
                 let session_token = if fresh {
                     provider.fresh().await?
@@ -709,35 +703,39 @@ mod tests {
         let sent = rx.recv().await.unwrap();
         assert!(sent.contains("\"pull\""));
         assert!(
-            connection.route(ServerMsg::Snapshot {
-                doc: "d1".into(),
-                upto: 3,
-                data: "s".into()
-            })
-            .is_none()
+            connection
+                .route(ServerMsg::Snapshot {
+                    doc: "d1".into(),
+                    upto: 3,
+                    data: "s".into()
+                })
+                .is_none()
         );
         assert!(
-            connection.route(ServerMsg::Update {
-                doc: "d1".into(),
-                seq: 4,
-                data: "u".into()
-            })
-            .is_none()
+            connection
+                .route(ServerMsg::Update {
+                    doc: "d1".into(),
+                    seq: 4,
+                    data: "u".into()
+                })
+                .is_none()
         );
         assert!(
-            connection.route(ServerMsg::Update {
-                doc: "other".into(),
-                seq: 1,
-                data: "u".into()
-            })
-            .is_some()
+            connection
+                .route(ServerMsg::Update {
+                    doc: "other".into(),
+                    seq: 1,
+                    data: "u".into()
+                })
+                .is_some()
         );
         assert!(
-            connection.route(ServerMsg::Synced {
-                doc: "d1".into(),
-                seq: 4
-            })
-            .is_none()
+            connection
+                .route(ServerMsg::Synced {
+                    doc: "d1".into(),
+                    seq: 4
+                })
+                .is_none()
         );
         let r = h.await.unwrap();
         assert_eq!(r.snapshot, Some((3, "s".into())));

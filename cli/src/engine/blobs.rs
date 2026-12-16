@@ -4,7 +4,7 @@ use super::*;
 
 /// The channel and the limits of the transfers.
 pub(super) struct Blobs {
-        pub(super) sender: mpsc::UnboundedSender<BlobDone>,
+    pub(super) sender: mpsc::UnboundedSender<BlobDone>,
     pub(super) receiver: Option<mpsc::UnboundedReceiver<BlobDone>>,
     budget: Arc<Semaphore>,
     slots: Arc<Semaphore>,
@@ -148,8 +148,8 @@ impl Engine {
         let root_stat = self.root.stat(&file_record.path).ok().flatten();
         tokio::spawn(async move {
             let _slot = slots.acquire_owned().await;
-            let size_kb = std::fs::metadata(&abs)
-                .map_or(1, |meta| (meta.len() as usize / 1024 + 1).min(BLOB_BUDGET_KB));
+            let size_kb =
+                std::fs::metadata(&abs).map_or(1, |meta| (meta.len() as usize / 1024 + 1).min(BLOB_BUDGET_KB));
             let _mem = budget.acquire_many_owned(size_kb as u32).await;
             let joined = tokio::task::spawn_blocking({
                 let file = file.clone();
@@ -208,7 +208,10 @@ impl Engine {
             .files
             .values()
             .filter(|file_record| {
-                !file_record.deleted && !file_record.ftype.is_doc() && file_record.blob.is_some() && file_record.synced_blob != file_record.blob
+                !file_record.deleted
+                    && !file_record.ftype.is_doc()
+                    && file_record.blob.is_some()
+                    && file_record.synced_blob != file_record.blob
             })
             .map(|file_record| file_record.file.clone())
             .collect();
@@ -409,7 +412,8 @@ impl Engine {
             return Box::pin(self.reconcile_blob(id)).await;
         }
         if file_record.last_hash.as_deref() != Some(local.as_str()) {
-            self.move_to_conflict_copy(&file_record, "attachment changed on both sides", None).await?;
+            self.move_to_conflict_copy(&file_record, "attachment changed on both sides", None)
+                .await?;
             return self.spawn_download(id, None);
         }
         self.spawn_download(id, Some(local))
@@ -451,7 +455,8 @@ impl Engine {
             }
             return Ok(());
         };
-        if file_record.synced_blob.is_some() && file_record.mtime_ms == found.mtime_ms && file_record.size == found.size {
+        if file_record.synced_blob.is_some() && file_record.mtime_ms == found.mtime_ms && file_record.size == found.size
+        {
             return Ok(());
         }
         let abs = self.root.resolve(&file_record.path)?;
@@ -497,7 +502,8 @@ impl Engine {
                 self.save_rec(id)
             }
             Some(false) => {
-                self.move_to_conflict_copy(file_record, "attachment differs from the synced file", None).await?;
+                self.move_to_conflict_copy(file_record, "attachment differs from the synced file", None)
+                    .await?;
                 self.spawn_download(id, None)
             }
             None => Ok(()),

@@ -2,12 +2,12 @@ use std::path::Path;
 
 use crate::keys;
 use anyhow::{Context, Result, bail};
-use obsink_protocol::ids::FileType;
 use diesel::connection::SimpleConnection;
 use diesel::dsl::count_star;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+use obsink_protocol::ids::FileType;
 use std::cell::{RefCell, RefMut};
 
 mod schema;
@@ -103,12 +103,10 @@ impl Store {
             BUSY_TIMEOUT.as_millis()
         ))?;
         // The write lock stops a second process from running the same migration.
-        db.immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(
-            |transaction| {
-                transaction.run_pending_migrations(MIGRATIONS)?;
-                Ok(())
-            },
-        )
+        db.immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|transaction| {
+            transaction.run_pending_migrations(MIGRATIONS)?;
+            Ok(())
+        })
         .map_err(|error| anyhow::anyhow!("cannot set up state database: {error}"))?;
         let store = Store { db: RefCell::new(db) };
         match store.meta_get(keys::SCHEMA_VERSION)? {
@@ -148,7 +146,10 @@ impl Store {
     }
 
     pub fn meta_int(&self, meta_key: &str) -> Result<i64> {
-        Ok(self.meta_get(meta_key)?.and_then(|value| value.parse().ok()).unwrap_or(0))
+        Ok(self
+            .meta_get(meta_key)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
     }
 
     // ---------- files ----------
@@ -192,9 +193,7 @@ impl Store {
 
     /// The file ID and the type of each row that `files` skips.
     pub fn unknown_files(&self) -> Result<Vec<UnknownFile>> {
-        let rows: Vec<UnknownFile> = files::table
-            .select((files::file, files::ftype))
-            .load(&mut *self.db())?;
+        let rows: Vec<UnknownFile> = files::table.select((files::file, files::ftype)).load(&mut *self.db())?;
         Ok(rows
             .into_iter()
             .filter(|row| FileType::parse(&row.ftype).is_none())
@@ -336,10 +335,7 @@ impl Store {
             ))
             .on_conflict(conflicts::file)
             .do_update()
-            .set((
-                conflicts::other.eq(other_file_id),
-                conflicts::orig_path.eq(orig_path),
-            ))
+            .set((conflicts::other.eq(other_file_id), conflicts::orig_path.eq(orig_path)))
             .execute(&mut *self.db())?;
         Ok(())
     }
@@ -471,17 +467,20 @@ mod tests {
             .batch_execute("UPDATE files SET ftype='folder' WHERE file='f2'")
             .unwrap();
         assert_eq!(s.files().unwrap(), vec![canvas]);
-        assert_eq!(s.unknown_files().unwrap(), [UnknownFile { file: "f2".into(), ftype: "folder".into() }]);
+        assert_eq!(
+            s.unknown_files().unwrap(),
+            [UnknownFile {
+                file: "f2".into(),
+                ftype: "folder".into()
+            }]
+        );
     }
 
     #[test]
     fn newer_schema_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("s.db");
-        Store::open(&p)
-            .unwrap()
-            .meta_set(keys::SCHEMA_VERSION, "99")
-            .unwrap();
+        Store::open(&p).unwrap().meta_set(keys::SCHEMA_VERSION, "99").unwrap();
         let e = Store::open(&p).err().unwrap().to_string();
         assert!(e.contains("schema version 99"), "{e}");
     }
@@ -490,7 +489,11 @@ mod tests {
     fn put_doc_clears_the_cursor() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(&d.path().join("s.db")).unwrap();
-        let mut doc = DocRow { seq: 4, has_cursor: true, ..DocRow::default() };
+        let mut doc = DocRow {
+            seq: 4,
+            has_cursor: true,
+            ..DocRow::default()
+        };
         s.put_doc("f1", &doc).unwrap();
         doc.has_cursor = false;
         s.put_doc("f1", &doc).unwrap();

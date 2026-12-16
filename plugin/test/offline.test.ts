@@ -6,7 +6,19 @@ import * as Y from "yjs";
 import { SodiumCodec } from "../src/crypto";
 import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
-import { type TestClient, oidcLogin, makeClient, waitFor, settle, indexed, fileId, idbBody, gatedHttp, countingSocket, sleep } from "./support/client";
+import {
+  type TestClient,
+  oidcLogin,
+  makeClient,
+  waitFor,
+  settle,
+  indexed,
+  fileId,
+  idbBody,
+  gatedHttp,
+  countingSocket,
+  sleep,
+} from "./support/client";
 import { useCluster } from "./support/cluster";
 import { rawClient } from "./support/raw";
 import { fetchHttp, type Http } from "../src/http";
@@ -33,7 +45,11 @@ describe("blob download retry", () => {
     a.fs.userWrite("att/retry.png", pic);
     await waitFor(() => failed === 1, "first download failed");
     expect(b.fs.files.has("att/retry.png")).toBe(false);
-    await waitFor(async () => b.fs.files.has("att/retry.png") && [...(await b.fs.readBinary("att/retry.png"))].join() === [...pic].join(), "file on B after retry");
+    await waitFor(
+      async () =>
+        b.fs.files.has("att/retry.png") && [...(await b.fs.readBinary("att/retry.png"))].join() === [...pic].join(),
+      "file on B after retry",
+    );
     expect(b.engine.activity().some((e) => e.kind === "error" && e.path === "att/retry.png")).toBe(true);
   });
 });
@@ -42,7 +58,7 @@ describe("invalid file", () => {
   it("warns once for an invalid JSON file and clears the state when it parses", async () => {
     const [a, b] = await cl.pairOf();
     a.fs.userWrite("bad.json", '{"a":1}');
-    await waitFor(() => b.fs.text("bad.json")?.includes("\"a\"") === true, "json on B");
+    await waitFor(() => b.fs.text("bad.json")?.includes('"a"') === true, "json on B");
     await settle(300);
     const id = fileId(a, "bad.json");
     const warns = () => a.engine.activity().filter((e) => e.kind === "error" && e.path === "bad.json").length;
@@ -100,7 +116,10 @@ describe("long-offline device", () => {
     const id = fileId(b, "rev.md");
     await cl.offline(b);
     a.fs.userRemove("rev.md");
-    await waitFor(() => a.engine.files.values().some((r) => r.file === id && r.deleted && r.rev > 0), "tombstone indexed");
+    await waitFor(
+      () => a.engine.files.values().some((r) => r.file === id && r.deleted && r.rev > 0),
+      "tombstone indexed",
+    );
     b.fs.userWrite("rev.md", "base plus offline edit of B");
     await settle(300);
     b.engine.resume();
@@ -137,7 +156,16 @@ describe("long-offline device", () => {
     await waitFor(() => a.engine.state.fileIds((e) => e.blobPending).length > 0, "A blob pending");
     const theirs = new Uint8Array(3500).fill(2);
     b.fs.userWrite("att/pic.png", theirs);
-    await waitFor(() => b.engine.files.values().some((r) => r.path === "att/pic.png" && r.rev > 0 && r.blob && !b.engine.state.fileIds((e) => e.blobPending).length), "B replaced");
+    await waitFor(
+      () =>
+        b.engine.files
+          .values()
+          .some(
+            (r) =>
+              r.path === "att/pic.png" && r.rev > 0 && r.blob && !b.engine.state.fileIds((e) => e.blobPending).length,
+          ),
+      "B replaced",
+    );
     await settle(300);
     gate.down = false;
     a.engine.resume();
@@ -176,7 +204,8 @@ describe("long-offline device", () => {
     const body = doc.getText("body");
     for (let i = 0; i < count; i++) body.insert(body.length, ".");
     const raw = await rawClient(cl.server, auth);
-    for (let i = 0; i < count; i += 100) await Promise.all(updates.slice(i, i + 100).map((u) => raw.push(id, codec.seal("update", id, u))));
+    for (let i = 0; i < count; i += 100)
+      await Promise.all(updates.slice(i, i + 100).map((u) => raw.push(id, codec.seal("update", id, u))));
     raw.close();
     expect(sql(cl.server, `select seq from docseq where doc_id = '${id}'`)).toBe(String(count + 1));
     expect(sql(cl.server, "select count(*) from snapshots")).toBe("0");
@@ -254,7 +283,10 @@ describe("auth expiry while offline", () => {
     await oidcLogin(cl.server, "A", tokens);
     a.engine.reconnectNow();
     await waitFor(() => a.engine.connected, "A connected again");
-    await waitFor(() => b.fs.text("auth.md") === "one two" && b.fs.text("offline-new.md") === "created while logged out", "push complete on B");
+    await waitFor(
+      () => b.fs.text("auth.md") === "one two" && b.fs.text("offline-new.md") === "created while logged out",
+      "push complete on B",
+    );
     expect(a.engine.summary().unsynced).toBe(0);
   });
 });
@@ -309,12 +341,20 @@ describe("plugin mass-delete guard", () => {
   async function synced(): Promise<[TestClient, TestClient]> {
     const [a, b] = await cl.pairOf();
     for (const n of names) a.fs.userWrite(n, "body of " + n);
-    await waitFor(() => names.every((n) => b.fs.text(n) === "body of " + n && indexed(b, n) && indexed(a, n)), "files on both");
+    await waitFor(
+      () => names.every((n) => b.fs.text(n) === "body of " + n && indexed(b, n) && indexed(a, n)),
+      "files on both",
+    );
     await settle(500);
     return [a, b];
   }
 
-  async function restartWith(c: TestClient, answer: boolean, calls: unknown[][], massDelete?: MassDeleteRule): Promise<TestClient> {
+  async function restartWith(
+    c: TestClient,
+    answer: boolean,
+    calls: unknown[][],
+    massDelete?: MassDeleteRule,
+  ): Promise<TestClient> {
     await c.stop();
     const auth = (c.engine as any).o.auth;
     const next = await makeClient(cl.server, c.name, cl.master, {
@@ -343,7 +383,10 @@ describe("plugin mass-delete guard", () => {
     expect(calls.length).toBe(1);
   });
 
-  for (const [fileCount, asked] of [[30, 0], [10, 1]]) {
+  for (const [fileCount, asked] of [
+    [30, 0],
+    [10, 1],
+  ]) {
     it(`takes fileCount ${fileCount} from the rule`, async () => {
       const [a, b] = await synced();
       await a.stop();

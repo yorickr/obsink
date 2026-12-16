@@ -66,7 +66,10 @@ fn an_edit_made_while_excluded_survives_the_next_local_edit() {
     b.write(NOTE, "one\ntwo\n");
     b.once();
     a.once();
-    a.write(".obsidian/obsink-settings.json", r#"{"allowlist": [".obsidian/**", "**/*.canvas", "**/*.md"]}"#);
+    a.write(
+        ".obsidian/obsink-settings.json",
+        r#"{"allowlist": [".obsidian/**", "**/*.canvas", "**/*.md"]}"#,
+    );
     a.once();
     assert_eq!(a.read(NOTE).as_deref(), Some("one\ntwo\n"));
 }

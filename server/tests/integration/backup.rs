@@ -40,10 +40,7 @@ async fn backup_opens_and_matches() {
     assert_eq!(int(&mut db, "SELECT count(*) AS value FROM files"), 1);
     assert!(int(&mut db, "SELECT count(*) AS value FROM updates") >= 1);
     drop(db);
-    assert_eq!(
-        std::fs::read(dest.path().join("blobs").join(&hash)).unwrap(),
-        body
-    );
+    assert_eq!(std::fs::read(dest.path().join("blobs").join(&hash)).unwrap(), body);
 
     let out = s.admin(&["backup", d]);
     assert!(out.status.success(), "{out:?}");
@@ -57,10 +54,7 @@ async fn backup_opens_and_matches() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        std::fs::read(fresh.path().join("blobs").join(&hash)).unwrap(),
-        body
-    );
+    assert_eq!(std::fs::read(fresh.path().join("blobs").join(&hash)).unwrap(), body);
     let mut db = open_db(fresh.path().join("sync.db"));
     assert_eq!(int(&mut db, "SELECT count(*) AS value FROM files"), 1);
 }
@@ -81,6 +75,9 @@ async fn failed_backup_keeps_the_previous_one() {
         .output()
         .unwrap();
     assert!(!out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot back up database"), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot back up database"),
+        "{out:?}"
+    );
     assert_eq!(std::fs::read(dest.path().join("sync.db")).unwrap(), before);
 }

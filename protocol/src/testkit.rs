@@ -47,11 +47,7 @@ pub fn try_spawn_server(
 
 /// Starts the server on a free port. The free port can be taken before the server binds it.
 /// Then it tries another one, up to 5 times.
-pub fn spawn_server(
-    bin: &Path,
-    data_dir: &Path,
-    env: &[(&str, &str)],
-) -> (Child, u16, Option<String>) {
+pub fn spawn_server(bin: &Path, data_dir: &Path, env: &[(&str, &str)]) -> (Child, u16, Option<String>) {
     for _ in 0..5 {
         let port = free_port();
         if let Some((child, code)) = try_spawn_server(bin, data_dir, port, env) {
@@ -133,8 +129,7 @@ impl ServerProc {
     /// Starts the server again on the same port and the same data folder.
     pub fn restart(&mut self, env: &[(&str, &str)]) {
         self.stop();
-        let (child, _) =
-            try_spawn_server(&self.bin, self.data.path(), self.port, env).expect("server exited");
+        let (child, _) = try_spawn_server(&self.bin, self.data.path(), self.port, env).expect("server exited");
         self.child = Some(child);
     }
 
@@ -150,9 +145,7 @@ impl Drop for ServerProc {
 }
 
 pub fn vector_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("vectors")
-        .join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors").join(name)
 }
 
 pub fn load_vector(name: &str) -> Value {
@@ -170,7 +163,9 @@ pub fn oidc_env(issuer: &Issuer, subs: &str) -> Vec<(String, String)> {
 
 /// Borrows an owned env list for `ServerProc::start`.
 pub fn env_refs(env: &[(String, String)]) -> Vec<(&str, &str)> {
-    env.iter().map(|(env_name, env_value)| (env_name.as_str(), env_value.as_str())).collect()
+    env.iter()
+        .map(|(env_name, env_value)| (env_name.as_str(), env_value.as_str()))
+        .collect()
 }
 
 pub struct Issuer {
@@ -199,19 +194,10 @@ impl Drop for Issuer {
 /// Builds it in the workspace root when it is missing.
 pub fn issuer() -> Issuer {
     let bin = workspace_target().join("debug/examples/mock_issuer");
-    build_if_missing(
-        &bin,
-        &["build", "-p", "obsink-server", "--example", "mock_issuer"],
-    );
+    build_if_missing(&bin, &["build", "-p", "obsink-server", "--example", "mock_issuer"]);
     let mut child = Command::new(bin).stdout(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let url = lines
-        .next()
-        .unwrap()
-        .unwrap()
-        .strip_prefix(ISSUER)
-        .unwrap()
-        .to_string();
+    let url = lines.next().unwrap().unwrap().strip_prefix(ISSUER).unwrap().to_string();
     std::mem::forget(lines);
     Issuer { child, url }
 }

@@ -70,6 +70,9 @@ jobs:
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
 
+      - name: Rust format
+        run: cargo fmt --all --check
+
       - name: Rust lint protocol
         run: cargo clippy -p obsink-protocol --no-deps --features obsink-protocol/testkit
 

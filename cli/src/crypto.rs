@@ -6,9 +6,7 @@ use blake2::digest::Mac;
 use blake2::digest::consts::U32;
 
 use crate::paths::fold_path;
-use obsink_protocol::envelope::{
-    NONCE_LEN, OVERHEAD, TAG_LEN, VERSION, decrypt_in_place, encrypt_in_place,
-};
+use obsink_protocol::envelope::{NONCE_LEN, OVERHEAD, TAG_LEN, VERSION, decrypt_in_place, encrypt_in_place};
 use obsink_protocol::http::KdfParams;
 
 const CTX: &[u8; 8] = b"obsinkv1";
@@ -53,17 +51,12 @@ pub fn random_salt() -> [u8; 16] {
     rand::random()
 }
 
-pub fn derive_master_key(
-    passphrase: &str,
-    salt: &[u8],
-    kdf: KdfParams,
-) -> Result<[u8; 32], CryptoError> {
+pub fn derive_master_key(passphrase: &str, salt: &[u8], kdf: KdfParams) -> Result<[u8; 32], CryptoError> {
     if salt.len() != 16 {
         return Err(CryptoError("bad salt length"));
     }
     let m_kib = u32::try_from(kdf.memlimit / 1024).map_err(|_| CryptoError("bad memlimit"))?;
-    let params =
-        Params::new(m_kib, kdf.opslimit, 1, Some(32)).map_err(|_| CryptoError("bad kdf params"))?;
+    let params = Params::new(m_kib, kdf.opslimit, 1, Some(32)).map_err(|_| CryptoError("bad kdf params"))?;
     let mut out = [0u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(passphrase.as_bytes(), salt, &mut out)
@@ -73,8 +66,7 @@ pub fn derive_master_key(
 
 fn kdf_derive(master: &[u8; 32], id: u64) -> [u8; 32] {
     let salt = id.to_le_bytes();
-    let mut mac = Blake2bMac::<U32>::new_with_salt_and_personal(Some(master), &salt, CTX)
-        .expect("valid blake2 params");
+    let mut mac = Blake2bMac::<U32>::new_with_salt_and_personal(Some(master), &salt, CTX).expect("valid blake2 params");
     mac.update(&[]);
     mac.finalize().into_bytes().into()
 }
@@ -118,13 +110,7 @@ impl Codec {
     pub fn seal_vec(&self, kind: Kind, id: &str, plain: Vec<u8>) -> Vec<u8> {
         let nonce_bytes = self.nonce();
         let mut body = plain;
-        let tag = encrypt_in_place(
-            &self.content_key,
-            &nonce_bytes,
-            &Self::aad(kind, id),
-            &mut body,
-        )
-        .expect("encrypt");
+        let tag = encrypt_in_place(&self.content_key, &nonce_bytes, &Self::aad(kind, id), &mut body).expect("encrypt");
         let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len() + TAG_LEN);
         out.push(VERSION);
         out.extend_from_slice(&nonce_bytes);
@@ -134,12 +120,7 @@ impl Codec {
     }
 
     /// Reads a file into one buffer, hashes the plaintext, and encrypts in place. Peak memory is one copy.
-    pub fn seal_file(
-        &self,
-        kind: Kind,
-        id: &str,
-        path: &std::path::Path,
-    ) -> std::io::Result<(Vec<u8>, String)> {
+    pub fn seal_file(&self, kind: Kind, id: &str, path: &std::path::Path) -> std::io::Result<(Vec<u8>, String)> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
         let mut file = std::fs::File::open(path)?;
@@ -167,12 +148,7 @@ impl Codec {
     }
 
     /// Decrypts an envelope. Reuses the buffer for the plaintext.
-    pub fn open_vec(
-        &self,
-        kind: Kind,
-        id: &str,
-        mut data: Vec<u8>,
-    ) -> Result<Vec<u8>, CryptoError> {
+    pub fn open_vec(&self, kind: Kind, id: &str, mut data: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
         if data.len() < OVERHEAD || data[0] != VERSION {
             return Err(CryptoError(BAD_ENVELOPE));
         }
@@ -180,26 +156,17 @@ impl Codec {
             .try_into()
             .map_err(|_| CryptoError(BAD_ENVELOPE))?;
         let tag_start = data.len() - TAG_LEN;
-        let tag: [u8; TAG_LEN] = data[tag_start..]
-            .try_into()
-            .map_err(|_| CryptoError(BAD_ENVELOPE))?;
+        let tag: [u8; TAG_LEN] = data[tag_start..].try_into().map_err(|_| CryptoError(BAD_ENVELOPE))?;
         data.truncate(tag_start);
         data.drain(..1 + NONCE_LEN);
-        decrypt_in_place(
-            &self.content_key,
-            &nonce,
-            &Self::aad(kind, id),
-            &mut data,
-            &tag,
-        )
-        .ok_or(CryptoError("decryption failed"))?;
+        decrypt_in_place(&self.content_key, &nonce, &Self::aad(kind, id), &mut data, &tag)
+            .ok_or(CryptoError("decryption failed"))?;
         Ok(data)
     }
 
     pub fn path_key(&self, path: &str) -> String {
-        let mut mac =
-            Blake2bMac::<U32>::new_with_salt_and_personal(Some(&self.path_key_key), &[], &[])
-                .expect("valid blake2 params");
+        let mut mac = Blake2bMac::<U32>::new_with_salt_and_personal(Some(&self.path_key_key), &[], &[])
+            .expect("valid blake2 params");
         mac.update(fold_path(path).as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
@@ -222,10 +189,7 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        let p = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../protocol/vectors/crypto.json"
-        );
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/vectors/crypto.json");
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
@@ -250,12 +214,7 @@ mod tests {
             opslimit: v["kdf"]["opslimit"].as_u64().unwrap() as u32,
             memlimit: v["kdf"]["memlimit"].as_u64().unwrap(),
         };
-        let master = derive_master_key(
-            v["passphrase"].as_str().unwrap(),
-            &hex_of(&v["salt_hex"]),
-            kdf,
-        )
-        .unwrap();
+        let master = derive_master_key(v["passphrase"].as_str().unwrap(), &hex_of(&v["salt_hex"]), kdf).unwrap();
         let nonce: [u8; NONCE_LEN] = hex_of(&v["nonce_hex"]).try_into().unwrap();
         let codec = Codec::new(&master).with_fixed_nonce(nonce);
         (v, master, codec)

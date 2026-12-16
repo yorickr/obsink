@@ -92,10 +92,7 @@ pub fn pair() -> (Server, Dev, Dev) {
 }
 
 pub fn json_eq(a: &str, b: &str) -> bool {
-    match (
-        serde_json::from_str::<Value>(a),
-        serde_json::from_str::<Value>(b),
-    ) {
+    match (serde_json::from_str::<Value>(a), serde_json::from_str::<Value>(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     }
@@ -160,11 +157,9 @@ impl Dev {
     }
 
     pub fn wait_contains(&self, rel: &str, needle: &str) {
-        wait_for(
-            &format!("{rel} contains {needle:?} on {}", self.name),
-            T,
-            || self.read(rel).is_some_and(|t| t.contains(needle)),
-        );
+        wait_for(&format!("{rel} contains {needle:?} on {}", self.name), T, || {
+            self.read(rel).is_some_and(|t| t.contains(needle))
+        });
     }
 
     pub fn expect_file(&self, rel: &str, content: &str) {
@@ -248,13 +243,8 @@ impl Dev {
 
     pub fn once_cmd(&self, extra: &[&str]) -> Command {
         let mut c = self.cmd();
-        c.args([
-            "sync",
-            self.folder.path().to_str().unwrap(),
-            "--once",
-            "--yes",
-        ])
-        .args(extra);
+        c.args(["sync", self.folder.path().to_str().unwrap(), "--once", "--yes"])
+            .args(extra);
         c
     }
 
@@ -322,20 +312,12 @@ impl Dev {
     pub fn wait_log_after(&self, needle: &str, offset: usize, timeout: Duration) {
         let start = Instant::now();
         while start.elapsed() < timeout {
-            if self
-                .log_text()
-                .get(offset..)
-                .is_some_and(|t| t.contains(needle))
-            {
+            if self.log_text().get(offset..).is_some_and(|t| t.contains(needle)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!(
-            "{}: log never showed {needle:?}:\n{}",
-            self.name,
-            self.log_text()
-        );
+        panic!("{}: log never showed {needle:?}:\n{}", self.name, self.log_text());
     }
 
     pub fn count_log(&self, needle: &str) -> usize {

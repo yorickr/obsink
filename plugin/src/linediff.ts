@@ -57,7 +57,10 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   const encodedRight = encode(right);
 
   if (encodedLeft === null || encodedRight === null) {
-    return [...left.map((lineText): DiffLine => ({ "op": "remove", text: lineText })), ...right.map((lineText): DiffLine => ({ "op": "add", text: lineText }))];
+    return [
+      ...left.map((lineText): DiffLine => ({ "op": "remove", text: lineText })),
+      ...right.map((lineText): DiffLine => ({ "op": "add", text: lineText })),
+    ];
   }
 
   const out: DiffLine[] = [];
@@ -129,7 +132,13 @@ function clusterHunks(hunks: Hunk[]): Hunk[][] {
 function isSameEdit(cluster: Hunk[]): boolean {
   const [leftHunk, rightHunk] = cluster;
 
-  return cluster.length === 2 && leftHunk.side !== rightHunk.side && leftHunk.start === rightHunk.start && leftHunk.end === rightHunk.end && leftHunk.lines.join("\n") === rightHunk.lines.join("\n");
+  return (
+    cluster.length === 2 &&
+    leftHunk.side !== rightHunk.side &&
+    leftHunk.start === rightHunk.start &&
+    leftHunk.end === rightHunk.end &&
+    leftHunk.lines.join("\n") === rightHunk.lines.join("\n")
+  );
 }
 
 /** The lines of one cluster: its range of the base with the edits of one side, ours when it has one. */
@@ -154,7 +163,11 @@ export function merge3(base: string, ours: string, theirs: string): string | nul
 }
 
 function clustersOf(base: string, ours: string, theirs: string): Hunk[][] {
-  return clusterHunks([...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort((hunk, otherHunk) => hunk.start - otherHunk.start || hunk.end - otherHunk.end));
+  return clusterHunks(
+    [...hunksOf(base, ours, 0), ...hunksOf(base, theirs, 1)].sort(
+      (hunk, otherHunk) => hunk.start - otherHunk.start || hunk.end - otherHunk.end,
+    ),
+  );
 }
 
 /** Merges two line edits of the same base text. Where they overlap, ours stays. */

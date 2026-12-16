@@ -61,14 +61,7 @@ mod tests {
         assert!(ok.validate(15).is_err());
         assert!(KdfParams { opslimit: 0, ..ok }.validate(16).is_err());
         assert!(KdfParams { opslimit: 17, ..ok }.validate(16).is_err());
-        assert!(
-            KdfParams {
-                memlimit: 1024,
-                ..ok
-            }
-            .validate(16)
-            .is_err()
-        );
+        assert!(KdfParams { memlimit: 1024, ..ok }.validate(16).is_err());
         assert!(
             KdfParams {
                 memlimit: u64::MAX,

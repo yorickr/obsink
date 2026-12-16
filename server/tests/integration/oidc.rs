@@ -45,10 +45,8 @@ fn oidc_server(iss: &Issuer) -> Server {
 const OIDC_DEV: &str = "00112233445566778899aabbccddeeff";
 
 async fn oidc_login(s: &Server, token: &str) -> reqwest::Response {
-    s.login_raw(
-        json!({"method": "oidc", "access_token": token, "device_id": OIDC_DEV, "name": "phone"}),
-    )
-    .await
+    s.login_raw(json!({"method": "oidc", "access_token": token, "device_id": OIDC_DEV, "name": "phone"}))
+        .await
 }
 
 #[tokio::test]
@@ -76,10 +74,7 @@ async fn oidc_login_checks_the_token() {
         json!({"issuer": iss.url, "client_id": "obsink", "scopes": "openid offline_access"})
     );
     let r = s
-        .post_json(
-            routes::PAIR,
-            json!({"code": "X", "name": "a", "pubkey": "AA=="}),
-        )
+        .post_json(routes::PAIR, json!({"code": "X", "name": "a", "pubkey": "AA=="}))
         .await;
     assert_eq!(r.status(), 404);
 
@@ -98,9 +93,7 @@ async fn oidc_login_checks_the_token() {
         "{out}"
     );
     assert_eq!(
-        oidc_login(&s, &iss.mint(json!({"sub": "user-2"})).await)
-            .await
-            .status(),
+        oidc_login(&s, &iss.mint(json!({"sub": "user-2"})).await).await.status(),
         200
     );
 
@@ -114,15 +107,13 @@ async fn oidc_login_checks_the_token() {
         json!({"alg": "HS256"}),
     ];
     for b in bad {
-        assert_eq!(
-            oidc_login(&s, &iss.mint(b.clone()).await).await.status(),
-            401,
-            "{b}"
-        );
+        assert_eq!(oidc_login(&s, &iss.mint(b.clone()).await).await.status(), 401, "{b}");
     }
     assert_eq!(oidc_login(&s, "opaque-access-token").await.status(), 401);
     let r = s
-        .login_raw(json!({"method": "oidc", "access_token": iss.mint(json!({})).await, "device_id": "short", "name": "x"}))
+        .login_raw(
+            json!({"method": "oidc", "access_token": iss.mint(json!({})).await, "device_id": "short", "name": "x"}),
+        )
         .await;
     assert_eq!(r.status(), 401);
     let r = s
@@ -142,16 +133,12 @@ async fn oidc_unknown_kid_refetches_jwks_once() {
         .await
         .unwrap();
     assert_eq!(
-        oidc_login(&s, &iss.mint(json!({"kid": "k2"})).await)
-            .await
-            .status(),
+        oidc_login(&s, &iss.mint(json!({"kid": "k2"})).await).await.status(),
         200
     );
     assert_eq!(iss.jwks_hits().await, 2);
     assert_eq!(
-        oidc_login(&s, &iss.mint(json!({"kid": "k9"})).await)
-            .await
-            .status(),
+        oidc_login(&s, &iss.mint(json!({"kid": "k9"})).await).await.status(),
         401
     );
     assert_eq!(iss.jwks_hits().await, 2);

@@ -94,15 +94,8 @@ impl Entry {
 
 /// Decrypts audit rows. Skips a row of an unknown kind. A conflict names the device that last wrote the file it lost to.
 pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) -> Vec<Entry> {
-    let names: HashMap<&str, &str> = devices
-        .iter()
-        .map(|dir| (dir.id.as_str(), dir.name.as_str()))
-        .collect();
-    let name_of = |id: &str| {
-        names
-            .get(id)
-            .map_or_else(|| id.to_string(), |n| n.to_string())
-    };
+    let names: HashMap<&str, &str> = devices.iter().map(|dir| (dir.id.as_str(), dir.name.as_str())).collect();
+    let name_of = |id: &str| names.get(id).map_or_else(|| id.to_string(), |n| n.to_string());
     let mut writer: HashMap<String, String> = HashMap::new();
     for row in &rows {
         if row.kind == RowKind::Known(AuditKind::IndexPut)
@@ -125,7 +118,8 @@ pub fn open_rows(codec: &Codec, rows: Vec<AuditRow>, devices: &[AuditDevice]) ->
                     .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
                 match opened {
                     Some(value) => {
-                        let string_field = |field_name: &str| value.get(field_name).and_then(Value::as_str).map(str::to_string);
+                        let string_field =
+                            |field_name: &str| value.get(field_name).and_then(Value::as_str).map(str::to_string);
                         let n = |field_name: &str| value.get(field_name).and_then(Value::as_i64);
                         entry.path = string_field("path");
                         entry.message = string_field("message");

@@ -387,7 +387,10 @@ pub(crate) mod tests {
             .filter(|kind| kind.is_client())
             .map(AuditKind::as_str)
             .collect();
-        assert_eq!(client, ["conflict", "rename", "delete", "restore", "compact", "error", "resync"]);
+        assert_eq!(
+            client,
+            ["conflict", "rename", "delete", "restore", "compact", "error", "resync"]
+        );
         assert!("nonsense".parse::<AuditKind>().is_err());
     }
 

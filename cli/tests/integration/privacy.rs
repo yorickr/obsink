@@ -1,8 +1,8 @@
+use super::common::*;
 use diesel::prelude::*;
 use diesel::sql_query;
 use diesel::sql_types::{Binary, Nullable};
 use diesel::sqlite::SqliteConnection;
-use super::common::*;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
 #[cfg(target_os = "linux")]
@@ -27,14 +27,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 fn server_database_holds_no_path_and_no_content() {
     let (s, a, _b) = pair();
     a.write("secret-folder/secret-name.md", "secret content xyz\n");
-    a.write(
-        "secret-folder/secret-name.md",
-        "secret content xyz and more\n",
-    );
-    a.write(
-        "secret-image.png",
-        b"PNGDATA-secret-bytes-0123456789".repeat(20),
-    );
+    a.write("secret-folder/secret-name.md", "secret content xyz and more\n");
+    a.write("secret-image.png", b"PNGDATA-secret-bytes-0123456789".repeat(20));
     a.write("data/secret-data.json", "{\"secretkey\":\"secretvalue\"}");
     a.once();
     let needles: Vec<&[u8]> = vec![
@@ -53,10 +47,7 @@ fn server_database_holds_no_path_and_no_content() {
             hay.push(std::fs::read(f.path()).unwrap());
         }
     }
-    for f in std::fs::read_dir(s.data.path().join("blobs"))
-        .unwrap()
-        .flatten()
-    {
+    for f in std::fs::read_dir(s.data.path().join("blobs")).unwrap().flatten() {
         hay.push(std::fs::read(f.path()).unwrap());
     }
     let mut db = open_db(s.db_path());
@@ -79,11 +70,7 @@ fn server_database_holds_no_path_and_no_content() {
     .concat();
     for h in &hay {
         for n in &needles {
-            assert!(
-                !contains(h, n),
-                "server data holds {:?}",
-                String::from_utf8_lossy(n)
-            );
+            assert!(!contains(h, n), "server data holds {:?}", String::from_utf8_lossy(n));
         }
     }
 }
@@ -97,11 +84,7 @@ fn run_measured(mut cmd: std::process::Command) -> (std::process::ExitStatus, u6
         if let Ok(s) = std::fs::read_to_string(format!("/proc/{pid}/status"))
             && let Some(l) = s.lines().find(|l| l.starts_with("VmHWM:"))
         {
-            let kb: u64 = l
-                .split_whitespace()
-                .nth(1)
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
+            let kb: u64 = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
             peak = peak.max(kb);
         }
         if let Some(st) = child.try_wait().unwrap() {
@@ -143,11 +126,7 @@ fn large_attachment_syncs_with_bounded_memory() {
     assert!(st.success());
     assert_eq!(file_hash(&a.path("big.mp4")), file_hash(&b.path("big.mp4")));
     assert!(peak_up < 330 * 1024, "upload peak {} MB", peak_up / 1024);
-    assert!(
-        peak_down < 330 * 1024,
-        "download peak {} MB",
-        peak_down / 1024
-    );
+    assert!(peak_down < 330 * 1024, "download peak {} MB", peak_down / 1024);
 }
 
 #[test]

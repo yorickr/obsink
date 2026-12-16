@@ -41,10 +41,7 @@ impl Default for Rules {
 
 /// True for a type change that a local edit makes. The server accepts the same changes.
 pub fn converts_to(from: FileType, to: FileType) -> bool {
-    from != to
-        && (from == FileType::Blob
-            || to == FileType::Blob
-            || (from == FileType::Data && to == FileType::Config))
+    from != to && (from == FileType::Blob || to == FileType::Blob || (from == FileType::Data && to == FileType::Config))
 }
 
 /// The plugin IDs that run on all devices.
@@ -157,8 +154,7 @@ pub fn classify_sized(raw: &str, size: u64, rules: &Rules) -> Option<Classified>
     if size > PLUGIN_FILE_MAX && raw.starts_with(&format!("{}/plugins/", rules.config_dir)) {
         return None;
     }
-    if size > rules.large_file_bytes && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data)
-    {
+    if size > rules.large_file_bytes && matches!(classified.ftype, FileType::Note | FileType::Canvas | FileType::Data) {
         return Some(Classified {
             ftype: FileType::Blob,
             format: None,
@@ -194,26 +190,37 @@ mod tests {
     #[test]
     fn classifies_like_the_plugin() {
         assert_eq!(classify("Notes/a.md", &Rules::default()).unwrap().ftype, FileType::Note);
-        assert_eq!(classify("a.canvas", &Rules::default()).unwrap().format, Some(Format::Canvas));
-        assert_eq!(classify("x.base", &Rules::default()).unwrap().format, Some(Format::Yaml));
-        assert_eq!(classify("x.JSON", &Rules::default()).unwrap().format, Some(Format::Json));
+        assert_eq!(
+            classify("a.canvas", &Rules::default()).unwrap().format,
+            Some(Format::Canvas)
+        );
+        assert_eq!(
+            classify("x.base", &Rules::default()).unwrap().format,
+            Some(Format::Yaml)
+        );
+        assert_eq!(
+            classify("x.JSON", &Rules::default()).unwrap().format,
+            Some(Format::Json)
+        );
         assert_eq!(classify("img/p.png", &Rules::default()).unwrap().ftype, FileType::Blob);
         assert!(classify(GIT_CONFIG, &Rules::default()).is_none());
         assert!(classify("a/.hidden/b.md", &Rules::default()).is_none());
         for path in ["a.zip", "a.md.tmp", ".DS_Store", "a.md.swp", "4913"] {
             assert!(classify(path, &Rules::default()).is_none(), "{path}");
         }
-        assert_eq!(classify("notes/a.txt", &Rules::default()).unwrap().ftype, FileType::Blob);
+        assert_eq!(
+            classify("notes/a.txt", &Rules::default()).unwrap().ftype,
+            FileType::Blob
+        );
     }
 
     #[test]
     fn obsidian_rules() {
+        assert_eq!(classify(APP_JSON, &Rules::default()).unwrap().ftype, FileType::Config);
         assert_eq!(
-            classify(APP_JSON, &Rules::default()).unwrap().ftype,
-            FileType::Config
-        );
-        assert_eq!(
-            classify(".obsidian/themes/t/theme.css", &Rules::default()).unwrap().format,
+            classify(".obsidian/themes/t/theme.css", &Rules::default())
+                .unwrap()
+                .format,
             Some(Format::Text)
         );
         assert_eq!(
@@ -221,7 +228,9 @@ mod tests {
             Some(Format::Text)
         );
         assert_eq!(
-            classify(".obsidian/plugins/foo/data.json", &Rules::default()).unwrap().ftype,
+            classify(".obsidian/plugins/foo/data.json", &Rules::default())
+                .unwrap()
+                .ftype,
             FileType::Config
         );
         for f in ["main.js", "manifest.json", "styles.css", "lib/x.wasm"] {
@@ -240,7 +249,9 @@ mod tests {
         assert!(classify(".obsidian/cache/x.json", &Rules::default()).is_none());
         assert!(classify(".obsidian/community-plugins.json", &Rules::default()).is_none());
         assert_eq!(
-            classify(".obsidian/obsink-plugins.json", &Rules::default()).unwrap().ftype,
+            classify(".obsidian/obsink-plugins.json", &Rules::default())
+                .unwrap()
+                .ftype,
             FileType::Config
         );
     }
@@ -285,7 +296,10 @@ mod tests {
     fn only_the_allowlist_syncs() {
         let none = allow(&[]);
         let settings = classify(".obsidian/obsink-settings.json", &none).unwrap();
-        assert_eq!((settings.ftype, settings.format), (FileType::Config, Some(Format::Json)));
+        assert_eq!(
+            (settings.ftype, settings.format),
+            (FileType::Config, Some(Format::Json))
+        );
         assert!(classify("a.md", &none).is_none());
         assert_eq!(classify("a.zip", &allow(&["**/*.zip"])).unwrap().ftype, FileType::Blob);
     }

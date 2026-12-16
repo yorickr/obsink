@@ -74,7 +74,10 @@ describe("a failed note in a resync", () => {
     const fs = new PickyFS();
     const b = await makeClient(cl.server, "B", cl.master, { fs });
     cl.track(b);
-    await waitFor(() => b.engine.pendingFailures().length === 1 && b.engine.summary().status === "connected", "the resync finished with one failure");
+    await waitFor(
+      () => b.engine.pendingFailures().length === 1 && b.engine.summary().status === "connected",
+      "the resync finished with one failure",
+    );
     return { a, b, fs };
   }
 

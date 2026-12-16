@@ -23,7 +23,11 @@ export class Conflicts {
   }
 
   private collisionSettled(cur: FileRec, otherId: string): boolean {
-    return cur.deleted || this.engine.files.get(cur.file) !== cur || this.engine.state.file(cur.file).conflict?.other === otherId;
+    return (
+      cur.deleted ||
+      this.engine.files.get(cur.file) !== cur ||
+      this.engine.state.file(cur.file).conflict?.other === otherId
+    );
   }
 
   private async loseCollision(cur: FileRec, otherId: string): Promise<void> {
@@ -98,7 +102,12 @@ export class Conflicts {
   private async keepBoth(cur: FileRec, otherId: string): Promise<void> {
     const origPath = cur.path;
 
-    await this.engine.moveToConflictCopy(origPath, "same path as another file", { doc: cur.file, other: otherId, pending: cur.type !== FileType.Blob, record: cur });
+    await this.engine.moveToConflictCopy(origPath, "same path as another file", {
+      doc: cur.file,
+      other: otherId,
+      pending: cur.type !== FileType.Blob,
+      record: cur,
+    });
 
     if (cur.type !== FileType.Blob) await this.addConflict({ file: cur.file, other: otherId, origPath, kind: "text" });
   }
@@ -129,7 +138,10 @@ export class Conflicts {
       return;
     }
 
-    this.engine.background("collision " + mine.path, this.engine.lock(mineId, () => this.loseCollision(mine, otherId)));
+    this.engine.background(
+      "collision " + mine.path,
+      this.engine.lock(mineId, () => this.loseCollision(mine, otherId)),
+    );
   }
 
   /** Compares the local file `cur` with the live file `otherId`. Pulls the other file. */
@@ -137,7 +149,8 @@ export class Conflicts {
     await this.engine.learnFile(otherId);
     const fileRecord = this.engine.files.get(otherId);
 
-    if (!fileRecord || fileRecord.deleted || fileRecord.type !== cur.type || !this.engine.transport.connected) return "different";
+    if (!fileRecord || fileRecord.deleted || fileRecord.type !== cur.type || !this.engine.transport.connected)
+      return "different";
 
     const disk = (await this.engine.o.fs.stat(cur.path)) ? await this.engine.o.fs.read(cur.path) : null;
 
@@ -153,7 +166,8 @@ export class Conflicts {
     const docState = await this.engine.loadDoc(fileRecord.file);
     const rendered = renderFile(docState.ydoc, fmt, null);
 
-    if ((this.engine.state.doc(fileRecord.file).cursor ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "") return "undecided";
+    if ((this.engine.state.doc(fileRecord.file).cursor ?? 0) === 0 && rendered.trim() === "" && disk.trim() !== "")
+      return "undecided";
 
     return contentEqual(fmt, rendered, disk) ? "equal" : "different";
   }
@@ -211,7 +225,10 @@ export class Conflicts {
   }
 
   /** Device, time and size of the two sides of a conflict. The device of the remote side is not known. */
-  async conflictInfo(file: string): Promise<{ mine: { device: string; mtime: number; size: number }; theirs: { device: string | null; size: number } }> {
+  async conflictInfo(file: string): Promise<{
+    mine: { device: string; mtime: number; size: number };
+    theirs: { device: string | null; size: number };
+  }> {
     const { mine, theirs } = this.liveSides(file);
     const fileStat = await this.engine.o.fs.stat(mine.path);
     const theirStat = await this.engine.o.fs.stat(theirs.path);
@@ -286,7 +303,12 @@ export class Conflicts {
   /** Removes the local file record and takes the other file in its place. */
   private async replaceByOther(mine: FileRec, otherId: string): Promise<void> {
     this.engine.emit("conflict", { path: mine.path, message: "adopted the remote file" });
-    this.engine.audit("conflict", { path: mine.path, doc: mine.file, other: otherId, message: "adopted the remote file" });
+    this.engine.audit("conflict", {
+      path: mine.path,
+      doc: mine.file,
+      other: otherId,
+      message: "adopted the remote file",
+    });
 
     if (mine.rev > 0) {
       await this.engine.tombstone(mine);
@@ -320,7 +342,10 @@ export class Conflicts {
 
     if (collided) this.engine.state.file(fileRecord.file).held = true;
 
-    this.engine.background("collision " + holder.path, this.engine.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)));
+    this.engine.background(
+      "collision " + holder.path,
+      this.engine.lock(holder.file, () => this.loseCollision(holder, fileRecord.file)),
+    );
 
     return collided;
   }

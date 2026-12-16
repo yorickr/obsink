@@ -65,23 +65,19 @@ fn map_events(root: &Root, events: Vec<notify_debouncer_full::DebouncedEvent>) -
 
 pub fn start(root: Arc<Root>, sender: UnboundedSender<FsEvent>) -> Result<Handle> {
     let res_two = root.clone();
-    let mut deb = new_debouncer(
-        DEBOUNCE,
-        None,
-        move |outcome: DebounceEventResult| match outcome {
-            Ok(events) => {
-                for event in map_events(&res_two, events) {
-                    let _ = sender.send(event);
-                }
+    let mut deb = new_debouncer(DEBOUNCE, None, move |outcome: DebounceEventResult| match outcome {
+        Ok(events) => {
+            for event in map_events(&res_two, events) {
+                let _ = sender.send(event);
             }
-            Err(errs) => {
-                for event in errs {
-                    tracing::warn!("watch error: {event}");
-                }
-                let _ = sender.send(FsEvent::Rescan);
+        }
+        Err(errs) => {
+            for event in errs {
+                tracing::warn!("watch error: {event}");
             }
-        },
-    )?;
+            let _ = sender.send(FsEvent::Rescan);
+        }
+    })?;
     deb.watch(&root.path, RecursiveMode::Recursive)?;
     Ok(deb)
 }

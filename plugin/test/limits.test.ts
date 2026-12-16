@@ -14,7 +14,8 @@ describe("per-device limits", () => {
   it("gives the default for a value that is not a whole number of 1 or more", () => {
     const defaults = { compactAfter: DEFAULT_COMPACT_AFTER, pullBatch: 24 };
 
-    for (const bad of [0, -1, 1.5, Number.NaN, "7", undefined]) expect(engineLimits({ compactAfter: bad, pullBatch: bad })).toEqual(defaults);
+    for (const bad of [0, -1, 1.5, Number.NaN, "7", undefined])
+      expect(engineLimits({ compactAfter: bad, pullBatch: bad })).toEqual(defaults);
   });
 
   it("syncs three files with a pull batch of 1", async () => {

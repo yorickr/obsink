@@ -15,7 +15,10 @@ export interface NoteBindingHandle {
 }
 
 class Caret extends WidgetType {
-  constructor(private color: string, private name: string) {
+  constructor(
+    private color: string,
+    private name: string,
+  ) {
     super();
   }
   // eslint-disable-next-line id-length
@@ -61,7 +64,10 @@ function publishCursor(awareness: Awareness, ytext: YDoc.Text, update: ViewUpdat
   const anchor = YDoc.createRelativePositionFromTypeIndex(ytext, Math.max(0, sel.anchor - off));
   const head = YDoc.createRelativePositionFromTypeIndex(ytext, Math.max(0, sel.head - off));
   const cur = local.cursor;
-  const same = cur && YDoc.compareRelativePositions(YDoc.createRelativePositionFromJSON(cur.anchor), anchor) && YDoc.compareRelativePositions(YDoc.createRelativePositionFromJSON(cur.head), head);
+  const same =
+    cur &&
+    YDoc.compareRelativePositions(YDoc.createRelativePositionFromJSON(cur.anchor), anchor) &&
+    YDoc.compareRelativePositions(YDoc.createRelativePositionFromJSON(cur.head), head);
 
   if (!same) awareness.setLocalStateField("cursor", { anchor, head });
 }
@@ -83,9 +89,20 @@ function decorateCursor(awarenessState: any, ydoc: YDoc.Doc, ytext: YDoc.Text, l
   const end = Math.min(len, Math.max(anchorPosition.index, headPosition.index) + off);
   const out: any[] = [];
 
-  if (start !== end) out.push(Decoration.mark({ attributes: { style: `background-color: ${colorLight}` }, class: "cm-ySelection" }).range(start, end));
+  if (start !== end)
+    out.push(
+      Decoration.mark({ attributes: { style: `background-color: ${colorLight}` }, class: "cm-ySelection" }).range(
+        start,
+        end,
+      ),
+    );
 
-  out.push(Decoration.widget({ widget: new Caret(color, name), side: headPosition.index - anchorPosition.index > 0 ? 1 : -1 }).range(Math.min(len, headPosition.index + off)));
+  out.push(
+    Decoration.widget({
+      widget: new Caret(color, name),
+      side: headPosition.index - anchorPosition.index > 0 ? 1 : -1,
+    }).range(Math.min(len, headPosition.index + off)),
+  );
 
   return out;
 }
@@ -123,7 +140,10 @@ function remoteSelections(ytext: YDoc.Text, awareness: Awareness, fmLen: () => n
       }
       update(update: ViewUpdate) {
         publishCursor(awareness, ytext, update, fmLen());
-        this.decorations = Decoration.set(remoteDecorations(awareness, ydoc, ytext, update.state.doc.length, fmLen()), true);
+        this.decorations = Decoration.set(
+          remoteDecorations(awareness, ydoc, ytext, update.state.doc.length, fmLen()),
+          true,
+        );
       }
     },
     { decorations: (pluginValue) => pluginValue.decorations },
@@ -199,7 +219,10 @@ function replaceFrontMatter(view: EditorView, ydoc: YDoc.Doc, fmLen: number): nu
 
   if (block === cur) return fmLen;
 
-  view.dispatch({ changes: textChanges(cur, block), annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
+  view.dispatch({
+    changes: textChanges(cur, block),
+    annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)],
+  });
 
   return block.length;
 }
@@ -211,12 +234,39 @@ function replaceFromDoc(view: EditorView, ydoc: YDoc.Doc, ytext: YDoc.Text): num
 
   if (target === cur) return splitNote(cur).fmLen;
 
-  view.dispatch({ changes: textChanges(cur, target), annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)] });
+  view.dispatch({
+    changes: textChanges(cur, target),
+    annotations: [fromRemote.of(true), Transaction.addToHistory.of(false)],
+  });
 
   return splitNote(target).fmLen;
 }
 
-export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: Awareness, onActivity: () => void, stillValid: () => boolean = () => true): NoteBindingHandle {
+/** Writes the local edits of an editor update to the doc. */
+function mirrorUpdate(
+  update: ViewUpdate,
+  ydoc: YDoc.Doc,
+  ytext: YDoc.Text,
+  fmLen: number,
+  onActivity: () => void,
+): number {
+  for (const transaction of update.transactions) {
+    if (!transaction.docChanged || transaction.annotation(fromRemote)) continue;
+
+    onActivity();
+    fmLen = mirrorLocal(transaction, ydoc, ytext, fmLen);
+  }
+
+  return fmLen;
+}
+
+export function createNoteBinding(
+  view: EditorView,
+  ydoc: YDoc.Doc,
+  awareness: Awareness,
+  onActivity: () => void,
+  stillValid: () => boolean = () => true,
+): NoteBindingHandle {
   const ytext = ydoc.getText("body");
   const frontMatter = ydoc.getMap("fm");
   let fmLen = 0;
@@ -234,9 +284,7 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
   };
 
   const syncAllFromDoc = () => {
-    if (!valid()) return;
-
-    fmLen = replaceFromDoc(view, ydoc, ytext);
+    if (valid()) fmLen = replaceFromDoc(view, ydoc, ytext);
   };
 
   const bodyObserver = (textEvent: YDoc.YTextEvent, transaction: YDoc.Transaction) => {
@@ -256,18 +304,14 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
   };
 
   const onLocal = (update: ViewUpdate) => {
-    if (!update.docChanged || !valid()) return;
-
-    for (const transaction of update.transactions) {
-      if (!transaction.docChanged || transaction.annotation(fromRemote)) continue;
-
-      onActivity();
-      fmLen = mirrorLocal(transaction, ydoc, ytext, fmLen);
-    }
+    if (update.docChanged && valid()) fmLen = mirrorUpdate(update, ydoc, ytext, fmLen, onActivity);
   };
 
-  const ext: Extension = [yRemoteSelectionsTheme, remoteSelections(ytext, awareness, () => fmLen), EditorView.updateListener.of(onLocal)];
-  const install = (extension: Extension) => installExtension(view, extension);
+  const ext: Extension = [
+    yRemoteSelectionsTheme,
+    remoteSelections(ytext, awareness, () => fmLen),
+    EditorView.updateListener.of(onLocal),
+  ];
 
   handle = {
     destroy() {
@@ -278,7 +322,7 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
       frontMatter.unobserveDeep(fmObserver);
 
       try {
-        install([]);
+        installExtension(view, []);
       } catch {}
     },
   };
@@ -290,7 +334,7 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
   }
 
   syncAllFromDoc();
-  install(ext);
+  installExtension(view, ext);
   ytext.observe(bodyObserver);
   frontMatter.observeDeep(fmObserver);
 
@@ -298,14 +342,23 @@ export function createNoteBinding(view: EditorView, ydoc: YDoc.Doc, awareness: A
 }
 
 export interface EditorAttacher {
-  attachEditor(path: string, view: EditorView, user: { name: string; color: string }, stillValid: () => boolean): Promise<(() => void) | null>;
+  attachEditor(
+    path: string,
+    view: EditorView,
+    user: { name: string; color: string },
+    stillValid: () => boolean,
+  ): Promise<(() => void) | null>;
 }
 
 export function isNestedEditor(view: EditorView): boolean {
   return !!view.dom.parentElement?.closest(".cm-editor");
 }
 
-export function editorHost(engine: () => EditorAttacher | null, pathOf: (view: EditorView) => string | null, user: () => { name: string; color: string }): Extension {
+export function editorHost(
+  engine: () => EditorAttacher | null,
+  pathOf: (view: EditorView) => string | null,
+  user: () => { name: string; color: string },
+): Extension {
   return ViewPlugin.fromClass(
     class {
       path: string | null = null;

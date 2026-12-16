@@ -7,7 +7,15 @@ import { IndexeddbPersistence } from "y-indexeddb";
 import { SyncEngine, type EngineOptions, type PluginHooks, type Status, STATUS_TEXT } from "../../src/engine";
 import { SodiumCodec } from "../../src/crypto";
 import { fetchHttp, type Http } from "../../src/http";
-import { DeviceKeyAuth, OidcAuth, finishCodeLogin, getAuthConfig, pairDevice, startCodeLogin, type Auth } from "../../src/auth";
+import {
+  DeviceKeyAuth,
+  OidcAuth,
+  finishCodeLogin,
+  getAuthConfig,
+  pairDevice,
+  startCodeLogin,
+  type Auth,
+} from "../../src/auth";
 import { KV } from "../../src/store";
 import type { Codec } from "../../src/codec";
 import { DEFAULT_MASS_DELETE, VaultSettingsStore, type MassDeleteRule } from "../../src/settings";
@@ -35,13 +43,19 @@ let counter = 0;
 
 /** Pairs a new device key the way the settings tab does. */
 export async function pair(server: TestServer, name: string): Promise<Auth> {
-  const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSINK_DATA: server.dir } }).toString().trim();
+  const code = execFileSync(serverBin, ["pairing-code"], { env: { ...process.env, OBSINK_DATA: server.dir } })
+    .toString()
+    .trim();
   const { deviceId, key } = await pairDevice(fetchHttp, server.url, code, name);
   return new DeviceKeyAuth(fetchHttp, server.url, deviceId, key);
 }
 
 /** Runs the plugin's OIDC code flow. The mock issuer approves at once, so a fetch plays the browser. */
-export async function oidcLogin(server: TestServer, name: string, tokens = new Map<string, string>()): Promise<OidcAuth> {
+export async function oidcLogin(
+  server: TestServer,
+  name: string,
+  tokens = new Map<string, string>(),
+): Promise<OidcAuth> {
   const cfg = (await getAuthConfig(fetchHttp, server.url)).oidc!;
   const req = await startCodeLogin(fetchHttp, cfg, "obsidian://obsink/oauth");
   const r = await fetch(req.url, { redirect: "manual" });
@@ -49,7 +63,10 @@ export async function oidcLogin(server: TestServer, name: string, tokens = new M
   const refresh = await finishCodeLogin(fetchHttp, req, Object.fromEntries(back.searchParams));
   tokens.set("rt", refresh);
   const deviceId = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
-  return new OidcAuth(fetchHttp, server.url, req.client, deviceId, name, { get: () => tokens.get("rt") ?? null, set: (v) => void tokens.set("rt", v) });
+  return new OidcAuth(fetchHttp, server.url, req.client, deviceId, name, {
+    get: () => tokens.get("rt") ?? null,
+    set: (v) => void tokens.set("rt", v),
+  });
 }
 
 export async function makeMaster(): Promise<Uint8Array> {
@@ -148,7 +165,9 @@ export async function idbBody(vaultId: string, file: string): Promise<string> {
 }
 
 export function fileId(c: TestClient, path: string): string {
-  const r = c.engine.files.values().find((x) => x.path === path && !x.deleted) ?? c.engine.files.values().find((x) => x.path === path);
+  const r =
+    c.engine.files.values().find((x) => x.path === path && !x.deleted) ??
+    c.engine.files.values().find((x) => x.path === path);
   if (!r) throw new Error("no file " + path);
   return r.file;
 }
@@ -185,7 +204,12 @@ function recordingSocket(Base: typeof WebSocket, seqs: Map<string, number>): typ
   };
 }
 
-export async function makeClient(server: TestServer, name: string, master: Uint8Array, o: ClientOptions = {}): Promise<TestClient> {
+export async function makeClient(
+  server: TestServer,
+  name: string,
+  master: Uint8Array,
+  o: ClientOptions = {},
+): Promise<TestClient> {
   const auth = o.auth ?? (await pair(server, name));
   const vaultId = o.vaultId ?? `t${Date.now()}-${++counter}-${name}`;
   const fs = o.fs ?? new FakeFS();
@@ -208,7 +232,13 @@ export async function makeClient(server: TestServer, name: string, master: Uint8
     auth,
     deviceName: name,
     vaultId,
-    settings: () => ({ configDir, allowlist: vaultSettings.allowlist, largeFileBytes: () => vaultSettings.largeFileBytes, pluginSync: () => !!o.syncPluginCode, pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}) }),
+    settings: () => ({
+      configDir,
+      allowlist: vaultSettings.allowlist,
+      largeFileBytes: () => vaultSettings.largeFileBytes,
+      pluginSync: () => !!o.syncPluginCode,
+      pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}),
+    }),
     vaultSettings,
     massDelete: () => o.massDelete ?? DEFAULT_MASS_DELETE,
     pluginOverrides: () => (o.syncPluginCode ? (o.pluginOverrides ?? {}) : null),
@@ -268,7 +298,9 @@ const stamp = (time: number): string => new Date(time).toISOString().slice(11, 2
 export function deviceReport(): string {
   return made
     .map((c) => {
-      const activity = c.engine.activity().map((e) => `${stamp(e.time)} * ${e.kind} ${e.path ?? ""} ${e.message ?? ""}`);
+      const activity = c.engine
+        .activity()
+        .map((e) => `${stamp(e.time)} * ${e.kind} ${e.path ?? ""} ${e.message ?? ""}`);
       const lines = [...c.log, ...activity].sort().slice(-REPORT_LINES);
       const state = `connected=${c.engine.connected} pending=[${c.engine.pendingWork().join(", ")}] files=[${c.fs.paths().join(", ")}]`;
       return [`--- device ${c.name} ${state}`, ...lines].join("\n");
@@ -310,7 +342,11 @@ export function indexed(c: TestClient, path: string): boolean {
 }
 
 export function livePaths(c: TestClient): string[] {
-  return c.engine.files.values().filter((r) => !r.deleted).map((r) => r.path).sort();
+  return c.engine.files
+    .values()
+    .filter((r) => !r.deleted)
+    .map((r) => r.path)
+    .sort();
 }
 
 export async function sleep(ms: number): Promise<void> {
@@ -337,7 +373,9 @@ function samePosition(engines: any[]): boolean {
 
 /** The pending work and the position of an engine. */
 function describe(engine: any): string {
-  const seqs = [...received.get(engine)!].slice(0, 20).map(([doc, seq]) => `${engine.files.get(doc)?.path ?? doc}=${seq}`);
+  const seqs = [...received.get(engine)!]
+    .slice(0, 20)
+    .map(([doc, seq]) => `${engine.files.get(doc)?.path ?? doc}=${seq}`);
   return `${engine.o.deviceName} pending=[${engine.pendingWork().join(", ")}] rev=${engine.indexRev} seqs=[${seqs.join(", ")}]`;
 }
 
@@ -350,7 +388,8 @@ export async function settle(ms = 300): Promise<void> {
     await sleep(Math.min(ms, 20));
     const engines: any[] = [...running];
     const next = engines.map((e) => e.inbox);
-    if (!engines.every((e) => e.idle()) || !samePosition(engines) || next.some((p, i) => p !== inboxes[i])) since = Date.now();
+    if (!engines.every((e) => e.idle()) || !samePosition(engines) || next.some((p, i) => p !== inboxes[i]))
+      since = Date.now();
     inboxes = next;
     if (hung()) {
       throw new Error("timeout waiting for idle engines: " + engines.map(describe).join("; "));

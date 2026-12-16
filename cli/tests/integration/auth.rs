@@ -16,19 +16,13 @@ fn oidc_login_with_device_grant_syncs_with_a_paired_device() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(
-        err.contains("WDJB-MJHT") && err.contains("/activate"),
-        "{err}"
-    );
+    assert!(err.contains("WDJB-MJHT") && err.contains("/activate"), "{err}");
     assert!(o.unlock_status().success());
     #[cfg(unix)]
     assert_eq!(mode(&o.cfg.path().join("refresh.token")), 0o600);
     let status = o.cmd().arg("status").output().unwrap();
     let text = String::from_utf8_lossy(&status.stdout);
-    assert!(
-        text.contains(&format!("login:   oidc ({})", iss.url)),
-        "{text}"
-    );
+    assert!(text.contains(&format!("login:   oidc ({})", iss.url)), "{text}");
     a.write("from-a.md", "hello from a\n");
     a.once();
     o.once();

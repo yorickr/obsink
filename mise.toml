@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.100.1", components = "clippy" }
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
 node = "26.15.0"
 
 [env]
@@ -38,7 +38,10 @@ cp "{{config_root}}/plugin/main.js" "{{config_root}}/plugin/manifest.json" "$des
 '''
 
 [tasks."lint:rust"]
-run = "cargo clippy --workspace --features obsink-protocol/testkit"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --features obsink-protocol/testkit",
+]
 
 [tasks."lint:plugin"]
 dir = "plugin"

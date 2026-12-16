@@ -6,13 +6,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 
 /// The bytes a device signs: "obsink-auth-v1" || 0x00 || device_id || 0x00 || nonce.
 pub fn signed_message(device_id: &str, nonce: &[u8]) -> Vec<u8> {
-    [
-        b"obsink-auth-v1\0".as_slice(),
-        device_id.as_bytes(),
-        b"\0",
-        nonce,
-    ]
-    .concat()
+    [b"obsink-auth-v1\0".as_slice(), device_id.as_bytes(), b"\0", nonce].concat()
 }
 
 /// Signs the challenge. Returns the base64 of the 64-byte `r || s` signature.
@@ -45,8 +39,5 @@ pub fn parse_pubkey(b64: &str) -> Option<VerifyingKey> {
 
 /// The OpenID Connect discovery document URL of an issuer.
 pub fn discovery_url(issuer: &str) -> String {
-    format!(
-        "{}/.well-known/openid-configuration",
-        issuer.trim_end_matches('/')
-    )
+    format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'))
 }
