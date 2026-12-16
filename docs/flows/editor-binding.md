@@ -75,7 +75,8 @@ Two marks stop an edit from going back to where it came from:
 ## Remote cursors
 
 - `awareness` (from `y-protocols`) holds the cursor and the user name and color of each device. The engine sends awareness updates as encrypted `awareness` messages on the WebSocket. The server only forwards them.
-- `remoteSelections` is a CM6 `ViewPlugin`. On each update it writes the local selection to awareness as two Yjs relative positions (`anchor`, `head`). A relative position follows its character when other users edit the text.
+- `onLocal` (the update listener of the binding) writes the local selection to awareness as two Yjs relative positions (`anchor`, `head`) on each update. It runs after the edit is mirrored to the Y.Text. A relative position follows its character when other users edit the text.
+- `remoteSelections` is a CM6 `ViewPlugin`. It draws the remote selections and carets.
 - It reads the states of the other clients, converts their relative positions to absolute positions, adds `fmLen`, and draws a selection mark and a caret widget.
 - Awareness changes from other clients trigger a redraw through an annotation.
 - The theme `yRemoteSelectionsTheme` comes from `y-codemirror.next`. The binding does not use the rest of that package.

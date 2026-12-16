@@ -123,6 +123,23 @@ describe("note editor binding", () => {
     expect(a.getText("body").toString()).toBe("body");
   });
 
+  it("publishes the cursor at the end of a line after a local edit", () => {
+    const doc = new Y.Doc();
+    const text = "- blablabla\nnext";
+    applyFile(doc, Format.Markdown, text);
+    const awareness = new Awareness(doc);
+    const view = new EditorView({
+      state: EditorState.create({ doc: text, selection: EditorSelection.cursor(11), extensions: [bindingHost] }),
+      parent: document.body,
+    });
+    views.push(view);
+    handles.push(createNoteBinding(view, doc, awareness, () => {}));
+    Object.defineProperty(view, "hasFocus", { value: true });
+    view.dispatch({ changes: { from: 11, insert: "x" }, selection: { anchor: 12 } });
+    const head = awareness.getLocalState()!.cursor.head;
+    expect(Y.createAbsolutePositionFromRelativePosition(head, doc)?.index).toBe(12);
+  });
+
   it("stops observing after destroy", () => {
     const { b, view } = pair("abc");
     handles[0].destroy();

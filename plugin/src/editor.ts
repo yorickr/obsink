@@ -139,7 +139,6 @@ function remoteSelections(ytext: YDoc.Text, awareness: Awareness, fmLen: () => n
         awareness.off("change", this.listener);
       }
       update(update: ViewUpdate) {
-        publishCursor(awareness, ytext, update, fmLen());
         this.decorations = Decoration.set(
           remoteDecorations(awareness, ydoc, ytext, update.state.doc.length, fmLen()),
           true,
@@ -260,6 +259,22 @@ function mirrorUpdate(
   return fmLen;
 }
 
+/** Mirrors the local edits, then publishes the cursor on the edited Y.Text. Returns the new front matter length. */
+function mirrorAndPublish(
+  update: ViewUpdate,
+  ydoc: YDoc.Doc,
+  ytext: YDoc.Text,
+  awareness: Awareness,
+  fmLen: number,
+  onActivity: () => void,
+): number {
+  const next = mirrorUpdate(update, ydoc, ytext, fmLen, onActivity);
+
+  publishCursor(awareness, ytext, update, next);
+
+  return next;
+}
+
 export function createNoteBinding(
   view: EditorView,
   ydoc: YDoc.Doc,
@@ -304,7 +319,7 @@ export function createNoteBinding(
   };
 
   const onLocal = (update: ViewUpdate) => {
-    if (update.docChanged && valid()) fmLen = mirrorUpdate(update, ydoc, ytext, fmLen, onActivity);
+    if (valid()) fmLen = mirrorAndPublish(update, ydoc, ytext, awareness, fmLen, onActivity);
   };
 
   const ext: Extension = [
