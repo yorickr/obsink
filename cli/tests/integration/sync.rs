@@ -1290,9 +1290,11 @@ fn a_failed_send_waits_for_the_next_connection() {
     s.stop();
     s.restart();
     wait_for("the upload", T, || std::fs::read_dir(&blobs).unwrap().count() == 1);
+    wait_for("p.png on B", T, || {
+        b.once();
+        b.read("p.png").as_deref() == Some("not sent yet")
+    });
     a.stop();
-    b.once();
-    b.expect_file("p.png", "not sent yet");
 }
 
 #[cfg(unix)]
