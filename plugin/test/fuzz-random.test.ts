@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { waitFor, settle, indexed } from "./support/client";
 import { useCluster } from "./support/cluster";
 import { converged, folded } from "./support/converge";
