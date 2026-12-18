@@ -22,7 +22,7 @@ tokio-util = { version = "0.7.20", features = ["io"] }
 tungstenite = "0.29.0"
 diesel = { version = "2.4", features = ["sqlite"] }
 diesel_migrations = { version = "2.4.0", features = ["sqlite"] }
-libsqlite3-sys = { version = "0.40", features = ["bundled"] }
+libsqlite3-sys = { version = "0.41", features = ["bundled"] }
 
 [dev-dependencies]
 obsink-protocol = { path = "../protocol", features = ["testkit"] }
