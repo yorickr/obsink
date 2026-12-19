@@ -19,6 +19,7 @@ Two doors. Pick the one that fits you.
   - [Restore a file](how-to/restore-a-file.md)
   - [Back up and restore the server](how-to/back-up.md)
   - [Set up OIDC login](how-to/set-up-oidc.md)
+  - [Troubleshoot](how-to/troubleshoot.md)
 - Reference:
   - [Configuration](reference/configuration.md)
   - [Allowlist](reference/allowlist.md)
@@ -37,3 +38,4 @@ Two doors. Pick the one that fits you.
 - [Plugin sync](concepts/plugin-sync.md)
 - [Audit log](concepts/audit-log.md)
 - [Threat model](concepts/threat-model.md)
+- [FAQ](concepts/faq.md)
