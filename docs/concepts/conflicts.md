@@ -1,0 +1,56 @@
+# Conflicts
+
+**Summary:** Text merges without conflicts. A conflict copy is made only when two files cannot merge: the same new path on two devices, or an attachment that changed on two devices.
+
+## Same path, two files
+
+Two devices create the same path while apart. The files have different file IDs, so the merge does not apply. The device that finds the clash decides:
+
+- Note or canvas with the same content: the device adopts the other file. No copy.
+- Note or canvas, and the other file has no content yet: the device keeps its file and waits. After 30 seconds without content, the files count as different.
+- Note or canvas with different content: both files stay. The local file becomes `name (conflict <device>).md`. The clash is a pending conflict.
+- Data and config files: the device adopts the other file and merges its keys in. For the same key the local value wins. For `obsink-plugins.json`, the IDs of both lists stay.
+- Blobs: the device adopts the local file when it was never uploaded. Else both stay, with no pending conflict.
+- Same file ID: the merge applies. No conflict.
+
+A device that has a file at a synced path but never synced it (for example a new device) keeps the server content. When the content differs, the local file becomes a conflict copy.
+
+## Attachments
+
+- An attachment that changed on this device and on another device while apart: the local file becomes `name (conflict <device>).ext`, and the remote file takes the original path. The dialog shows device, time and size.
+- An attachment that was renamed here and changed there combines: new name and new content, with no copy.
+- A local edit while a newer remote version waits does not upload over the remote version.
+
+## Resolve a conflict
+
+In the dialog, "mine" is the conflict copy. "Theirs" is the file at the original path.
+
+- Keep mine: the original is deleted, and the copy is renamed to the original path.
+- Keep theirs: the copy is deleted.
+- Keep both: both files stay and the entry ends.
+
+Only the device that found the clash holds the conflict. It ends when you resolve it, or when either file is deleted. Sync of other files continues.
+
+- Plugin: a notice with a "Resolve" button. Also the command "Resolve sync conflicts", with a line diff.
+- CLI: `obsink conflicts list [folder]`, `obsink conflicts diff <path>`, `obsink conflicts keep-mine|keep-theirs|keep-both <path>`. `<path>` is the copy or the original.
+
+## Rename and move
+
+- A rename onto a taken path gets the same conflict name.
+- A remote rename onto a path where this device has another file follows the rules above first.
+- A file that you rename while the plugin is off keeps its ID. The device matches the new file to the old record by content.
+
+## Possible old copies
+
+A local file with no record at its path can be an old copy of a file that another device deleted. The device checks it before it uploads.
+
+| Local file and matching record | Result |
+|---|---|
+| Content differs | Upload as a new file. |
+| Content equal, the file moved on the server | Remove locally. The live file downloads at its new path. |
+| Content equal, record deleted, file newer than the last time this device saw the record | Upload as a new file. |
+| Content equal, record deleted, file older or time unknown | You decide: "Remove local copy" or "Keep and sync as new file". Until then the file stays and does not upload. |
+
+- Plugin: a notice with a "Decide" button, and the command "Decide on possible old copies".
+- CLI: in a terminal it asks. Without a terminal the file stays and is not uploaded, and `obsink status` lists it.
+- An empty file is never an old copy.

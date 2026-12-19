@@ -1,0 +1,91 @@
+# Sync and merge
+
+**Summary:** A device sends the changes that the server has not confirmed, and pulls the changes that it has not seen. Each file type has a merge rule. Local edits are never overwritten without a choice.
+
+## Reconnect, live updates and compaction
+
+- On reconnect, a device pulls from its cursor. It then pushes all changes that the server did not confirm. Updates are safe to repeat.
+- The server sends each accepted update to all other connected devices.
+- Compaction: a device uploads an encrypted snapshot. The server then deletes the updates that the snapshot covers.
+- A device makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
+- A send that fails is tried again at the next connection. `obsink sync --once` then ends with exit code 1.
+
+```mermaid
+sequenceDiagram
+  participant A as device A
+  participant S as server
+  participant B as device B
+  Note over A,S: reconnect
+  A->>S: pull from cursor
+  S-->>A: updates after cursor
+  A->>S: push unconfirmed changes
+  S-->>B: broadcast of the accepted update
+  Note over A,S: compaction
+  A->>S: encrypted snapshot
+  S->>S: delete the covered updates
+```
+
+## Sessions
+
+About 60 seconds before a session ends, the device logs in again and sends the new session on the open connection. The connection stays open.
+
+```mermaid
+sequenceDiagram
+  participant C as device
+  participant S as server
+  Note over C,S: connection open
+  C->>S: log in again (about 60 s before the end)
+  S-->>C: new session
+  C->>S: send new session on the open connection
+```
+
+## File types and merge rules
+
+| File | Merge rule |
+|---|---|
+| Note (`.md`) | Characters in the text. Keys in the frontmatter. |
+| Canvas | Per node and per field. |
+| `.base`, `.yaml`, `.yml`, `.json` | Per key. A root list of strings is a set. Other lists are one value. For different values on the same key, the last write wins. |
+| Other files | One blob. The server keeps old blobs. A change on both sides keeps both versions. |
+
+- A note, canvas or data file above the large file limit is a blob. The limit does not apply to config files.
+- A file keeps its type until its next local edit. At that edit the device classifies the file again. The file keeps its ID and history.
+- A JSON, YAML, canvas or config file that does not parse is not synced until it is valid. The device shows one warning when the file turns invalid.
+- The config folder is `.obsidian`, or the folder that you set in Obsidian. The CLI finds it from `obsink-settings.json`.
+- `community-plugins.json` does not sync.
+
+### Which files sync
+
+1. An invalid path does not sync.
+2. `obsink-settings.json` in the config folder always syncs.
+3. A path that the [allowlist](../reference/allowlist.md) does not match does not sync.
+4. The rules for the config folder, for plugins, and for the extension decide the type.
+
+For a path that does not sync, a device changes nothing on the disk and sends nothing. When the CLI sees a changed allowlist, it pulls the whole index again.
+
+## Protect local edits
+
+- A remote delete does not remove a file with a local edit that is not synced. The file stays and syncs again as a new file. A file without such an edit is removed.
+- A remote change of an attachment does not overwrite a local edit. A conflict copy keeps the local edit. See [Conflicts](conflicts.md).
+- When Obsidian changes a note on the disk while a remote change arrives, the device merges by line. It keeps the disk text where the edits overlap.
+- A remote delete, rename or move also removes the folders that are empty after it.
+
+## Mass-delete guard
+
+A batch of deletes is a mass delete when it is more than `fileCount` files, or more than `percentMinFiles` files and more than `percent` of the live files. See the [settings](../reference/configuration.md#synced-settings).
+
+- Plugin: asks you. If you refuse, the status is "error: stopped: mass delete" and sync stops. Run Pause sync and then Resume sync, or restart Obsidian.
+- CLI: asks "Continue?" in a terminal. Else it exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
+- Deletes that arrive while connected count together when less than half a second is between them.
+
+## Version history
+
+- The server keeps the newest 20 snapshots of each doc.
+- "Restore file to an earlier version" applies the chosen version as new edits. Other devices get it as a normal change. A line diff shows the change before you restore.
+- A converted file has snapshots and blob versions under one ID. All of them show.
+
+See [Restore a file](../how-to/restore-a-file.md).
+
+## Activity log
+
+The plugin keeps the last 500 sync events of the device in memory. It resets on restart. "Show sync activity" opens it. A note or attachment that fails to write or upload does not stop sync. It is tried again at the next connect. "Resolve sync conflicts" lists the failures.
