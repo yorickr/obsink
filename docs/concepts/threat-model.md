@@ -1,5 +1,7 @@
 # Threat model
 
+**Summary:** The server sees only ciphertext and some metadata. Your passphrase and your devices are the weak points.
+
 ## Protects against
 
 - **A reader of the database or blob folder** (server operator, host, backup thief). They see only:

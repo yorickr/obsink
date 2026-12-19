@@ -1,0 +1,92 @@
+# Send a document
+
+**Summary:** A device turns a file change into an encrypted update and sends it. The server stores it and tells the other devices. Attachments use blob upload.
+
+A note is the example. Canvas, data and config files use the same flow with another data model.
+
+## From the vault to the engine
+
+```mermaid
+flowchart TD
+    A[file create or change] --> B{a write that Obsink made, same hash?}
+    B -- yes --> Z[ignore]
+    B -- no --> C[wait 150 ms]
+    C --> E{on the allowlist?}
+    E -- no --> Z
+    E -- yes --> F{known file?}
+    F -- no --> G[create a new file]
+    F -- yes --> H[compare disk with the doc]
+    O[open note in the editor] --> P[editor binding changes the doc]
+```
+
+- If the note is open in the editor, the disk compare does nothing. The editor binding changes the doc directly.
+
+## New note
+
+```mermaid
+sequenceDiagram
+    participant E as device
+    participant S as server
+    participant O as other devices
+    E->>E: random file ID, path key
+    E->>E: make the doc from the text
+    E->>S: index entry {ID, type, path key, encrypted path record}
+    alt path key used by a live file
+        S-->>E: reject path_conflict
+        E->>E: same content: adopt the other file. Different: conflict copy
+    else ok
+        S-->>O: index entry
+        S-->>E: ack with revision
+        E->>E: push the doc
+    end
+```
+
+The server sees no path. It sees only the path key and the encrypted record.
+
+## Push
+
+```mermaid
+sequenceDiagram
+    participant E as device
+    participant S as server
+    participant O as other devices
+    E->>E: encrypt the update (XChaCha20-Poly1305)
+    E->>S: push {doc, data}
+    S->>S: next sequence number, store
+    S-->>O: update {doc, seq, data}
+    S-->>E: ack {seq}
+    E->>E: mark as confirmed, maybe make a snapshot
+```
+
+A device pushes only when it is connected and the index entry is confirmed.
+
+## Offline
+
+The update stays in the local state. At the next connect, the device sends all unconfirmed changes in one push. A repeated push is safe.
+
+## Attachments
+
+```mermaid
+sequenceDiagram
+    participant E as device
+    participant S as server
+    E->>E: encrypt the file, hash the ciphertext
+    E->>S: does the blob exist?
+    alt no
+        E->>S: upload the blob
+        S->>S: hash of the body equals the name? else 400
+    end
+    E->>S: index entry with the blob hash
+```
+
+A failed upload is sent again at the next resync.
+
+Receive:
+
+1. The device gets an index entry with a blob hash.
+2. It downloads the blob, checks the hash, and decrypts it.
+3. It writes the file to the disk.
+
+- A device downloads each blob of a path that it syncs. It skips other paths. It downloads plugin files only for plugins that run on it.
+- A file that is not on disk and has no blob state is downloaded. A file that is not on disk but has blob state was deleted on this device. The device marks the entry deleted and does not download it.
+- A file in a plugin folder is written with all changed files of the plugin, with `manifest.json` last. See [Plugin sync](plugin-sync.md).
