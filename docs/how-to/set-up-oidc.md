@@ -3,7 +3,8 @@
 ## On the IdP
 
 1. Make a public OAuth client for the plugin and the CLI.
-2. Allow the redirect `obsidian://obsink/oauth`.
+2. Allow the redirect `obsidian://obsink/oauth` for the plugin.
+   For the CLI, allow the loopback redirect `http://127.0.0.1:<port>/callback` (any port). The CLI uses it when the IdP has no device grant.
 3. Allow the scopes `openid` and `offline_access`.
 4. Find the `sub` value of each user who may log in.
 

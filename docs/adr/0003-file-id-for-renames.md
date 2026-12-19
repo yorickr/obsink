@@ -6,7 +6,7 @@ Accepted.
 
 ## Context
 
-A rename that is a delete plus a create loses history. It also cannot merge with an edit on another device.
+A rename must keep the history of the file. It must also merge with an edit on another device.
 
 ## Decision
 

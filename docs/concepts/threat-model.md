@@ -51,6 +51,5 @@
 ## Crypto
 
 - The key is Argon2id of the passphrase with a random vault salt (libsodium interactive limits). The key never goes to the server.
-- `crypto_kdf_derive_from_key` makes two subkeys: one for content, one for path keys.
+- Two subkeys come from the master key: one for content, one for path keys.
 - Every update, snapshot, blob, index entry meta and awareness message is `0x01 || nonce(24) || XChaCha20-Poly1305(...)`.
-- The plugin uses `libsodium-wrappers-sumo`, because the standard build has no Argon2.

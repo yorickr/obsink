@@ -6,7 +6,7 @@ Accepted.
 
 ## Context
 
-Two devices can edit the same note at the same time, also while offline. Conflict files are bad for notes. The server cannot merge, because it cannot read the content.
+Two devices can edit the same note at the same time, also while offline. Text must merge with no conflict files. The server cannot merge, because it cannot read the content.
 
 ## Decision
 
