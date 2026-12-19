@@ -6,7 +6,7 @@ Accepted.
 
 ## Context
 
-Users host the server on a machine that they may not fully control. The server stores notes, attachments and file names.
+The server stores notes, attachments and file names. A reader of the server data must not read them.
 
 ## Decision
 

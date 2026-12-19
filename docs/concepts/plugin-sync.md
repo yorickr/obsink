@@ -27,7 +27,7 @@ With the toggle on, the tab shows each plugin with "Enabled on all devices", "On
 
 - Send: a device uploads the files of one plugin after they stay unchanged for 3 seconds, with `manifest.json` last. It uploads only when the local manifest has a `version`, and the server has no manifest or an older version. The same version with other bytes does not upload.
 - Receive: a device downloads all changed files of one plugin first. It writes the other files, then `manifest.json` last. A failed download stops the bundle until the next resync.
-- Rollback check: a bundle with a lower version than the installed one applies only when it is newer on the server than the last bundle that the device applied.
+- Rollback check: a bundle with a lower version than the installed one applies only when the revision of its manifest entry on the server is higher than the revision of the last bundle that the device applied.
 
 ```mermaid
 flowchart TD

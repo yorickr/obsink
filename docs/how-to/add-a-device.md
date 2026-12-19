@@ -19,7 +19,3 @@ A code works once and expires after `OBSINK_PAIRING_TTL_SECS`.
 ## Check
 
 Run `obsink-server devices list`. It shows each device and its login method (`device_key` or `oidc`).
-
-## Remove a device
-
-Press "Forget this device" in "Danger zone" of the plugin settings to remove the pairing and the passphrase from that device.

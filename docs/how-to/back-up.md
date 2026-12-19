@@ -18,4 +18,4 @@ This writes `<dest>/sync.db` and copies new blob files to `<dest>/blobs`. It is 
    The folder holds `sync.db` and `blobs/`.
 3. Start the server.
 
-Clients pull the whole index again, and send the local files that the restored index lacks. Always use `restore`. A database file that you copy back by hand does not make clients pull again.
+Clients pull the whole index again, and send the local files that the restored index lacks. Always use `restore`. A database file that you copy back by hand does not change the epoch.
