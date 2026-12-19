@@ -45,7 +45,7 @@ run = [
 
 [tasks."lint:plugin"]
 dir = "plugin"
-run = "npm run lint"
+run = ["npm install", "npm run lint"]
 
 [tasks.lint]
 depends = ["lint:rust", "lint:plugin"]
