@@ -7,7 +7,7 @@
 - On reconnect, a device pulls the file index first. It then pushes all changes that the server did not confirm. Last, it pulls each doc from its cursor. The cursor is the last sequence number that the device has for the doc. Updates are safe to repeat.
 - The server sends each accepted update to all other connected devices.
 - Compaction: a device uploads an encrypted snapshot. The server then deletes the updates that the snapshot covers. See [Server storage](server-storage.md).
-- A device makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
+- By default, a device makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - A send that fails is tried again at the next connection. `obsink sync --once` then ends with exit code 1.
 
 ```mermaid
