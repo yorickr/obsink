@@ -158,7 +158,7 @@ sequenceDiagram
 
 About 60 seconds before the session ends, the device logs in again over HTTP and gets a new session. It then sends the new session on the open connection. The server answers with the new expiry. The connection stays open with no resync.
 
-The server closes the connection when the new session is not valid for the same device and login method. It also closes the connection when a session ends without renewal. A revoked device is found at its next message. The device sends a ping at least every 20 seconds, so the server finds the revoked device within that time.
+The server closes the connection when the new session is not valid for the same device and login method. It also closes the connection when a session ends without renewal. The server checks the session on every message, a ping included. It finds a revoked device at its next message. The device sends a ping every 20 seconds, so this takes at most about 20 seconds.
 
 ## Resync
 
