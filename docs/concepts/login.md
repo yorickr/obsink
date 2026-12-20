@@ -139,15 +139,11 @@ sequenceDiagram
         else not valid
             S-->>D: close
         end
-        alt a frame is larger than the limit
-            S-->>D: close
-        else events for the device fill the queue, or the event feed lags
-            S-->>D: close
-        else the session has expired
-            S-->>D: close
-        else the device was revoked (seen at the next message)
-            S-->>D: close
-        end
+        Note over D,S: the server also closes the connection when:
+        Note over D,S: a frame is larger than the limit
+        Note over D,S: events for the device fill the queue, or the event feed lags
+        Note over D,S: the session has expired
+        Note over D,S: the device was revoked (seen at the next message)
     end
 ```
 

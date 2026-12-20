@@ -1,6 +1,12 @@
 # Conflicts
 
-**Summary:** Text merges without conflicts. A conflict copy is made only when two files cannot merge. This happens when a note or canvas with different content gets the same new path on two devices, when an attachment changed on two devices, when a locally edited file changes between document and attachment, when two names differ only in case, or when a disk copy differs from a synced file and the device does not know the synced hash.
+**Summary:** Text merges without conflicts. A conflict copy is made only when two files cannot merge. These are the cases:
+
+- A note or canvas with different content gets the same new path on two devices.
+- An attachment changed on two devices.
+- A locally edited file changes between document and attachment.
+- Two names differ only in case.
+- A disk copy differs from a synced file, and the device does not know the synced hash.
 
 ## Same path, two files
 
