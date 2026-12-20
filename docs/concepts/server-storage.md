@@ -26,6 +26,8 @@ The server sees no paths. Each index entry has an encrypted record with the path
 
 The server has an epoch: a random value. A restore from a backup sets a new epoch. A device that sees a new epoch pulls the whole index again, and sends the local files that the restored index lacks. Use `obsink-server restore` for a restore. A database file that you copy back by hand does not change the epoch.
 
+Why the epoch exists: see [decision 8](../adr/0008-index-epoch-resets-clients-after-restore.md).
+
 See [Back up and restore the server](../how-to/back-up.md).
 
 ## Exact details

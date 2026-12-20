@@ -7,7 +7,7 @@
 - The settings file of each plugin (`data.json`) always syncs, except for Obsink itself.
 - All other plugin files sync when "Install and update plugins from other devices" is on. A device uploads all installed plugins. It downloads only the plugins that run on it.
 - With the toggle off, the device does not send, write or delete plugin files, and does not change which plugins run.
-- Folders `node_modules`, `.git`, `cache` and `index`, and files over 50 MB, do not sync.
+- Folders `node_modules`, `.git`, `cache` and `index`, and files over 50 MiB, do not sync.
 - The CLI always syncs plugin files.
 
 ## Shared list and override
@@ -58,3 +58,5 @@ flowchart TD
 ## Risk
 
 A device that has the passphrase can send plugin code that other devices run. See the [threat model](threat-model.md).
+
+Why it is opt in: see [decision 7](../adr/0007-plugin-sync-is-opt-in-per-device.md).

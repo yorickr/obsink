@@ -4,8 +4,20 @@ The `allowlist` key of the [synced settings](configuration.md#synced-settings) l
 
 ## Default
 
-- `.obsidian/**` (this means the config folder)
+- `.obsidian/**` (this means the config folder). Only some files in it sync. See [Config folder files](#config-folder-files).
 - `**/*.<extension>` for these extensions: `md`, `canvas`, `base`, `json`, `yaml`, `yml`, `css`, `txt`, `png`, `jpg`, `jpeg`, `gif`, `bmp`, `svg`, `webp`, `avif`, `mp3`, `wav`, `m4a`, `ogg`, `3gp`, `flac`, `mp4`, `webm`, `ogv`, `mov`, `mkv`, `pdf`
+
+## Config folder files
+
+The allowlist lets a config folder path pass. The type rules then decide which files sync:
+
+- `*.json` files in the config folder root, for example `app.json` and `appearance.json`.
+- `*.json` and `*.css` files in `themes/`.
+- `*.css` files in `snippets/`.
+- `data.json` of each plugin.
+- The files of a plugin, when [plugin sync](../concepts/plugin-sync.md) is on for that plugin.
+
+`community-plugins.json` and the `cache` folder do not sync. Other config folder files do not sync.
 
 ## Pattern syntax
 
