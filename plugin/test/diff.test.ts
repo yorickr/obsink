@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLines, hasChanges, merge3 } from "../src/linediff";
+import { diffLines, hasChanges, merge3, mergeKeepingOurs } from "../src/linediff";
 
 const ops = (a: string, b: string) => diffLines(a, b).map((l) => `${l.op[0]}:${l.text}`);
 
@@ -74,5 +74,11 @@ describe("merge3", () => {
   it("handles an empty base", () => {
     expect(merge3("", "a\n", "a\n")).toBe("a\n");
     expect(merge3("", "a\n", "b\n")).toBeNull();
+  });
+
+  it("keeps edits on adjacent lines", () => {
+    const base = "one\ntwo\nthree\n";
+    expect(merge3(base, "one L\ntwo\nthree\n", "one\ntwo R\nthree\n")).toBe("one L\ntwo R\nthree\n");
+    expect(mergeKeepingOurs(base, "one L\ntwo\nthree\n", "one\ntwo R\nthree\n")).toBe("one L\ntwo R\nthree\n");
   });
 });

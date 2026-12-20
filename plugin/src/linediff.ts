@@ -113,14 +113,18 @@ function hunksOf(base: string, sideText: string, side: 0 | 1): Hunk[] {
 
 function clusterHunks(hunks: Hunk[]): Hunk[][] {
   const clusters: Hunk[][] = [];
+  let start = -1;
   let end = -1;
 
   for (const hunk of hunks) {
-    if (clusters.length > 0 && hunk.start <= end) {
+    const samePointInsert = hunk.start === hunk.end && hunk.start === start;
+
+    if (clusters.length > 0 && (hunk.start < end || samePointInsert)) {
       clusters[clusters.length - 1].push(hunk);
       end = Math.max(end, hunk.end);
     } else {
       clusters.push([hunk]);
+      start = hunk.start;
       end = hunk.end;
     }
   }
