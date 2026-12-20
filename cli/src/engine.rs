@@ -1698,10 +1698,7 @@ impl Engine {
         if !self.synced(&file_record.path) {
             return Ok(());
         }
-        if let Err(error) = self.root.remove_file(&file_record.path) {
-            warn_msg(format_args!("cannot remove file: {error}"));
-            debug_msg(format_args!("remove failed for {}", file_record.path));
-        }
+        self.root.remove_file(&file_record.path)?;
         self.prune_after(&file_record.path);
         self.tags.remove(&file_record.path);
         Ok(())
