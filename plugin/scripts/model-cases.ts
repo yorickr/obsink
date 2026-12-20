@@ -51,12 +51,6 @@ export const cases: ModelCase[] = [
   { name: "md-fm-remove-all", format: "md", base: "---\ntitle: A\n---\nbody\n", edited: "body\n" },
   { name: "md-fm-new", format: "md", base: "body\n", edited: "---\ntitle: New\nlist: [1, 2]\n---\nbody\n" },
   {
-    name: "md-fm-invalid",
-    format: "md",
-    base: "---\ntitle: [unclosed\n---\nbody\n",
-    edited: "---\ntitle: [unclosed\n---\nbody changed\n",
-  },
-  {
     name: "md-fm-comments",
     format: "md",
     base: "---\ntitle: Hello   # keep me\n# tags below\ntags: [a, b]\n---\nbody\n",

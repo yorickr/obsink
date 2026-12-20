@@ -390,6 +390,9 @@ pub fn note_fm_block(doc: &Doc, current_block: &str) -> String {
 
 fn apply_note(doc: &Doc, note_text: &str, origin: &str) -> bool {
     let split = split_note(note_text);
+    if split.front_matter.is_none() && FM_RE.is_match(note_text) {
+        return false;
+    }
     let fm_obj = split.front_matter.clone().unwrap_or_default();
     let keys: Vec<String> = fm_obj.keys().cloned().collect();
     let (fm_map, fm_order, body) = (
@@ -842,5 +845,48 @@ mod app_json_syncs_the_toolbar {
         ));
         let v: Value = serde_json::from_str(&render_file(&doc, Format::Json, None)).unwrap();
         assert_eq!(v["mobileToolbarCommands"], serde_json::json!(["x"]));
+    }
+}
+
+#[cfg(test)]
+mod invalid_frontmatter_tests {
+    use super::*;
+    use crate::codec::LOCAL;
+
+    #[test]
+    fn invalid_frontmatter_is_not_applied_and_keeps_the_keys() {
+        let doc = crate::codec::new_doc();
+        assert!(apply_file(
+            &doc,
+            Format::Md,
+            "---\nstatus: draft\ntags: [a]\n---\nbody\n",
+            LOCAL
+        ));
+        assert!(!apply_file(
+            &doc,
+            Format::Md,
+            "---\nstatus: draft\ntags: [x\n---\nbody\n",
+            LOCAL
+        ));
+        let fm = doc.get_or_insert_map("fm");
+        let obj = map_to_object(&doc.transact(), &fm);
+        assert_eq!(obj.get("status").and_then(|v| v.as_str()), Some("draft"));
+        assert_eq!(obj.len(), 2);
+    }
+
+    #[test]
+    fn valid_frontmatter_applies_after_an_invalid_one() {
+        let doc = crate::codec::new_doc();
+        assert!(apply_file(&doc, Format::Md, "---\nstatus: draft\n---\nbody\n", LOCAL));
+        assert!(!apply_file(
+            &doc,
+            Format::Md,
+            "---\nstatus: draft\ntags: [x\n---\nbody\n",
+            LOCAL
+        ));
+        assert!(apply_file(&doc, Format::Md, "---\nstatus: done\n---\nbody\n", LOCAL));
+        let fm = doc.get_or_insert_map("fm");
+        let obj = map_to_object(&doc.transact(), &fm);
+        assert_eq!(obj.get("status").and_then(|v| v.as_str()), Some("done"));
     }
 }
