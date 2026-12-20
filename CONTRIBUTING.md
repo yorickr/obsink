@@ -30,6 +30,10 @@ Run linting before you commit:
 mise run lint
 ```
 
+This also checks the links in the docs.
+
+One server test (`docs::` in `server/tests/integration`) compares the server settings with `docs/reference/configuration.md`.
+
 Plugin and CLI tests start the real server and CLI binaries. The mock OIDC issuer is an example program of the server (`cargo build --examples`). It serves all three parts.
 
 The plugin tests need the server binary, the CLI binary and the mock issuer. If one is missing, the tests build all of them together. Set `OBSINK_SERVER_BIN` to use another server binary (default `target/debug/obsink-server`). The CLI interop test needs the CLI binary. It runs `cargo build -p obsink` in the repo root if `target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary (default `target/debug/obsink`).

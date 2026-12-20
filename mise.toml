@@ -1,6 +1,7 @@
 [tools]
 rust = { version = "1.100.1", components = "clippy,rustfmt" }
 node = "26.15.1"
+lychee = "0.24.2"
 
 [env]
 COMPOSE_FILE = "docker/compose.yaml:docker/compose.oidc.yaml"
@@ -47,8 +48,11 @@ run = [
 dir = "plugin"
 run = ["npm install", "npm run lint"]
 
+[tasks."lint:docs"]
+run = "lychee --offline --no-progress docs README.md CONTRIBUTING.md GLOSSARY.md AGENTS.md protocol/PROTOCOL.md"
+
 [tasks.lint]
-depends = ["lint:rust", "lint:plugin"]
+depends = ["lint:rust", "lint:plugin", "lint:docs"]
 
 [tasks."build:cli"]
 run = "cargo build --release -p obsink"

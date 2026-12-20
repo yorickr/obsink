@@ -1,0 +1,46 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '**/*.md'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --no-progress docs README.md CONTRIBUTING.md GLOSSARY.md AGENTS.md protocol/PROTOCOL.md
+          fail: true
+
+      - uses: jdx/mise-action@v5
+        with:
+          cache: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
+
+      - name: Server settings match docs
+        run: cargo test -p obsink-server --test integration docs::
