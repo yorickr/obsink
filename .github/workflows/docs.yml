@@ -43,4 +43,4 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
 
       - name: Server settings match docs
-        run: cargo test -p obsink-server --test integration docs::
+        run: 'cargo test -p obsink-server --test integration docs::'
