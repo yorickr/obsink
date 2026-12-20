@@ -1677,14 +1677,19 @@ export class SyncEngine {
     };
   }
 
-  /** A remote delete of a doc that was edited here: keep the local file and upload it again. */
+  /** A remote delete of a doc that was edited here: keep the local file with the doc text and upload it again. */
   private async keepEditedDoc(old: FileRec): Promise<void> {
     this.keptAfterDelete.add(old.path);
-    this.setLastHash(old.file, undefined);
     this.state.setStat(old.file, null);
-    const docState = this.docs.get(old.file);
+    const docState = await this.loadDoc(old.file);
 
-    if (docState?.bound) docState.bound.handle.destroy();
+    if (docState.bound) docState.bound.handle.destroy();
+
+    // The disk text lacks the edits that are not sent yet, so the doc text goes to disk first.
+    const disk = (await this.o.fs.stat(old.path)) ? await this.o.fs.read(old.path) : null;
+
+    await this.renderToDisk(old, docState, old.format!, disk);
+    this.setLastHash(old.file, undefined);
 
     this.debounceLocal(old.path);
   }

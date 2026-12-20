@@ -97,7 +97,7 @@ For a path that does not sync, a device changes nothing on the disk and sends no
 
 ## Protect local edits
 
-- A remote delete does not remove a file with a local edit that is not synced. The file stays and syncs again as a new file. A file without such an edit is removed.
+- A remote delete does not remove a file with a local edit that is not synced. The file stays with its text, including edits that are not sent yet, and syncs again as a new file. A file without such an edit is removed.
 - A remote change of an attachment does not overwrite a local edit. A conflict copy keeps the local edit. See [Conflicts](conflicts.md).
 - When Obsidian changes a note on the disk while a remote change arrives, the device merges by line. It keeps the disk text where the edits overlap.
 - A remote delete, rename or move also removes the folders that are empty after it.
