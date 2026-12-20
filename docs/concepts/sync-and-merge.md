@@ -52,6 +52,7 @@ sequenceDiagram
 - A file keeps its type until its next local edit. At that edit the device classifies the file again. The file keeps its ID and history.
 - A JSON, YAML, canvas or config file that does not parse is not synced until it is valid. The device shows one warning when the file turns invalid.
 - The config folder is `.obsidian`, or the folder that you set in Obsidian. The CLI finds it from `obsink-settings.json`.
+- Only some config folder files sync. See [Config folder files](../reference/allowlist.md#config-folder-files).
 - `community-plugins.json` does not sync.
 
 ### Which files sync
@@ -77,6 +78,8 @@ A batch of deletes is a mass delete when it is more than `fileCount` files, or m
 - Plugin: asks you. If you refuse, the status is "error: stopped: mass delete" and sync stops. Run Pause sync and then Resume sync, or restart Obsidian.
 - CLI: asks "Continue?" in a terminal. Else it exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
 - Deletes that arrive while connected count together when less than half a second is between them.
+
+Why the guard exists: see [decision 6](../adr/0006-mass-delete-needs-confirmation.md).
 
 ## Version history
 

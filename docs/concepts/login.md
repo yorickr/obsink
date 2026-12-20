@@ -2,6 +2,8 @@
 
 **Summary:** A device logs in with a device key or with OIDC and gets a short-lived session. You enter the passphrase once per device. The passphrase never goes to the server.
 
+Why two methods: see [decision 4](../adr/0004-two-login-methods-oidc-and-device-key.md).
+
 A device logs in with one of two methods. The server keeps sessions in memory only. All routes except the health check, the login settings, pairing, the login challenge and login accept only a session.
 
 Pairing or OIDC login happens once per device. Session login happens each time the engine starts. Session renewal happens while the connection is open.

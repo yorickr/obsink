@@ -21,6 +21,8 @@ A device that has a file at a synced path but never synced it (for example a new
 - An attachment that was renamed here and changed there combines: new name and new content, with no copy.
 - A local edit while a newer remote version waits does not upload over the remote version.
 
+Why a conflict copy: see [decision 5](../adr/0005-attachments-make-conflict-copies.md).
+
 ## Resolve a conflict
 
 In the dialog, "mine" is the conflict copy. "Theirs" is the file at the original path.
@@ -37,6 +39,7 @@ Only the device that found the clash holds the conflict. It ends when you resolv
 ## Rename and move
 
 - A rename onto a taken path gets the same conflict name.
+- When the conflict name is taken, the name gets a number: `name (conflict <device> 2).ext`.
 - A remote rename onto a path where this device has another file follows the rules above first.
 - A file that you rename while the plugin is off keeps its ID. The device matches the new file to the old record by content.
 

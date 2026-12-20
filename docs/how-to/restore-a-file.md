@@ -17,4 +17,4 @@ obsink restore <path> --deleted
 
 - `history` lists the blob versions and note snapshots of a file.
 - `--version` restores one of them.
-- `--deleted` restores a deleted file. When several deleted files have the same path, the command lists their IDs and stops.
+- `--deleted` restores a deleted file. Run it from inside the synced folder, or give a path inside it. When several deleted files have the same path, the command lists their IDs and stops.

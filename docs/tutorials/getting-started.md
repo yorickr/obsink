@@ -2,7 +2,7 @@
 
 You start a server, pair the plugin, and see a first sync. It takes about 10 minutes.
 
-You need: [mise](https://mise.jdx.dev), Obsidian, and a vault.
+You need: [mise](https://mise.jdx.dev), Docker, Obsidian, and a vault.
 
 ## 1. Start the server
 

@@ -6,8 +6,8 @@ key="X-API-Key: dev-only-pocket-id-static-api-key"
 json="Content-Type: application/json"
 out="$(dirname "$0")/oidc.env"
 
-if ! curl -sf -H "$key" "$base/api/oidc/clients/obsink" >/dev/null; then
-  curl -sf -X POST -H "$key" -H "$json" "$base/api/oidc/clients" -d '{
+if ! curl -sf -H "$key" "$base/api/admin/clients/obsink" >/dev/null; then
+  curl -sf -X POST -H "$key" -H "$json" "$base/api/admin/clients" -d '{
     "id": "obsink",
     "name": "obsink dev",
     "callbackURLs": ["obsidian://obsink/oauth", "http://127.0.0.1:*/callback"],
@@ -16,9 +16,9 @@ if ! curl -sf -H "$key" "$base/api/oidc/clients/obsink" >/dev/null; then
   }' >/dev/null
 fi
 
-user=$(curl -sf -H "$key" "$base/api/users?search=dev" | jq -r '.data[] | select(.username == "dev") | .id')
+user=$(curl -sf -H "$key" "$base/api/admin/users?search=dev" | jq -r '.data[] | select(.username == "dev") | .id')
 if [ -z "$user" ]; then
-  user=$(curl -sf -X POST -H "$key" -H "$json" "$base/api/users" -d '{
+  user=$(curl -sf -X POST -H "$key" -H "$json" "$base/api/admin/users" -d '{
     "username": "dev",
     "email": "dev@example.com",
     "firstName": "Dev",
@@ -30,5 +30,5 @@ fi
 
 echo "OBSINK_OIDC_ALLOWED_SUBS=$user" > "$out"
 
-token=$(curl -sf -X POST -H "$key" -H "$json" "$base/api/users/$user/one-time-access-token" -d '{"ttl":"1h"}' | jq -r .token)
+token=$(curl -sf -X POST -H "$key" -H "$json" "$base/api/admin/users/$user/one-time-access-token" -d '{"ttl":"1h"}' | jq -r .token)
 echo "Pocket ID login for user dev (valid 1 hour): $base/lc/$token"
