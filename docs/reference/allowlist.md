@@ -1,6 +1,6 @@
 # Allowlist
 
-The `allowlist` key of the [synced settings](configuration.md#synced-settings) lists the path patterns of the files that sync. A file that is not on the list stays on the disk and on the server, and gets no changes. `obsink-settings.json` always syncs. `.obsinkignore` of the CLI applies on top of the list.
+The `allowlist` key of the [synced settings](configuration.md#synced-settings) lists the path patterns of the files that sync. A file that is not on the list stays on the disk only, and gets no changes. It is never sent to the server. `obsink-settings.json` always syncs. `.obsinkignore` of the CLI applies on top of the list.
 
 ## Default
 

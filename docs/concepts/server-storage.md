@@ -12,6 +12,37 @@
 
 A committed write survives a crash. The server writes a blob completely to the disk before it answers the upload.
 
+## Snapshots and versions
+
+- A snapshot covers the updates of a doc up to one sequence number. When the server stores a snapshot, it deletes the updates that the snapshot covers.
+- The server keeps only the newest snapshots of each doc. The number is set with `OBSINK_SNAPSHOT_RETENTION`, which is 20 by default. See the [configuration](../reference/configuration.md).
+- A device can list the snapshots of a doc. The list gives the sequence number, the time and the size of each one. It can then get one snapshot.
+
+```mermaid
+sequenceDiagram
+  participant D as device
+  participant S as server
+  D->>S: snapshot of a doc up to a sequence number
+  alt sequence number is not valid or beyond the log
+    S-->>D: error
+  else not newer than the newest snapshot
+    S-->>D: ack, nothing stored
+  else newer
+    S->>S: store the snapshot
+    S->>S: delete the updates up to that sequence number
+    S->>S: keep only the newest snapshots
+    S-->>D: ack
+  end
+  D->>S: list the snapshots of a doc
+  S-->>D: list with sequence number, time and size
+  D->>S: get the snapshot at a sequence number
+  alt snapshot exists
+    S-->>D: snapshot data
+  else no such snapshot
+    S-->>D: error
+  end
+```
+
 ## Paths
 
 The server sees no paths. Each index entry has an encrypted record with the path, and a path key. The path key is a keyed hash of the path in a normal form (lowercase, Unicode NFC). The server keeps the path key unique among live files. This gives the same case-insensitive path rule on Windows, macOS and Linux. The server does not learn any name.

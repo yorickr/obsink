@@ -1,6 +1,6 @@
 # Conflicts
 
-**Summary:** Text merges without conflicts. A conflict copy is made only when two files cannot merge: the same new path on two devices, or an attachment that changed on two devices.
+**Summary:** Text merges without conflicts. A conflict copy is made only when two files cannot merge. This happens when a note or canvas with different content gets the same new path on two devices, when an attachment changed on two devices, when a locally edited file changes between document and attachment, when two names differ only in case, or when a disk copy differs from a synced file and the device does not know the synced hash.
 
 ## Same path, two files
 
@@ -9,15 +9,15 @@ Two devices create the same path while apart. The files have different file IDs,
 - Note or canvas with the same content: the device adopts the other file. No copy.
 - Note or canvas, and the other file has no content yet: the device keeps its file and waits. After 30 seconds without content, the files count as different.
 - Note or canvas with different content: both files stay. The local file becomes `name (conflict <device>).md`. The clash is a pending conflict.
-- Data and config files: the device adopts the other file and merges its keys in. For the same key the local value wins. For `obsink-plugins.json`, the IDs of both lists stay.
-- Blobs: the device adopts the local file when it was never uploaded. Else both stay, with no pending conflict.
+- Data and config files: the device merges the keys of the other file into its own. For the same key the local value wins. No copy is made. For `obsink-plugins.json`, the IDs of both lists stay.
+- Blobs: when this device never uploaded its file, the other file replaces it. Else both stay, with no pending conflict.
 - Same file ID: the merge applies. No conflict.
 
 A device that has a file at a synced path but never synced it (for example a new device) keeps the server content. When the content differs, the local file becomes a conflict copy.
 
 ## Attachments
 
-- An attachment that changed on this device and on another device while apart: the local file becomes `name (conflict <device>).ext`, and the remote file takes the original path. The dialog shows device, time and size.
+- An attachment that changed on this device and on another device while apart: the local file becomes `name (conflict <device>).ext`, and the remote file takes the original path. The dialog shows the device, time and size of the local copy. The remote device is not shown.
 - An attachment that was renamed here and changed there combines: new name and new content, with no copy.
 - A local edit while a newer remote version waits does not upload over the remote version.
 
@@ -27,7 +27,8 @@ Why a conflict copy: see [decision 5](../adr/0005-attachments-make-conflict-copi
 
 In the dialog, "mine" is the conflict copy. "Theirs" is the file at the original path.
 
-- Keep mine: the original is deleted, and the copy is renamed to the original path.
+- Keep mine, note or canvas: the file at the original path is deleted, and the copy is renamed to the original path.
+- Keep mine, attachment, in Obsidian: the bytes of the copy replace the file at the original path. That file keeps its file ID. The copy is deleted. The CLI deletes the file at the original path and renames the copy.
 - Keep theirs: the copy is deleted.
 - Keep both: both files stay and the entry ends.
 

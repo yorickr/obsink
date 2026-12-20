@@ -110,14 +110,55 @@ sequenceDiagram
 
 1. The device checks that it has a device login, the key and the server URL.
 2. It loads its stored state.
-3. It gets a session and opens the connection. It sends the session.
-4. If the session is bad, or no login message arrives in 10 seconds, the server closes the connection. The device gets a new session and retries, with a wait of 500 ms up to 30 s. After 3 closes before ready, the status is "error".
-5. The server answers "ready" with the revision and the epoch. The device sends a ping every 20 seconds. The connection is dead after 50 seconds without an answer.
-6. The device starts a resync.
+3. It gets a session, opens the connection and sends the session as the first message.
+4. If the session is bad, or the first message does not arrive in 10 seconds, the server closes the connection. The device gets a new session and retries, with a wait of 500 ms up to 30 s. After 3 closes before ready, the status is "error".
+5. The server answers "ready" with the revision and the epoch. The device starts a resync.
+
+### Connection lifecycle
+
+```mermaid
+sequenceDiagram
+    participant D as device
+    participant S as server
+    D->>S: open the connection
+    D->>S: first message with the session
+    alt first message is not valid, session is bad, or nothing arrives in 10 s
+        S-->>D: close
+    else session is valid
+        S-->>D: ready with revision and epoch
+        loop every 20 s
+            D->>S: ping
+            S-->>D: pong
+        end
+        Note over D: no message from the server for 50 s: device closes the connection
+        Note over D,S: about 60 s before the session ends
+        D->>S: HTTP log in, get a new session
+        D->>S: send the new session
+        alt new session is valid for this device and method
+            S-->>D: new expiry
+        else not valid
+            S-->>D: close
+        end
+        alt a frame is larger than the limit
+            S-->>D: close
+        else events for the device fill the queue, or the event feed lags
+            S-->>D: close
+        else the session has expired
+            S-->>D: close
+        else the device was revoked (seen at the next message)
+            S-->>D: close
+        end
+    end
+```
+
+- The device sends a ping every 20 seconds. The server answers each ping.
+- The frame limit and the event queue limit are in the [configuration](../reference/configuration.md).
 
 ## 4. Renew the session
 
-About 60 seconds before the session ends, the device logs in again and sends the new session on the open connection. If the device and the method are the same and the session is valid, the connection stays open with no resync. Otherwise the server closes it. The server also closes the connection when a session ends without renewal, or when the device is revoked.
+About 60 seconds before the session ends, the device logs in again over HTTP and gets a new session. It then sends the new session on the open connection. The server answers with the new expiry. The connection stays open with no resync.
+
+The server closes the connection when the new session is not valid for the same device and login method. It also closes the connection when a session ends without renewal. A revoked device is found at its next message. The device sends a ping at least every 20 seconds, so the server finds the revoked device within that time.
 
 ## Resync
 

@@ -36,7 +36,7 @@ One server test (`docs::` in `server/tests/integration`) compares the server set
 
 Plugin and CLI tests start the real server and CLI binaries. The mock OIDC issuer is an example program of the server (`cargo build --examples`). It serves all three parts.
 
-The plugin tests need the server binary, the CLI binary and the mock issuer. If one is missing, the tests build all of them together. Set `OBSINK_SERVER_BIN` to use another server binary (default `target/debug/obsink-server`). The CLI interop test needs the CLI binary. It runs `cargo build -p obsink` in the repo root if `target/debug/obsink` is missing. Set `OBSINK_CLI_BIN` to use another binary (default `target/debug/obsink`).
+The plugin tests need the server binary, the CLI binary and the mock issuer. If one is missing, the test setup builds all of them together. Set `OBSINK_SERVER_BIN` to use another server binary (default `target/debug/obsink-server`). Set `OBSINK_CLI_BIN` to use another CLI binary (default `target/debug/obsink`).
 
 ### Regenerate the vectors
 
@@ -79,8 +79,8 @@ cd protocol && OBSINK_WRITE_VECTORS=1 cargo test --test ts_constants write_ts_co
    mise run cli unlock
    mise run cli sync ./vault
    ```
-   `login` prints a URL and a code. Open the URL in the browser where `dev` is logged in, and approve the code.
-4. Plugin: enter the server URL `http://127.0.0.1:8787` and press "Log in with localhost".
+   If the IdP supports the device grant, `login` prints a URL and a code. Open the URL in the browser where `dev` is logged in, and approve the code. Otherwise `login` opens a browser and waits for a callback on a local port.
+4. Plugin: enter the server URL `http://127.0.0.1:8787` and press "Log in with localhost:1411".
 5. Stop the backend: `mise run backend:down`. The Pocket ID data stays in the `pocket-id-data` volume.
 
 The server shares the network of Pocket ID, so the issuer URL `http://localhost:1411` is the same in the container and in the browser. Caddy cannot reach the server in this setup.

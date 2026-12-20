@@ -2,7 +2,7 @@
 
 ## With a pairing code
 
-1. On the server, get a code: `mise run backend:pair`.
+1. On the server, get a code: `mise run backend:pair`. On a server that does not run in Docker, use `obsink-server pairing-code`
 2. In the plugin settings of the new device, enter the server URL.
 3. Enter the code and press "Pair with code".
 4. Enter the passphrase of the vault and press "Unlock and start sync".
