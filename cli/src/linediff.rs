@@ -27,6 +27,11 @@ fn hunks<'a>(base: &[&str], side: &[&'a str], ours: bool) -> Vec<Hunk<'a>> {
         .collect()
 }
 
+/// An insertion at the start of a cluster that also starts there. Two insertions at one point conflict.
+fn is_same_point_insert(hunk: &Hunk, start: usize) -> bool {
+    hunk.start == hunk.end && hunk.start == start
+}
+
 /// Merges two line edits of the same base text. Where they overlap, `ours` stays.
 pub fn merge3(base: &str, ours: &str, theirs: &str) -> String {
     if ours == theirs || theirs == base {
@@ -45,7 +50,7 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> String {
     while first < all.len() {
         let (start, mut end) = (all[first].start, all[first].end);
         let mut last = first + 1;
-        while last < all.len() && all[last].start <= end {
+        while last < all.len() && (all[last].start < end || is_same_point_insert(&all[last], start)) {
             end = end.max(all[last].end);
             last += 1;
         }
@@ -86,6 +91,11 @@ mod tests {
             merge3(base, "one L\ntwo\nthree\n", "one R\ntwo\nthree R\n"),
             "one L\ntwo\nthree R\n"
         );
+    }
+
+    #[test]
+    fn two_insertions_at_one_point_keep_ours() {
+        assert_eq!(merge3("", "a\n", "b\n"), "a\n");
     }
 
     #[test]
