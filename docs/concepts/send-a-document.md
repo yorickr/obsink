@@ -36,16 +36,16 @@ sequenceDiagram
     participant E as device
     participant S as server
     participant O as other devices
-    E->>S: index_pull {after}
-    S-->>E: index {entries, rev}
-    E->>S: index_put {id, entry}
+    E->>S: ask for the entries after the last revision
+    S-->>E: entries and the new revision
+    E->>S: send the index entry
     alt path key used by another live file
         S-->>E: reject path_conflict
         E->>E: same content: adopt the other file. Different: conflict copy
     else ok
         S->>S: store the entry
-        S-->>O: index_entry {entry}
-        S-->>E: ack {rev}
+        S-->>O: the index entry
+        S-->>E: ack with the revision
         E->>E: push the doc
     end
 ```
@@ -89,7 +89,7 @@ sequenceDiagram
             S-->>E: 204
         end
     end
-    E->>S: index_put {id, entry with the blob hash}
+    E->>S: send the index entry with the blob hash
 ```
 
 The HEAD request returns 200 only when the server has the blob with the same length. Otherwise it returns 404.
@@ -102,7 +102,7 @@ Receive:
 2. It downloads the blob with GET /blob/{hash}, checks the hash, and decrypts it. The server returns 404 when it does not have the blob.
 3. It writes the file to the disk.
 
-To list the earlier versions of an attachment, the device sends `blob_versions {id, file}`. The server returns the list, newest first.
+To list the earlier versions of an attachment, the device asks the server for the blob versions of the file. The server returns the list, newest first.
 
 - A device downloads each blob of a path that it syncs. It skips other paths. It downloads plugin files only for plugins that run on it.
 - A file that is not on disk and has no blob state is downloaded. A file that is not on disk but has blob state was deleted on this device. The device marks the entry deleted and does not download it.
