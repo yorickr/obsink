@@ -49,12 +49,6 @@
       "rendered_base": "---\ntitle: New\nlist:\n  - 1\n  - 2\n---\nbody\n"
     },
     {
-      "name": "md-fm-invalid",
-      "update_base": "AQHq3IzC9PH3CwAEAQRib2R5Hi0tLQp0aXRsZTogW3VuY2xvc2VkCi0tLQpib2R5CgA=",
-      "update_edit": "AQHq3IzC9PH3Cx7E6tyMwvTx9wsc6tyMwvTx9wsdCCBjaGFuZ2VkAA==",
-      "rendered_base": "---\ntitle: [unclosed\n---\nbody changed\n"
-    },
-    {
       "name": "md-fm-comments",
       "update_base": "AQTVg+SshIOgBgAoAQJmbQV0aXRsZQF3BUhlbGxvKAECZm0EdGFncwF1AncBYXcBYggBB2ZtT3JkZXICdwV0aXRsZXcEdGFncwQBBGJvZHkFYm9keQoA",
       "update_edit": "AQHVg+SshIOgBgmo1YPkrISDoAYAAXcCSGkB1YPkrISDoAYBAAE=",

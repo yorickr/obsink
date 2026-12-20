@@ -223,6 +223,8 @@ export function noteFmBlock(doc: YDoc.Doc, currentBlock: string): string {
 function applyNote(doc: YDoc.Doc, noteText: string, origin: string): boolean {
   const noteSplit = splitNote(noteText);
 
+  if (!noteSplit.fm && FM_RE.test(noteText)) return false;
+
   doc.transact(() => {
     const frontMatter = doc.getMap<any>("fm");
 

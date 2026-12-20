@@ -106,19 +106,6 @@
    "sealed_snapshot_hex": "01a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b751aaf7a7bc7494db6fc86f96ed0d11e1bf8c87f42c29cdac513a05cafb5668b4a5d9f69ca739a884b18c6e0ddfd17f7faab42672c9b60e10686df834a83133ad863c782f79c2caf52ce337e4d0e674ece65175b6bdb489a1231244bf3b035aab"
   },
   {
-   "name": "md-fm-invalid",
-   "format": "md",
-   "base": "---\ntitle: [unclosed\n---\nbody\n",
-   "edited": "---\ntitle: [unclosed\n---\nbody changed\n",
-   "update_base": "AQGtuoW/DwAEAQRib2R5Hi0tLQp0aXRsZTogW3VuY2xvc2VkCi0tLQpib2R5CgA=",
-   "update_edit": "AQGtuoW/Dx7ErbqFvw8crbqFvw8dCCBjaGFuZ2VkAA==",
-   "update_full": "AQOtuoW/DwAEAQRib2R5HS0tLQp0aXRsZTogW3VuY2xvc2VkCi0tLQpib2R5hK26hb8PHAEKxK26hb8PHK26hb8PHQggY2hhbmdlZAA=",
-   "rendered_base": "---\ntitle: [unclosed\n---\nbody\n",
-   "rendered_edit_hint": "---\ntitle: [unclosed\n---\nbody changed\n",
-   "rendered_edit_nohint": "---\ntitle: [unclosed\n---\nbody changed\n",
-   "sealed_snapshot_hex": "01a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b751adfbfad62b9fdb6fc86f96ed0d11f9f0cece875268b8c2526d20e5e74c67bdcbdd90b6c863ada8b9886c6dca3ca1b12e7e2b13c9c1c8b5d3ef2156fbeeed4d4b3112222dc8d6f827f356ecb9d0b12eab8a2dc7ccb0390ce833a0c7e3"
-  },
-  {
    "name": "md-fm-comments",
    "format": "md",
    "base": "---\ntitle: Hello   # keep me\n# tags below\ntags: [a, b]\n---\nbody\n",

@@ -22,7 +22,7 @@ Find the status bar text or the problem. Do the fix.
 
 - A file does not sync: check the [allowlist](../reference/allowlist.md).
 - A file above the large file limit syncs as a blob and has no character merge. See [Limits](../reference/limits.md).
-- A JSON, canvas or config file that does not parse is not synced until it is valid.
+- A note whose frontmatter does not parse, and a JSON, canvas or config file that does not parse, is not synced until it is valid.
 - A file named `name (conflict <device>).ext` is a conflict copy. See [Conflicts](../concepts/conflicts.md).
 - A file was deleted by mistake: see [Restore a file](restore-a-file.md).
 

@@ -119,12 +119,12 @@ describe("frontmatter map", () => {
     expect(renderFile(d, Format.Markdown, base)).toBe("body\n");
   });
 
-  it("treats invalid yaml as body text", () => {
+  it("does not apply a note with invalid yaml", () => {
     const bad = "---\na: [unclosed\n---\ntext";
     expect(splitNote(bad).fm).toBeNull();
     const d = new Y.Doc();
-    applyFile(d, Format.Markdown, bad);
-    expect(renderFile(d, Format.Markdown, bad)).toBe(bad);
+    expect(applyFile(d, Format.Markdown, bad)).toBe(false);
+    expect(d.getText("body").toString()).toBe("");
   });
 });
 
@@ -256,5 +256,38 @@ describe("same value", () => {
   it("jsonEqual ignores key order, not array order", () => {
     expect(jsonEqual({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBe(true);
     expect(jsonEqual([1, 2], [2, 1])).toBe(false);
+  });
+});
+
+describe("invalid frontmatter", () => {
+  function fork(src: Y.Doc): Y.Doc {
+    const d = new Y.Doc();
+    Y.applyUpdate(d, Y.encodeStateAsUpdate(src));
+    return d;
+  }
+
+  function sync(a: Y.Doc, b: Y.Doc): void {
+    const ua = Y.encodeStateAsUpdate(a, Y.encodeStateVector(b));
+    const ub = Y.encodeStateAsUpdate(b, Y.encodeStateVector(a));
+    Y.applyUpdate(b, ua, REMOTE);
+    Y.applyUpdate(a, ub, REMOTE);
+  }
+
+  it("keeps the synced keys when a device saves invalid frontmatter", () => {
+    const base = new Y.Doc();
+    applyFile(base, Format.Markdown, "---\nstatus: draft\ntags: [a]\n---\nbody\n");
+    const a = fork(base);
+    const b = fork(base);
+    expect(applyFile(b, Format.Markdown, "---\nstatus: draft\ntags: [x\n---\nbody\n")).toBe(false);
+    sync(a, b);
+    expect(mapToObject(a.getMap("fm")).status).toBe("draft");
+  });
+
+  it("applies the note again once the frontmatter parses", () => {
+    const doc = new Y.Doc();
+    applyFile(doc, Format.Markdown, "---\nstatus: draft\ntags: [a]\n---\nbody\n");
+    applyFile(doc, Format.Markdown, "---\nstatus: draft\ntags: [x\n---\nbody\n");
+    expect(applyFile(doc, Format.Markdown, "---\nstatus: done\n---\nbody\n")).toBe(true);
+    expect(mapToObject(doc.getMap("fm"))).toEqual({ status: "done" });
   });
 });

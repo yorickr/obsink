@@ -2,8 +2,7 @@
 
 - Mobile cannot sync in the background. Sync runs while Obsidian is in the foreground. On resume the plugin reconnects and catches up.
 - YAML frontmatter comments and layout stay in the local file for keys that did not change. A comment does not reach other devices. A changed key is rewritten. Spacing before an inline comment is normalised.
-- Frontmatter with invalid YAML counts as body text until it is valid.
-- A JSON, canvas or config file that does not parse is not synced until it is valid. The plugin shows one error in the activity log. The CLI writes one warning each time a file turns invalid.
+- A note whose frontmatter does not parse, and a JSON, canvas or config file that does not parse, is not synced until it is valid. The plugin shows one error in the activity log. The CLI writes one warning each time a file turns invalid.
 - Frontmatter and JSON lists (except root lists of strings) are one value. Two devices that change the same list at once keep one of the two.
 - Canvas node stacking order follows the order of the last file on each device. New nodes sort by ID.
 - Updates to a note with an open editor are not read from disk. The editor is the source. The disk copy follows when Obsidian saves.

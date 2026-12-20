@@ -2281,14 +2281,15 @@ export class SyncEngine {
     await this.putIndex(fileRecord);
   }
 
-  /** Puts the content of a new local file into its doc, or uploads the blob. Returns false when the upload failed. */
+  /** Puts the content of a new local file into its doc, or uploads the blob. Returns false when the upload failed or the note does not parse. */
   private async loadNewContent(fileRecord: FileRec, path: string, format: Format | null): Promise<boolean> {
     if (!isDocType(fileRecord.type)) return this.blobs.uploadBlob(fileRecord);
 
     const raw = await this.o.fs.read(path);
     const docState = await this.loadDoc(fileRecord.file);
 
-    applyFile(docState.ydoc, format!, raw, LOCAL);
+    if (!applyFile(docState.ydoc, format!, raw, LOCAL)) return false;
+
     this.setContent(fileRecord.file, raw);
     const fileStat = await this.o.fs.stat(path);
 
