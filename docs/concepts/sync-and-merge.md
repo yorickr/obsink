@@ -4,9 +4,9 @@
 
 ## Reconnect, live updates and compaction
 
-- On reconnect, a device pulls from its cursor. It then pushes all changes that the server did not confirm. Updates are safe to repeat.
+- On reconnect, a device pulls the file index first. It then pushes all changes that the server did not confirm. Last, it pulls each doc from its cursor. The cursor is the last sequence number that the device has for the doc. Updates are safe to repeat.
 - The server sends each accepted update to all other connected devices.
-- Compaction: a device uploads an encrypted snapshot. The server then deletes the updates that the snapshot covers.
+- Compaction: a device uploads an encrypted snapshot. The server then deletes the updates that the snapshot covers. See [Server storage](server-storage.md).
 - A device makes a snapshot after 200 updates, or after 10 updates when the last snapshot is 10 minutes old.
 - A send that fails is tried again at the next connection. `obsink sync --once` then ends with exit code 1.
 
@@ -14,29 +14,60 @@
 sequenceDiagram
   participant A as device A
   participant S as server
-  participant B as device B
   Note over A,S: reconnect
-  A->>S: pull from cursor
-  S-->>A: updates after cursor
-  A->>S: push unconfirmed changes
-  S-->>B: broadcast of the accepted update
-  Note over A,S: compaction
-  A->>S: encrypted snapshot
-  S->>S: delete the covered updates
+  A->>S: pull the file index
+  S-->>A: index entries
+  A->>S: push changes that the server did not confirm
+  A->>S: pull each doc from its cursor
+  S-->>A: missing snapshots and updates
+```
+
+## Pull and push of one doc
+
+A pull sends the newest snapshot only when it is newer than the cursor. Then it sends each update after the snapshot. When no snapshot is sent, it sends each update after the cursor. The last message gives the newest sequence number of the doc.
+
+A push stores the update on the server. The server sends it to the other connected devices. It then confirms the update to the sender with the sequence number.
+
+```mermaid
+sequenceDiagram
+  participant A as device A
+  participant S as server
+  participant B as device B
+  Note over A,S: pull one doc
+  A->>S: pull, after the cursor
+  opt cursor is before the newest snapshot
+    S-->>A: newest snapshot
+  end
+  loop each update after the snapshot or the cursor
+    S-->>A: update
+  end
+  S-->>A: synced, with the newest sequence number
+  Note over A,S: push one change
+  A->>S: push update
+  S->>S: store update with the next sequence number
+  S-->>B: update
+  S-->>A: ack with the sequence number
 ```
 
 ## Sessions
 
-About 60 seconds before a session ends, the device logs in again and sends the new session on the open connection. The connection stays open.
+About 60 seconds before a session ends, the device logs in again over HTTP and gets a new session. It then sends the new session on the open connection. The server answers with the new expiry. The connection stays open with no resync.
+
+If the new session is not valid for the same device and login method, the server closes the connection. See [Login](login.md).
 
 ```mermaid
 sequenceDiagram
   participant C as device
   participant S as server
   Note over C,S: connection open
-  C->>S: log in again (about 60 s before the end)
-  S-->>C: new session
+  C->>S: HTTP log in (about 60 s before the end)
+  S-->>C: new session and expiry
   C->>S: send new session on the open connection
+  alt valid for this device and login method
+    S-->>C: new expiry
+  else not valid
+    S-->>C: close the connection
+  end
 ```
 
 ## File types and merge rules

@@ -23,25 +23,32 @@ flowchart TD
 
 ## New note
 
+The device makes a random file ID and a path key, and makes the doc from the text. It then sends an index entry with the path key and the encrypted path record. The index diagram below shows the server side.
+
+The server sees no path. It sees only the path key and the encrypted record.
+
+## Index sync
+
+On connect, the device asks for the index entries after its last revision. When the device creates a file, it sends the new entry to the server.
+
 ```mermaid
 sequenceDiagram
     participant E as device
     participant S as server
     participant O as other devices
-    E->>E: random file ID, path key
-    E->>E: make the doc from the text
-    E->>S: index entry {ID, type, path key, encrypted path record}
-    alt path key used by a live file
+    E->>S: index_pull {after}
+    S-->>E: index {entries, rev}
+    E->>S: index_put {id, entry}
+    alt path key used by another live file
         S-->>E: reject path_conflict
         E->>E: same content: adopt the other file. Different: conflict copy
     else ok
-        S-->>O: index entry
-        S-->>E: ack with revision
+        S->>S: store the entry
+        S-->>O: index_entry {entry}
+        S-->>E: ack {rev}
         E->>E: push the doc
     end
 ```
-
-The server sees no path. It sees only the path key and the encrypted record.
 
 ## Push
 
@@ -62,7 +69,7 @@ A device pushes only when it is connected and the index entry is confirmed.
 
 ## Offline
 
-The update stays in the local state. At the next connect, the device sends all unconfirmed changes in one push. A repeated push is safe.
+The update stays in the local state. At the next connect, the device sends one push for each doc with unconfirmed changes. A repeated push is safe.
 
 ## Attachments
 
@@ -71,21 +78,31 @@ sequenceDiagram
     participant E as device
     participant S as server
     E->>E: encrypt the file, hash the ciphertext
-    E->>S: does the blob exist?
-    alt no
-        E->>S: upload the blob
-        S->>S: hash of the body equals the name? else 400
+    E->>S: HEAD /blob/{hash}
+    alt 404: the server does not have the blob
+        E->>S: PUT /blob/{hash} with the bytes
+        alt body over 256 MiB
+            S-->>E: 413
+        else bad hash, or SHA-256 of the body differs from the hash
+            S-->>E: 400
+        else stored
+            S-->>E: 204
+        end
     end
-    E->>S: index entry with the blob hash
+    E->>S: index_put {id, entry with the blob hash}
 ```
+
+The HEAD request returns 200 only when the server has the blob with the same length. Otherwise it returns 404.
 
 A failed upload is sent again at the next resync.
 
 Receive:
 
 1. The device gets an index entry with a blob hash.
-2. It downloads the blob, checks the hash, and decrypts it.
+2. It downloads the blob with GET /blob/{hash}, checks the hash, and decrypts it. The server returns 404 when it does not have the blob.
 3. It writes the file to the disk.
+
+To list the earlier versions of an attachment, the device sends `blob_versions {id, file}`. The server returns the list, newest first.
 
 - A device downloads each blob of a path that it syncs. It skips other paths. It downloads plugin files only for plugins that run on it.
 - A file that is not on disk and has no blob state is downloaded. A file that is not on disk but has blob state was deleted on this device. The device marks the entry deleted and does not download it.

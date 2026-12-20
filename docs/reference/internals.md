@@ -5,7 +5,7 @@ Exact details for contributors. For the concepts, see the [overview](../concepts
 ## Server database
 
 - SQLite in WAL mode with `synchronous=FULL`.
-- Tables: the per-doc update log (`doc_id`, `seq`, update bytes, time), snapshots, the file index, devices, `blobs`, `blob_history` (`file`, `rev`, `blob`, `meta`, `created`) and `vault` (salt, KDF parameters, key check value, epoch).
+- Tables: the per-doc update log (`doc_id`, `seq`, update bytes, time), snapshots, the file index (`files`), `docseq` (the per-doc sequence counter), `devices` (with a `revoked` column), `pairing` (the hash and expiry of each pairing code), `blobs` (`hash`, `size`, `created`, `unref_since`), `blob_history` (`file`, `rev`, `blob`, `meta`, `created`), `audit` (`id`, `time`, `device`, `kind`, `doc`, `seq`, `size`, `payload`) and `vault`, a key/value table (`k`, `v`) with the rows `salt`, `kdf`, `key_check` and `epoch`.
 - A blob upload writes a temp file, syncs it, renames it, and syncs the blob folder before the answer.
 - A blob check answers `200` only when the file length equals the recorded size. An upload writes the file again when the length differs.
 - Blob cleanup and blob upload take the same lock. Cleanup removes the file first, then the `blobs` row. A row in `blob_history` goes away with its blob.

@@ -8,7 +8,7 @@ All server settings are environment variables.
 |---|---|---|
 | `OBSINK_BIND` | `127.0.0.1:8787` | listen address |
 | `OBSINK_DATA` | `./data` | holds `sync.db` and `blobs/` |
-| `OBSINK_BLOB_RETENTION_DAYS` | `30` | age at which garbage collection deletes an unreferenced blob. It never deletes a blob younger than 1 hour |
+| `OBSINK_BLOB_RETENTION_DAYS` | `30` | time after which garbage collection deletes a blob that no file uses. The time counts from when the blob became unreferenced, not from the upload. A blob uploaded less than 1 hour ago is never deleted |
 | `OBSINK_GC_INTERVAL_SECS` | `3600` | time between garbage collection runs |
 | `OBSINK_SNAPSHOT_RETENTION` | `20` | snapshots kept per doc |
 | `OBSINK_AUDIT_RETENTION_DAYS` | `7` | age at which an audit log row is deleted |
@@ -62,6 +62,6 @@ One invalid key makes the whole file invalid. The device then keeps the last val
 
 ## Status bar
 
-connected, syncing, syncing N files, N unsynced, synced HH:MM, N files failed, paused, offline, or error. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings. "error: stopped: mass delete" means that you refused a mass delete.
+connected, syncing, syncing N files, N unsynced, synced HH:MM, N files failed, paused, offline, error, or error: authentication failed. "error: log in again" means the IdP refused the refresh token. Press the login button in the settings. "error: authentication failed" means the server refused the login. The device does not retry by itself. "error: stopped: mass delete" means that you refused a mass delete.
 
 For a note or attachment that fails, press "Try again" in "Resolve sync conflicts". For a name that Obsidian refuses, press "Rename". It renames the file on all devices.
