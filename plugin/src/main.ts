@@ -1,6 +1,7 @@
 import {
   MarkdownView,
   Notice,
+  FileSystemAdapter,
   Platform,
   Plugin,
   PluginSettingTab,
@@ -37,7 +38,7 @@ import {
   type OidcClient,
   type PkceRequest,
 } from "./auth";
-import { KV } from "./store";
+import { KV, migrateStores } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
@@ -51,7 +52,7 @@ import {
 } from "./settings";
 import { LARGE_FILE_LIMIT_MIB_DEFAULT } from "./protocol-constants";
 import { ObsidianInternals } from "./obsidian-internals";
-import { AUTH_KEY, dbName } from "./keys";
+import { AUTH_KEY, dbName, folderNamespace } from "./keys";
 import { fromHex, toHex } from "./util";
 
 const RENDER_EVERY_MS = 1000;
@@ -109,6 +110,7 @@ export default class LiveVaultSync extends Plugin {
   settings: Settings = { ...DEFAULTS };
   engine: SyncEngine | null = null;
   private store: KV | null = null;
+  private namespace = "";
   private statusEl: HTMLElement | null = null;
   private status: Status = "offline";
   private statusReason: StatusReason | undefined;
@@ -184,6 +186,7 @@ export default class LiveVaultSync extends Plugin {
     await this.loadSettings();
 
     await this.ensureDefaults();
+    await this.setNamespace();
 
     this.reloader = new PluginReloader(
       this.internals,
@@ -269,8 +272,19 @@ export default class LiveVaultSync extends Plugin {
     return handle ? fromHex(handle) : null;
   }
 
+  private async setNamespace(): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    const old = this.settings.vaultId;
+
+    this.namespace = await folderNamespace(
+      old,
+      adapter instanceof FileSystemAdapter ? adapter.getBasePath() : undefined,
+    );
+    await migrateStores(old, this.namespace);
+  }
+
   private keyStore(): Promise<KV> {
-    return KV.open(dbName(this.settings.vaultId));
+    return KV.open(dbName(this.namespace));
   }
 
   async loadAuthConfig(): Promise<AuthConfig> {
@@ -392,13 +406,14 @@ export default class LiveVaultSync extends Plugin {
         if (classify(file.path, opts)) await this.app.vault.trash(file, true);
     }
 
-    const old = this.settings.vaultId;
+    const old = this.namespace;
     const oldKv = await this.keyStore();
     const oldSigningKey = await oldKv.get<CryptoKey>(AUTH_KEY);
 
     oldKv.close();
     this.settings.vaultId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     await this.saveSettings();
+    await this.setNamespace();
 
     if (oldSigningKey) {
       const keyStore = await this.keyStore();
@@ -478,7 +493,7 @@ export default class LiveVaultSync extends Plugin {
 
     const codec = await SodiumCodec.create(master);
 
-    this.store = await KV.open(dbName(this.settings.vaultId));
+    this.store = await KV.open(dbName(this.namespace));
     this.engine = new SyncEngine({
       "fs": new ObsidianFS(this.app, this.internals),
       "kv": this.store,
@@ -488,7 +503,7 @@ export default class LiveVaultSync extends Plugin {
       auth,
       deviceName: this.settings.deviceName,
       appVersion: this.manifest.version,
-      vaultId: this.settings.vaultId,
+      vaultId: this.namespace,
       settings: () => this.classifyOptions(),
       vaultSettings: this.vaultSettings,
       massDelete: () => this.vaultSettings.current.massDelete,

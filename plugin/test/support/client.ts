@@ -1,4 +1,4 @@
-import { dbName } from "../../src/keys";
+import { dbName, folderNamespace } from "../../src/keys";
 import { execFileSync } from "node:child_process";
 import { format } from "node:util";
 import sodium from "libsodium-wrappers-sumo";
@@ -77,6 +77,7 @@ export async function makeMaster(): Promise<Uint8Array> {
 export interface ClientOptions {
   fs?: FakeFS;
   vaultId?: string;
+  folder?: string;
   auth?: Auth;
   syncPluginCode?: boolean;
   pluginOverrides?: Record<string, PluginOverride>;
@@ -213,7 +214,8 @@ export async function makeClient(
   const auth = o.auth ?? (await pair(server, name));
   const vaultId = o.vaultId ?? `t${Date.now()}-${++counter}-${name}`;
   const fs = o.fs ?? new FakeFS();
-  const kv = await KV.open(dbName(vaultId));
+  const namespace = await folderNamespace(vaultId, o.folder);
+  const kv = await KV.open(dbName(namespace));
   const codec = o.codec ?? (await SodiumCodec.create(master));
   const statuses: Status[] = [];
   const details: string[] = [];
@@ -231,7 +233,7 @@ export async function makeClient(
     baseUrl: server.url,
     auth,
     deviceName: name,
-    vaultId,
+    vaultId: namespace,
     settings: () => ({
       configDir,
       allowlist: vaultSettings.allowlist,
