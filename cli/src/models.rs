@@ -779,7 +779,7 @@ pub fn merge_data_edit(format: Format, base: &str, disk: &str, remote: &str) -> 
         let out = json_stringify(&remote_value, &indent_of(Some(disk)));
         return Some(if disk.ends_with('\n') { out + "\n" } else { out });
     }
-    Some(yaml_fresh(&remote_value))
+    Some(patch_yaml(Some(disk), remote_fields))
 }
 
 pub fn content_equal(format: Format, left_text: &str, right_text: &str) -> bool {
@@ -886,6 +886,14 @@ mod same_value_tests {
         .unwrap();
         let v: Value = serde_json::from_str(&m).unwrap();
         assert_eq!(v, serde_json::json!({"a": 5, "b": 2, "c": 3}));
+    }
+
+    #[test]
+    fn merge_data_edit_keeps_yaml_comments() {
+        let base = "a: 1\n";
+        let m = merge_data_edit(Format::Yaml, base, "# note\na: 1\nc: 3\n", "a: 5\n").unwrap();
+        assert!(m.contains("# note"));
+        assert!(m.contains("a: 5") && m.contains("c: 3"));
     }
 
     #[test]
