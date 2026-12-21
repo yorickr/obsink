@@ -101,6 +101,7 @@ For a path that does not sync, a device changes nothing on the disk and sends no
 - A remote change of an attachment does not overwrite a local edit. A conflict copy keeps the local edit. See [Conflicts](conflicts.md).
 - When Obsidian changes a note on the disk while a remote change arrives, the device merges by line. Edits to different lines both stay, also when the lines are next to each other. Where edits change the same line, it keeps the disk text.
 - A remote delete, rename or move also removes the folders that are empty after it.
+- The plugin stops the scan when it cannot read a folder in the config folder. No file is counted as deleted.
 
 ## Mass-delete guard
 
