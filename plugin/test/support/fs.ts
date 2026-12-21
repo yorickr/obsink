@@ -11,6 +11,7 @@ export class FakeFS implements VaultFS {
   } | null = null;
   writes: string[] = [];
   dirs = new Set<string>();
+  readonly folder = Math.random().toString(36).slice(2);
 
   attach(l: FakeFS["listener"]): void {
     this.listener = l;

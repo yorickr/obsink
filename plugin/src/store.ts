@@ -1,3 +1,5 @@
+import { dbName, META } from "./keys";
+
 // eslint-disable-next-line id-length
 export class KV {
   private constructor(private db: IDBDatabase) {}
@@ -59,4 +61,18 @@ export class KV {
   close(): void {
     this.db.close();
   }
+}
+
+/** The local namespace of a vault folder. The first folder that opens a vault ID owns its store. Another folder gets its own namespace. */
+export async function localNamespace(vaultId: string, folder: string | undefined): Promise<string> {
+  if (folder === undefined) return vaultId;
+
+  const store = await KV.open(dbName(vaultId));
+  const owner = await store.get<string>(META.FOLDER);
+
+  if (owner === undefined) await store.set(META.FOLDER, folder);
+
+  store.close();
+
+  return owner === undefined || owner === folder ? vaultId : `${vaultId}:${folder}`;
 }

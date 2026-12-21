@@ -1,6 +1,7 @@
 import {
   MarkdownView,
   Notice,
+  FileSystemAdapter,
   Platform,
   Plugin,
   PluginSettingTab,
@@ -37,7 +38,7 @@ import {
   type OidcClient,
   type PkceRequest,
 } from "./auth";
-import { KV } from "./store";
+import { KV, localNamespace } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
@@ -269,8 +270,12 @@ export default class LiveVaultSync extends Plugin {
     return handle ? fromHex(handle) : null;
   }
 
-  private keyStore(): Promise<KV> {
-    return KV.open(dbName(this.settings.vaultId));
+  private folder(): string | undefined {
+    return this.app.vault.adapter instanceof FileSystemAdapter ? this.app.vault.adapter.getBasePath() : undefined;
+  }
+
+  private async keyStore(): Promise<KV> {
+    return KV.open(dbName(await localNamespace(this.settings.vaultId, this.folder())));
   }
 
   async loadAuthConfig(): Promise<AuthConfig> {
@@ -393,6 +398,7 @@ export default class LiveVaultSync extends Plugin {
     }
 
     const old = this.settings.vaultId;
+    const oldNamespace = await localNamespace(old, this.folder());
     const oldKv = await this.keyStore();
     const oldSigningKey = await oldKv.get<CryptoKey>(AUTH_KEY);
 
@@ -408,7 +414,8 @@ export default class LiveVaultSync extends Plugin {
     }
 
     for (const db of await indexedDB.databases()) {
-      if (db.name === dbName(old) || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
+      if (db.name === dbName(oldNamespace) || db.name?.startsWith(`${oldNamespace}:doc:`))
+        indexedDB.deleteDatabase(db.name);
     }
 
     await this.startEngine();
@@ -478,7 +485,9 @@ export default class LiveVaultSync extends Plugin {
 
     const codec = await SodiumCodec.create(master);
 
-    this.store = await KV.open(dbName(this.settings.vaultId));
+    const namespace = await localNamespace(this.settings.vaultId, this.folder());
+
+    this.store = await KV.open(dbName(namespace));
     this.engine = new SyncEngine({
       "fs": new ObsidianFS(this.app, this.internals),
       "kv": this.store,
@@ -488,7 +497,7 @@ export default class LiveVaultSync extends Plugin {
       auth,
       deviceName: this.settings.deviceName,
       appVersion: this.manifest.version,
-      vaultId: this.settings.vaultId,
+      vaultId: namespace,
       settings: () => this.classifyOptions(),
       vaultSettings: this.vaultSettings,
       massDelete: () => this.vaultSettings.current.massDelete,

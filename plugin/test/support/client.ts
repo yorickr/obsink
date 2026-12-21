@@ -16,7 +16,7 @@ import {
   startCodeLogin,
   type Auth,
 } from "../../src/auth";
-import { KV } from "../../src/store";
+import { KV, localNamespace } from "../../src/store";
 import type { Codec } from "../../src/codec";
 import { DEFAULT_MASS_DELETE, VaultSettingsStore, type MassDeleteRule } from "../../src/settings";
 import { CONFIG_DIR, runsHere, type PluginOverride } from "../../src/classify";
@@ -213,7 +213,8 @@ export async function makeClient(
   const auth = o.auth ?? (await pair(server, name));
   const vaultId = o.vaultId ?? `t${Date.now()}-${++counter}-${name}`;
   const fs = o.fs ?? new FakeFS();
-  const kv = await KV.open(dbName(vaultId));
+  const namespace = await localNamespace(vaultId, fs.folder);
+  const kv = await KV.open(dbName(namespace));
   const codec = o.codec ?? (await SodiumCodec.create(master));
   const statuses: Status[] = [];
   const details: string[] = [];
@@ -231,7 +232,7 @@ export async function makeClient(
     baseUrl: server.url,
     auth,
     deviceName: name,
-    vaultId,
+    vaultId: namespace,
     settings: () => ({
       configDir,
       allowlist: vaultSettings.allowlist,

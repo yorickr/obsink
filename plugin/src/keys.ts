@@ -22,6 +22,7 @@ export const META = {
   ENROLLED_AT: "meta:enrolledAt",
   INDEX_REV: "meta:indexRev",
   EPOCH: "meta:epoch",
+  FOLDER: "meta:folder",
 } as const;
 
 export const AUTH_KEY = "auth:key";

@@ -21,7 +21,12 @@ describe("storage keys", () => {
       MANIFEST_VERSION: "mv:",
       PREV_REV: "prev:",
     });
-    expect(META).toEqual({ ENROLLED_AT: "meta:enrolledAt", INDEX_REV: "meta:indexRev", EPOCH: "meta:epoch" });
+    expect(META).toEqual({
+      ENROLLED_AT: "meta:enrolledAt",
+      INDEX_REV: "meta:indexRev",
+      EPOCH: "meta:epoch",
+      FOLDER: "meta:folder",
+    });
     expect(AUTH_KEY).toBe("auth:key");
     expect(dbName("v1")).toBe("obsink:v1");
     expect(unprefix("index:a", PREFIX.INDEX)).toBe("a");

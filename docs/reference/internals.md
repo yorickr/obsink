@@ -24,7 +24,7 @@ The saved index revision moves only past changes that the device applied: not pa
 
 ## Client state
 
-- Plugin: browser database (IndexedDB). It holds the doc state, the cursor, the state vector that the server confirmed, dirty docs, pending index entries, blob state, snapshot state, last hash, stat, conflicts, failures, and the base text of each note.
+- Plugin: browser database (IndexedDB). The first vault folder that uses a vault ID owns that database. Another vault folder with the same vault ID (for example, a copied plugin folder) gets its own database, so it does not read or delete the saved state of the first folder. It holds the doc state, the cursor, the state vector that the server confirmed, dirty docs, pending index entries, blob state, snapshot state, last hash, stat, conflicts, failures, and the base text of each note.
 - CLI: one SQLite database in WAL mode for each folder. Tables: `files` (ID, path, type, content hash, mtime, size, deleted), `docs` (Yjs state, `seq` cursor, acknowledged state vector), `meta` (index revision, schema version, device values, base texts), `pending` (operations that the server did not acknowledge), `dirs` (folders that the CLI made), `conflicts` and `old_copies`.
 - The plugin writes the cursor of a doc to its store only after the doc state write is complete. The in-memory cursor moves at once. The stored value always covers state that is on disk.
 - In the plugin, the update of one keystroke confirms the doc only when the edits before it are confirmed.
