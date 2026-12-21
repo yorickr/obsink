@@ -22,7 +22,7 @@ use crate::crypto::{Codec, Kind};
 use crate::fs::{Root, SharedRules, Stat, sha256_file};
 use crate::keys::{self, base_key};
 use crate::linediff::merge3;
-use crate::models::{Format, apply_file, content_equal, merge_data, merge_id_lists, render_file};
+use crate::models::{Format, apply_file, content_equal, merge_data, merge_data_edit, merge_id_lists, render_file};
 use crate::paths::{base_of, compile_allowlist, dir_of, ext_of, fold_path, normalize_path};
 use crate::settings::{SettingsState, detect_config_dir, is_settings_path, settings_on_disk};
 use crate::store::{DocRow, FileRow, Store};
@@ -2699,7 +2699,7 @@ impl Engine {
         Ok(Pass::Done)
     }
 
-    /// The disk edit of a note, plus what the doc got since the file was last written or read.
+    /// The disk edit of a note or data file, plus what the doc got since the file was last written or read.
     fn with_remote_changes(&self, id: &str, file_record: &Rec, format: Format, disk: &str) -> Result<String> {
         let base = self
             .store
@@ -2712,12 +2712,17 @@ impl Engine {
         if content_equal(format, &remote, &base) {
             return Ok(disk.to_string());
         }
+        if matches!(format, Format::Json | Format::Yaml) {
+            return Ok(merge_data_edit(format, &base, disk, &remote).unwrap_or_else(|| disk.to_string()));
+        }
         Ok(merge3(&base, disk, &remote))
     }
 
     /// Keeps the text that the file and the doc last agreed on.
     fn save_base(&self, id: &str, content: &str) -> Result<()> {
-        if self.files.get(id).is_some_and(|record| record.ftype == FileType::Note) {
+        if self.files.get(id).is_some_and(|record| {
+            record.ftype == FileType::Note || matches!(record.format, Some(Format::Json | Format::Yaml))
+        }) {
             self.store.meta_set(&base_key(id), content)?;
         }
         Ok(())
