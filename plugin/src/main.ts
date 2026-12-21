@@ -38,7 +38,7 @@ import {
   type OidcClient,
   type PkceRequest,
 } from "./auth";
-import { KV, migrateStores } from "./store";
+import { KV, deleteDb, migrateStores } from "./store";
 import { ObsidianFS, obsidianHttp } from "./obsidian-fs";
 import { bindingHost, editorHost, isNestedEditor } from "./editor";
 import { PLUGIN_ID, classify, runsHere, type ClassifyOptions, type PluginOverride } from "./classify";
@@ -423,7 +423,7 @@ export default class LiveVaultSync extends Plugin {
     }
 
     for (const db of await indexedDB.databases()) {
-      if (db.name === dbName(old) || db.name?.startsWith(`${old}:doc:`)) indexedDB.deleteDatabase(db.name);
+      if (db.name === dbName(old) || db.name?.startsWith(`${old}:doc:`)) await deleteDb(db.name);
     }
 
     await this.startEngine();

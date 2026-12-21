@@ -70,7 +70,7 @@ function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-function deleteDb(name: string): Promise<void> {
+export function deleteDb(name: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.deleteDatabase(name);
 
@@ -82,13 +82,7 @@ function deleteDb(name: string): Promise<void> {
 
 /** Copies a database: same version, object stores, key paths, keys and values. */
 async function copyDb(from: string, to: string): Promise<void> {
-  const open = new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(from);
-
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-  const src = await open;
+  const src = await idbRequest(indexedDB.open(from));
 
   try {
     const dst = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -142,7 +136,7 @@ export async function migrateStores(oldNs: string, newNs: string): Promise<void>
   const names = (await indexedDB.databases()).map((db) => db.name ?? "");
   const oldKv = dbName(oldNs);
   const newKv = dbName(newNs);
-  const old = names.filter((name) => name === oldKv || name.startsWith(`${oldNs}:doc:`));
+  const docs = names.filter((name) => name.startsWith(`${oldNs}:doc:`));
   let migrated = false;
 
   if (names.includes(newKv)) {
@@ -155,7 +149,7 @@ export async function migrateStores(oldNs: string, newNs: string): Promise<void>
   if (!migrated) {
     if (!names.includes(oldKv)) return;
 
-    for (const name of old.filter((file) => file !== oldKv)) await copyDb(name, `${newNs}${name.slice(oldNs.length)}`);
+    for (const name of docs) await copyDb(name, `${newNs}${name.slice(oldNs.length)}`);
 
     await copyDb(oldKv, newKv);
 
@@ -165,5 +159,5 @@ export async function migrateStores(oldNs: string, newNs: string): Promise<void>
     store.close();
   }
 
-  for (const name of old.sort((first) => (first === oldKv ? -1 : 0))) await deleteDb(name);
+  for (const name of [oldKv, ...docs]) await deleteDb(name);
 }

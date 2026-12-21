@@ -1,3 +1,5 @@
+import { toHex } from "./util";
+
 /** The key prefixes of the per-file entries in the local store. */
 export const PREFIX = {
   INDEX: "index:",
@@ -37,7 +39,7 @@ export async function folderNamespace(vaultId: string, basePath: string | undefi
 
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(basePath)));
 
-  return `${vaultId}-${Array.from(digest.slice(0, 8), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  return `${vaultId}-${toHex(digest.slice(0, 8))}`;
 }
 
 export function unprefix(storeKey: string, prefix: string): string {
