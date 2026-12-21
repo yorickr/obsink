@@ -2087,7 +2087,10 @@ export class SyncEngine {
 
     for (const fileRecord of waiting) this.localDeletes.delete(fileRecord.file);
 
-    for (const fileRecord of synced) await this.lock(fileRecord.file, () => this.localDeleted(fileRecord));
+    for (const fileRecord of synced)
+      await this.lock(fileRecord.file, async () => {
+        if (!(await this.o.fs.stat(fileRecord.path))) await this.localDeleted(fileRecord);
+      });
   }
 
   /** True for a file whose local delete does not reach the other devices: a path that does not sync here, or a
@@ -2587,10 +2590,11 @@ export class SyncEngine {
       return;
 
     for (const fileRecord of missing) {
-      await this.lock(
-        fileRecord.file,
-        async () => void (this.skipExcluded(fileRecord) || (await this.localDeleted(fileRecord))),
-      );
+      await this.lock(fileRecord.file, async () => {
+        if (this.skipExcluded(fileRecord) || (await this.o.fs.stat(fileRecord.path))) return;
+
+        await this.localDeleted(fileRecord);
+      });
     }
   }
 
