@@ -2,7 +2,7 @@
 
 **Summary:** Each device keeps its own state: one doc per file, a cursor per doc, and a list of what the server did not confirm yet.
 
-- The plugin keeps its state in the browser database of Obsidian.
+- The plugin keeps its state in the browser database of Obsidian, one database for each vault folder. A vault folder that you move or rename starts with an empty state and pulls the whole vault again.
 - The CLI keeps its state in one database for each synced folder.
 - A device keeps for each doc: the doc state, the position in the server log (cursor), and what the server confirmed (acknowledged state).
 - A device keeps for each file: the ID, the path, the type, the last content hash and the sync status.
