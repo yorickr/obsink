@@ -1162,9 +1162,10 @@ export class SyncEngine {
 
     const docState = await this.loadDoc(doc);
 
-    docState.acked = EMPTY_SV;
-    this.state.doc(doc).dirty = true;
+    await this.state.setAcked(docState, EMPTY_SV);
+    await this.state.setDirty(doc, true);
     docState.sentVer = -1;
+    this.background("push " + this.pathOf(doc), this.pushDiff(docState));
   }
 
   private async reconcileAfterSync(doc: string, seq: number, was: boolean): Promise<void> {
