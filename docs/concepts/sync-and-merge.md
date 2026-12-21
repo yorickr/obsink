@@ -82,6 +82,7 @@ sequenceDiagram
 
 - A note, canvas or data file above the large file limit is a blob. The limit does not apply to config files.
 - A file keeps its type until its next local edit. At that edit the device classifies the file again. The file keeps its ID and history.
+- A disk edit of a JSON or YAML file changes only the keys that the edit changed since the file and the doc last agreed. A key that another device changed stays.
 - A note whose frontmatter does not parse, and a JSON, YAML, canvas or config file that does not parse, is not synced until it is valid. The device shows one warning when the file turns invalid.
 - The config folder is `.obsidian`, or the folder that you set in Obsidian. The CLI finds it from `obsink-settings.json`.
 - Only some config folder files sync. See [Config folder files](../reference/allowlist.md#config-folder-files).

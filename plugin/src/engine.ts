@@ -24,6 +24,7 @@ import {
   renderFile,
   contentEqual,
   mergeData,
+  mergeDataEdit,
   LOCAL,
   REMOTE,
   LOCAL_ORIGINS,
@@ -775,7 +776,7 @@ export class SyncEngine {
   private setContent(id: string, content: string): void {
     this.setLastHash(id, fastHash(content));
 
-    if (this.files.get(id)?.type === FileType.Note) this.state.setBase(id, content);
+    if (this.keepsBase(this.files.get(id))) this.state.setBase(id, content);
   }
 
   /** The disk edit of a note, plus what the doc got since the file was last written or read. */
@@ -785,13 +786,23 @@ export class SyncEngine {
     format: Format,
     disk: string,
   ): Promise<string> {
-    const base = fileRecord.type === FileType.Note ? await this.state.base(fileRecord.file) : undefined;
+    const base = this.keepsBase(fileRecord) ? await this.state.base(fileRecord.file) : undefined;
 
     if (base === undefined || fastHash(base) !== this.state.doc(fileRecord.file).lastHash) return disk;
 
     const remote = renderFile(docState.ydoc, format, base);
 
-    return contentEqual(format, remote, base) ? disk : mergeKeepingOurs(base, disk, remote);
+    if (contentEqual(format, remote, base)) return disk;
+
+    if (format === Format.Json || format === Format.Yaml) return mergeDataEdit(format, base, disk, remote) ?? disk;
+
+    return mergeKeepingOurs(base, disk, remote);
+  }
+
+  private keepsBase(fileRecord: { type: FileType; format: Format | null } | undefined): boolean {
+    return (
+      fileRecord?.type === FileType.Note || fileRecord?.format === Format.Json || fileRecord?.format === Format.Yaml
+    );
   }
 
   tag(path: string, content: string): void {

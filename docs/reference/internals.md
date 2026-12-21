@@ -70,3 +70,5 @@ Both clients hold a live delete and the index entries after it until half a seco
 ## Merge details for data files
 
 A key is written only when its value differs from the stored value (deep equality, key order ignored). Two devices that write the same value cause no change.
+
+A disk edit of a JSON or YAML file is applied as the difference from the last text that the file and the doc agreed on. That text is stored for these files, as for notes. Where the doc has no stored text, the disk text is applied as a whole.

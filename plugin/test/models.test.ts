@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { applyFile, contentEqual, jsonEqual, mapToObject, renderFile, splitNote, REMOTE, Format } from "../src/models";
+import * as YAML from "yaml";
+import {
+  applyFile,
+  contentEqual,
+  jsonEqual,
+  mapToObject,
+  mergeDataEdit,
+  renderFile,
+  splitNote,
+  REMOTE,
+  Format,
+} from "../src/models";
 import { normalizePath, foldPath, compileAllowlist } from "../src/paths";
 import { readFileSync } from "node:fs";
 
@@ -207,6 +218,30 @@ describe("json and yaml key-level maps", () => {
     applyFile(d, Format.Json, '{"a":1,"b":2}');
     applyFile(d, Format.Json, '{"a":1}');
     expect(mapToObject(d.getMap("root"))).toEqual({ a: 1 });
+  });
+
+  it("keeps a remote key change when a stale disk edit of other keys is applied", () => {
+    const base = '{\n  "a": 1\n}\n';
+    const d0 = new Y.Doc();
+    applyFile(d0, Format.Json, base);
+    const a = fork(d0);
+    const b = fork(d0);
+    applyFile(b, Format.Json, '{\n  "a": 5,\n  "b": 2\n}\n');
+    sync(a, b);
+    const merged = mergeDataEdit(Format.Json, base, '{\n  "a": 1,\n  "c": 3\n}\n', renderFile(a, Format.Json, base));
+    applyFile(a, Format.Json, merged!);
+    expect(mapToObject(a.getMap("root"))).toEqual({ a: 5, b: 2, c: 3 });
+  });
+
+  it("applies a disk edit with no remote change, including a removed key", () => {
+    const base = '{"a":1,"b":2}';
+    expect(JSON.parse(mergeDataEdit(Format.Json, base, '{"a":1,"c":3}', base)!)).toEqual({ a: 1, c: 3 });
+  });
+
+  it("applies a nested key edit and a removed key in yaml", () => {
+    const base = "n:\n  x: 1\n  y: 2\ngone: true\n";
+    const merged = mergeDataEdit(Format.Yaml, base, "n:\n  x: 3\n  y: 2\n", base);
+    expect(YAML.parse(merged!)).toEqual({ n: { x: 3, y: 2 } });
   });
 });
 

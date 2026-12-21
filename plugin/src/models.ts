@@ -433,6 +433,47 @@ export function mergeData(format: Format, remote: string, local: string): string
   }
 }
 
+function applyDiskEdit(base: Obj, disk: Obj, remote: Obj): void {
+  for (const [fieldKey, fieldValue] of Object.entries(disk)) {
+    const old = Object.hasOwn(base, fieldKey) ? base[fieldKey] : undefined;
+
+    if (jsonEqual(old, fieldValue)) continue;
+
+    if (isObj(old) && isObj(fieldValue) && isObj(remote[fieldKey])) applyDiskEdit(old, fieldValue, remote[fieldKey]);
+    else remote[fieldKey] = fieldValue;
+  }
+
+  for (const fieldKey of Object.keys(base)) if (!Object.hasOwn(disk, fieldKey)) delete remote[fieldKey];
+}
+
+/**
+ * The keys that the disk edit changed since the last synced text, applied on top of the doc text.
+ * Keys that only the doc changed stay. null when the format has no keys or a text does not parse.
+ */
+export function mergeDataEdit(format: Format, base: string, disk: string, remote: string): string | null {
+  if (format !== Format.Json && format !== Format.Yaml) return null;
+
+  try {
+    const parse = (rawText: string): unknown =>
+      format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {});
+    const baseValue = parse(base);
+    const diskValue = parse(disk);
+    const remoteValue = parse(remote);
+
+    if (!isObj(baseValue) || !isObj(diskValue) || !isObj(remoteValue)) return null;
+
+    applyDiskEdit(baseValue, diskValue, remoteValue);
+
+    if (format === Format.Yaml) return YAML.stringify(remoteValue);
+
+    const out = JSON.stringify(remoteValue, null, indentOf(disk));
+
+    return disk.endsWith("\n") ? out + "\n" : out;
+  } catch {
+    return null;
+  }
+}
+
 function notesEqual(leftText: string, rightText: string): boolean {
   const noteSplit = splitNote(leftText);
   const right = splitNote(rightText);
