@@ -1600,6 +1600,11 @@ export class SyncEngine {
     if (!(await this.o.fs.write(fileRecord.path, merged, ours))) return false;
 
     this.setContent(fileRecord.file, merged);
+
+    if (fileRecord.type === FileType.Config) this.o.plugins?.configWritten(fileRecord.path);
+
+    this.settingsTouched(fileRecord.path);
+
     const fileStat = await this.o.fs.stat(fileRecord.path);
 
     if (fileStat) this.state.setStat(fileRecord.file, fileStat);

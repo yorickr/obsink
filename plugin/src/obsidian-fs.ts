@@ -72,6 +72,13 @@ export class ObsidianFS implements VaultFS {
 
   async write(path: string, content: string, base?: string): Promise<boolean> {
     if (this.isDot(path)) {
+      if (
+        base !== undefined &&
+        (await this.vault.adapter.exists(path)) &&
+        (await this.vault.adapter.read(path)) !== base
+      )
+        return false;
+
       await this.ensureDir(path);
       await this.vault.adapter.write(path, content);
 
