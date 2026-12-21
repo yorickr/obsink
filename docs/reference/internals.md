@@ -29,6 +29,7 @@ The saved index revision moves only past changes that the device applied: not pa
 - The plugin writes the cursor of a doc to its store only after the doc state write is complete. The in-memory cursor moves at once. The stored value always covers state that is on disk.
 - In the plugin, the update of one keystroke confirms the doc only when the edits before it are confirmed.
 - A broken doc keeps its cursor, so the next pull gets the failed update again. The mark is in memory only.
+- When the server sends an update below the cursor of a doc, the plugin stores an empty acknowledged state vector and the dirty flag before it pushes the doc. The next connection pushes the doc again if the push failed.
 - The CLI writes a downloaded file, then syncs it to disk.
 
 ## Sync
