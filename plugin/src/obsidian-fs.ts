@@ -29,13 +29,7 @@ export class ObsidianFS implements VaultFS {
   async list(): Promise<string[]> {
     const out = this.vault.getFiles().map((file) => file.path);
     const walk = async (dir: string, depth: number) => {
-      let line;
-
-      try {
-        line = await this.vault.adapter.list(dir);
-      } catch {
-        return;
-      }
+      const line = await this.vault.adapter.list(dir);
 
       out.push(...line.files);
 

@@ -6,11 +6,17 @@ import { ObsidianFS } from "../src/obsidian-fs";
 import { ObsidianInternals } from "../src/obsidian-internals";
 
 /** A vault with the config folder `config`. The adapter lists and removes from `dirs`. */
-function fakeVault(dirs: Record<string, { files: string[]; folders: string[] }>) {
+function fakeVault(dirs: Record<string, { files: string[]; folders: string[] } | Error>) {
   const removed: string[] = [];
   const written: string[] = [];
   const adapter = {
-    list: async (dir: string) => dirs[dir] ?? { files: [], folders: [] },
+    list: async (dir: string) => {
+      const found = dirs[dir];
+
+      if (found instanceof Error) throw found;
+
+      return found ?? { files: [], folders: [] };
+    },
     rmdir: async (dir: string) => void removed.push(dir),
     exists: async () => true,
     mkdir: async () => {},
@@ -27,6 +33,22 @@ describe("ObsidianFS with the config folder `config`", () => {
   it("lists the files of the config folder", async () => {
     const { fs } = fakeVault({ config: { files: ["config/app.json"], folders: [] } });
     expect(await fs.list()).toEqual(["a.md", "config/app.json"]);
+  });
+
+  it("does not read a config subfolder that the config folder does not list", async () => {
+    const { fs } = fakeVault({
+      config: { files: [], folders: [] },
+      "config/plugins": new Error("ENOENT"),
+    });
+    expect(await fs.list()).toEqual(["a.md"]);
+  });
+
+  it("fails the listing when a config subfolder cannot be read", async () => {
+    const { fs } = fakeVault({
+      config: { files: [], folders: ["config/snippets"] },
+      "config/snippets": new Error("EACCES"),
+    });
+    await expect(fs.list()).rejects.toThrow("EACCES");
   });
 
   it("writes a config file through the adapter", async () => {
