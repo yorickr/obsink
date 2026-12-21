@@ -464,7 +464,7 @@ export function mergeDataEdit(format: Format, base: string, disk: string, remote
 
     applyDiskEdit(baseValue, diskValue, remoteValue);
 
-    if (format === Format.Yaml) return YAML.stringify(remoteValue);
+    if (format === Format.Yaml) return patchYaml(disk, remoteValue);
 
     const out = JSON.stringify(remoteValue, null, indentOf(disk));
 

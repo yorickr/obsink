@@ -238,6 +238,12 @@ describe("json and yaml key-level maps", () => {
     expect(JSON.parse(mergeDataEdit(Format.Json, base, '{"a":1,"c":3}', base)!)).toEqual({ a: 1, c: 3 });
   });
 
+  it("keeps yaml comments", () => {
+    const merged = mergeDataEdit(Format.Yaml, "a: 1\n", "# note\na: 1\nc: 3\n", "a: 5\n")!;
+    expect(merged).toContain("# note");
+    expect(YAML.parse(merged)).toEqual({ a: 5, c: 3 });
+  });
+
   it("applies a nested key edit and a removed key in yaml", () => {
     const base = "n:\n  x: 1\n  y: 2\ngone: true\n";
     const merged = mergeDataEdit(Format.Yaml, base, "n:\n  x: 3\n  y: 2\n", base);
