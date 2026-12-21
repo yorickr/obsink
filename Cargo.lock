@@ -4194,9 +4194,9 @@ dependencies = [
 
 [[package]]
 name = "yaml-splice"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "155c84b7bfcee39d2858439b3998a091d296a652902ab202b573cf1cf8d4c1e6"
+checksum = "33856ac74bdca698f32329dbb874d9214425b964d978d68b4a99e3ac1eacc269"
 dependencies = [
  "saphyr-parser",
  "serde_json",
