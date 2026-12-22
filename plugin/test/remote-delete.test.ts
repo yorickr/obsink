@@ -64,4 +64,29 @@ describe("remote delete", () => {
     await waitFor(() => a.fs.text("x.png") === "two", "uploaded again");
     expect(b.engine.pendingOld.size).toBe(0);
   });
+
+  it("tries the delete again when the file cannot be removed", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("n.md", "base\n");
+    await waitFor(() => b.fs.text("n.md") === "base\n", "on B");
+    await settle();
+    const engine = b.engine as any;
+    const id = fileId(b, "n.md");
+    const remove = b.fs.remove.bind(b.fs);
+    let failed = 0;
+    b.fs.remove = async () => {
+      failed++;
+      throw new Error("busy");
+    };
+
+    a.fs.userRemove("n.md");
+    await waitFor(() => failed > 0, "remove tried");
+    await sleep(500);
+    expect(engine.files.get(id).deleted).toBe(false);
+
+    b.fs.remove = remove;
+    await engine.requestIndex(engine.indexRev);
+    await waitFor(() => !b.fs.files.has("n.md"), "removed on B");
+    expect(a.fs.files.has("n.md")).toBe(false);
+  });
 });

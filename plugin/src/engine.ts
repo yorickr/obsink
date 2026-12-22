@@ -1716,7 +1716,7 @@ export class SyncEngine {
     if (plugin) return this.bundles.deletePluginFile(old, plugin.id);
 
     this.emit("delete", { path: old.path, message: "remote" });
-    await this.removeLocal(old);
+    await this.removeLocal(old, true);
   }
 
   private async onRemoteRename(old: FileRec, fileRecord: FileRec): Promise<void> {
@@ -1854,7 +1854,8 @@ export class SyncEngine {
     return fastHash(await this.o.fs.read(fileRecord.path)) !== this.state.doc(fileRecord.file).lastHash;
   }
 
-  async removeLocal(fileRecord: FileRec): Promise<void> {
+  /** With `strict`, a file that cannot be removed throws, so that the caller tries again. */
+  async removeLocal(fileRecord: FileRec, strict = false): Promise<void> {
     this.selfOp("del:" + fileRecord.path);
 
     try {
@@ -1862,6 +1863,8 @@ export class SyncEngine {
 
       await this.o.fs.pruneEmptyDirs(fileRecord.path);
     } catch (error) {
+      if (strict && (await this.o.fs.stat(fileRecord.path))) throw error;
+
       this.log("remove failed", fileRecord.path, error);
     }
 

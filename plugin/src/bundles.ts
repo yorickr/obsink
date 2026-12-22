@@ -52,7 +52,7 @@ export class PluginBundles {
 
     this.engine.emit("delete", { path: old.path, message: "remote" });
     await this.engine.o.plugins?.removing(id);
-    await this.engine.removeLocal(old);
+    await this.engine.removeLocal(old, true);
     this.engine.o.plugins?.bundleWritten(id, null);
   }
 
