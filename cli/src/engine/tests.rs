@@ -85,3 +85,35 @@ async fn a_file_that_changes_during_every_read_is_not_overwritten() {
     engine.reconcile(&id).await.unwrap();
     assert_eq!(engine.root.read("n.md").unwrap(), note("head 4", "REMOTE").as_bytes());
 }
+
+/// Reconciles from `read`, the bytes that were read. The disk may hold newer text.
+fn reconcile_from(engine: &mut Engine, id: &str, read: Vec<u8>) {
+    let file_record = engine.files[id].clone();
+    let format = file_record.format.unwrap();
+    assert!(engine.reconcile_disk(id, &file_record, format, Some(read)).unwrap());
+}
+
+#[tokio::test]
+async fn a_disk_edit_after_two_files_are_joined_keeps_the_keys_of_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let id = local_file(&mut engine, "d.json", "{\n  \"mine\": 1\n}\n").await;
+    // As after a join: the file that takes over was never written or read here, and its doc holds the
+    // keys of the other device.
+    engine.files.get_mut(&id).unwrap().last_hash = None;
+    engine.store.meta_set(&base_key(&id), "").unwrap();
+    assert!(apply_file(
+        &engine.docs[&id].doc,
+        Format::Json,
+        "{\"other\": 2}",
+        REMOTE
+    ));
+    let file_record = engine.files[&id].clone();
+    engine.merge_into_disk(&file_record).unwrap();
+    // The disk changes before the joined content is written.
+    engine.root.write_atomic("d.json", b"{\n  \"mine\": 3\n}\n").unwrap();
+    let read = engine.root.read("d.json").unwrap();
+    reconcile_from(&mut engine, &id, read);
+    let written: serde_json::Value = serde_json::from_slice(&engine.root.read("d.json").unwrap()).unwrap();
+    assert_eq!(written, serde_json::json!({"mine": 3, "other": 2}));
+}
