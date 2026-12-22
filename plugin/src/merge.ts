@@ -277,7 +277,9 @@ export function mergeIdLists(remote: string, local: string): string | null {
   try {
     const lists: unknown[] = [JSON.parse(remote), JSON.parse(local)];
 
-    return lists.every(Array.isArray) ? JSON.stringify([...new Set(lists.flat())].sort(), null, 2) : null;
+    return lists.every((list) => Array.isArray(list) && list.every((id) => typeof id === "string"))
+      ? JSON.stringify([...new Set(lists.flat())].sort(), null, 2)
+      : null;
   } catch {
     return null;
   }
