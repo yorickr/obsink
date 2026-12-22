@@ -18,7 +18,7 @@ import {
   type ClassifyOptions,
   type PluginOverride,
 } from "./classify";
-import { isDiskEdit, merge3, mergeData, mergeDiskEdit, mergeIdLists } from "./merge";
+import { isDiskEdit, mergeData, mergeDiskEdit, mergeIdLists } from "./merge";
 import { applyFile, renderFile, contentEqual, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
 import { Connection, SyncState, type DocState } from "./state";
@@ -1550,15 +1550,14 @@ export class SyncEngine {
     if (!(await this.o.fs.stat(fileRecord.path))) return false;
 
     const ours = await this.o.fs.read(fileRecord.path);
-    const merged = merge3(disk, ours, rendered);
-
-    if (merged === null) return false;
+    // The text that was read is the base of the edit that was made since.
+    const merged = mergeDiskEdit(format, disk, fastHash(disk), ours, rendered) ?? rendered;
 
     if (!applyFile(docState.ydoc, format, merged, LOCAL)) return false;
 
     this.tag(fileRecord.path, merged);
 
-    if (!(await this.o.fs.write(fileRecord.path, merged, ours))) return false;
+    if (merged !== ours && !(await this.o.fs.write(fileRecord.path, merged, ours))) return false;
 
     this.setContent(fileRecord.file, merged);
 

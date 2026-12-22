@@ -225,19 +225,6 @@ function clusterHunks(hunks: Hunk[]): Hunk[][] {
   return clusters;
 }
 
-/** Two sides made the same edit. */
-function isSameEdit(cluster: Hunk[]): boolean {
-  const [leftHunk, rightHunk] = cluster;
-
-  return (
-    cluster.length === 2 &&
-    leftHunk.side !== rightHunk.side &&
-    leftHunk.start === rightHunk.start &&
-    leftHunk.end === rightHunk.end &&
-    leftHunk.lines.join("\n") === rightHunk.lines.join("\n")
-  );
-}
-
 /** The lines of one cluster: its range of the base with the edits of one side, ours when it has one. */
 function clusterLines(baseLines: string[], cluster: Hunk[], start: number, end: number): string[] {
   const side = Math.min(...cluster.map((hunk) => hunk.side));
@@ -250,13 +237,6 @@ function clusterLines(baseLines: string[], cluster: Hunk[], start: number, end: 
   }
 
   return [...out, ...baseLines.slice(at, end)];
-}
-
-/** Merges two line edits of the same base text. Returns null when two edits overlap and differ. */
-export function merge3(base: string, ours: string, theirs: string): string | null {
-  const overlap = clustersOf(base, ours, theirs).some((cluster) => cluster.length > 1 && !isSameEdit(cluster));
-
-  return overlap ? null : mergeKeepingOurs(base, ours, theirs);
 }
 
 function clustersOf(base: string, ours: string, theirs: string): Hunk[][] {
