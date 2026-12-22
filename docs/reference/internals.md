@@ -53,7 +53,7 @@ After "keep", the path is on a list so that the next sync uploads it without a q
 
 ## Local write protection
 
-- A write of a note to disk returns false when the text on disk changed since the read. The engine then merges the text now on disk with the doc text, with the text it read as the base: a JSON or YAML file by key, other files by line. Where both changed the same key or line, the disk value stays. It applies the result to the doc and writes it. When the result is not valid, or the file changed again, it reconciles again.
+- Before a client writes a doc to disk, it checks that the text on disk did not change since the read. When it did, the client merges the text now on disk with the doc text, with the text it read as the base: a JSON or YAML file by key, other files by line. Where both changed the same key or line, the disk value stays. It applies the result to the doc and writes it. When the result is not valid, the file is reconciled again later. The plugin does the same when the file changed again. The command-line client merges again up to three times when the file keeps changing, then waits and tries later.
 - A bound note: Obsidian writes the editor text to disk, and the doc has it already. A reconcile then only stores the disk hash and stat.
 
 ## Mass-delete wait

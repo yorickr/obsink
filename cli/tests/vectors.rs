@@ -2,7 +2,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
 use obsink::crypto::{Codec, Kind, derive_master_key};
-use obsink::merge::{merge_data, merge_disk_edit, merge_id_lists};
+use obsink::merge::{merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
 use obsink::models::{Format, apply_file, content_equal, render_file};
 use obsink_protocol::http::KdfParams;
 use obsink_protocol::ids::sha256_hex;
@@ -235,6 +235,15 @@ fn merge_decisions_match_the_plugin() {
             s(&case, "remote"),
         );
         check(&case, got);
+    }
+    for case in cases("duringWrite") {
+        let got = merge_changed_during_write(
+            fmt(s(&case, "format")),
+            s(&case, "read"),
+            s(&case, "disk"),
+            s(&case, "remote"),
+        );
+        check(&case, Some(got));
     }
     for case in cases("data") {
         check(

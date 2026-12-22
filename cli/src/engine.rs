@@ -15,13 +15,13 @@ use state::Files;
 use crate::audit::{self, Fields, Origin};
 use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for, shared_plugins_path};
 use crate::codec::{
-    LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full, new_doc_for_client,
-    sv_advance_for, sv_merge, update_clients,
+    LOCAL, REMOTE, apply_update, detect_change, doc_sv, empty_sv, encode_diff, encode_full, new_doc,
+    new_doc_for_client, sv_advance_for, sv_merge, update_clients,
 };
 use crate::crypto::{Codec, Kind};
 use crate::fs::{Root, SharedRules, Stat, sha256_file};
 use crate::keys::{self, base_key};
-use crate::merge::{is_disk_edit, merge_data, merge_disk_edit, merge_id_lists};
+use crate::merge::{is_disk_edit, merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
 use crate::models::{Format, apply_file, content_equal, render_file};
 use crate::paths::{base_of, compile_allowlist, dir_of, ext_of, fold_path, normalize_path};
 use crate::settings::{SettingsState, detect_config_dir, is_settings_path, settings_on_disk};
@@ -355,8 +355,16 @@ fn new_local_rec(id: &str, path: &str, classified: &Classified, file_stat: &Stat
 
 type FreshFile = (String, Classified, Stat);
 
+/// What a pass hands to the next one when the file changed before the write.
+struct Earlier {
+    /// The text that was read. The doc holds it now.
+    read: String,
+    local_edit: bool,
+    attempts: u32,
+}
+
 enum Pass {
-    Retry,
+    Retry(Earlier),
     Skip,
     Done,
 }
@@ -2649,27 +2657,24 @@ impl Engine {
         file_record: &Rec,
         format: Format,
         disk_bytes: &mut Option<Vec<u8>>,
-        attempts: u32,
+        earlier: Option<&Earlier>,
     ) -> Result<Pass> {
-        let disk: Option<String> = match &*disk_bytes {
-            Some(file_bytes) => match String::from_utf8(file_bytes.clone()) {
-                Ok(disk_text) => Some(disk_text),
-                Err(_) => {
-                    tracing::warn!("file is not valid UTF-8, left alone");
-                    return Ok(Pass::Skip);
-                }
-            },
-            None => None,
+        let disk = match disk_bytes.as_deref().map(std::str::from_utf8).transpose() {
+            Ok(disk_text) => disk_text.map(str::to_string),
+            Err(_) => {
+                tracing::warn!("file is not valid UTF-8, left alone");
+                return Ok(Pass::Skip);
+            }
         };
         let disk_hash = disk_bytes.as_ref().map(|file_bytes| sha256_hex(file_bytes));
-        let mut local_edit = false;
+        let mut local_edit = earlier.is_some_and(|earlier| earlier.local_edit);
         let edit = match &disk {
-            Some(disk_text) => self.with_remote_changes(id, file_record, format, disk_text)?,
+            Some(disk_text) => self.with_remote_changes(id, file_record, format, disk_text, earlier)?,
             None => None,
         };
         if let Some(edit) = edit {
             match self.apply_disk_edit(id, file_record, format, &edit) {
-                Some(edited) => local_edit = edited,
+                Some(edited) => local_edit |= edited,
                 None => return Ok(Pass::Skip),
             }
         }
@@ -2680,15 +2685,17 @@ impl Engine {
             .is_some_and(|disk_text| *disk_text == rendered || content_equal(format, &rendered, disk_text));
         if !unchanged {
             if let Some(content_hash) = &disk_hash {
-                let now = self
-                    .root
-                    .read(&file_record.path)
-                    .ok()
-                    .map(|file_bytes| sha256_hex(&file_bytes));
-                if now.as_ref() != Some(content_hash) {
+                let now = self.root.read(&file_record.path).ok();
+                if now.as_deref().map(sha256_hex).as_ref() != Some(content_hash) {
+                    let attempts = earlier.map_or(1, |earlier| earlier.attempts + 1);
                     if attempts < 4 {
-                        *disk_bytes = self.root.read(&file_record.path).ok();
-                        return Ok(Pass::Retry);
+                        *disk_bytes = now;
+                        let read = disk.clone().unwrap_or_default();
+                        return Ok(Pass::Retry(Earlier {
+                            read,
+                            local_edit,
+                            attempts,
+                        }));
                     }
                     // The doc holds edits that are not on disk. The next try starts from the stored doc.
                     self.docs.remove(id);
@@ -2713,7 +2720,21 @@ impl Engine {
     }
 
     /// The disk edit, plus what the doc got since the file was last written or read. None without a disk edit.
-    fn with_remote_changes(&self, id: &str, file_record: &Rec, format: Format, disk: &str) -> Result<Option<String>> {
+    fn with_remote_changes(
+        &self,
+        id: &str,
+        file_record: &Rec,
+        format: Format,
+        disk: &str,
+        earlier: Option<&Earlier>,
+    ) -> Result<Option<String>> {
+        if let Some(Earlier { read, .. }) = earlier {
+            let remote = render_file(&self.docs[id].doc, format, Some(read));
+            let merged = merge_changed_during_write(format, read, disk, &remote);
+            // A merge that does not parse is dropped, as in the plugin, and the disk text counts.
+            let valid = apply_file(&new_doc(), format, &merged, LOCAL);
+            return Ok(Some(if valid { merged } else { disk.to_string() }));
+        }
         let saved = [file_record.last_hash.as_deref(), self.files[id].last_hash.as_deref()];
         if !is_disk_edit(disk, &saved) {
             return Ok(None);
@@ -2829,11 +2850,10 @@ impl Engine {
         format: Format,
         mut disk_bytes: Option<Vec<u8>>,
     ) -> Result<bool> {
-        let mut attempts = 0;
+        let mut earlier = None;
         loop {
-            attempts += 1;
-            match self.reconcile_pass(id, file_record, format, &mut disk_bytes, attempts)? {
-                Pass::Retry => {}
+            match self.reconcile_pass(id, file_record, format, &mut disk_bytes, earlier.as_ref())? {
+                Pass::Retry(next) => earlier = Some(next),
                 Pass::Skip => return Ok(false),
                 Pass::Done => return Ok(true),
             }

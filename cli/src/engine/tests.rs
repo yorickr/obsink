@@ -71,15 +71,20 @@ async fn a_file_that_changes_during_every_read_is_not_overwritten() {
 
     let file_record = engine.files[&id].clone();
     let mut read = Some(engine.root.read("n.md").unwrap());
+    let mut earlier = None;
     for attempt in 1..=4 {
         // The editor saves after the read and before the write.
         let saved = note(&format!("head {attempt}"), "tail");
         engine.root.write_atomic("n.md", saved.as_bytes()).unwrap();
         let pass = engine
-            .reconcile_pass(&id, &file_record, Format::Md, &mut read, attempt)
+            .reconcile_pass(&id, &file_record, Format::Md, &mut read, earlier.as_ref())
             .unwrap();
         assert_eq!(engine.root.read("n.md").unwrap(), saved.as_bytes());
+        assert!(!matches!(pass, Pass::Done));
         assert!(matches!(pass, Pass::Skip) == (attempt == 4));
+        if let Pass::Retry(next) = pass {
+            earlier = Some(next);
+        }
     }
 
     engine.reconcile(&id).await.unwrap();
@@ -91,6 +96,42 @@ fn reconcile_from(engine: &mut Engine, id: &str, read: Vec<u8>) {
     let file_record = engine.files[id].clone();
     let format = file_record.format.unwrap();
     assert!(engine.reconcile_disk(id, &file_record, format, Some(read)).unwrap());
+}
+
+fn canvas(first: &str, last: &str) -> String {
+    let node = |id: &str, text: &str| {
+        format!(r#"{{"id":"{id}","type":"text","text":"{text}","x":0,"y":0,"width":1,"height":1}}"#)
+    };
+    format!(
+        "{{\n\t\"nodes\":[\n\t\t{},\n\t\t{},\n\t\t{}\n\t],\n\t\"edges\":[]\n}}",
+        node("a", first),
+        node("b", "two"),
+        node("c", last)
+    )
+}
+
+#[tokio::test]
+async fn a_canvas_that_changes_during_a_write_keeps_the_remote_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let id = local_file(&mut engine, "c.canvas", &canvas("one", "three")).await;
+    let read = engine.root.read("c.canvas").unwrap();
+    reconcile_from(&mut engine, &id, read.clone());
+    assert!(apply_file(
+        &engine.docs[&id].doc,
+        Format::Canvas,
+        &canvas("one REMOTE", "three"),
+        REMOTE
+    ));
+    // The file changes after it was read and before it is written.
+    let edited = canvas("one", "three LOCAL");
+    engine.root.write_atomic("c.canvas", edited.as_bytes()).unwrap();
+    reconcile_from(&mut engine, &id, read);
+    let written = String::from_utf8(engine.root.read("c.canvas").unwrap()).unwrap();
+    assert!(
+        written.contains("one REMOTE") && written.contains("three LOCAL"),
+        "{written}"
+    );
 }
 
 #[tokio::test]
