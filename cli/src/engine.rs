@@ -2809,14 +2809,8 @@ impl Engine {
         }
         let edited = file_record.last_hash.is_some()
             && disk_bytes.as_ref().map(|file_bytes| sha256_hex(file_bytes)) != file_record.last_hash;
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            match self.reconcile_pass(id, &file_record, format, &mut disk_bytes, attempts)? {
-                Pass::Retry => {}
-                Pass::Skip => return Ok(()),
-                Pass::Done => break,
-            }
+        if !self.reconcile_disk(id, &file_record, format, disk_bytes)? {
+            return Ok(());
         }
         if is_settings_path(&file_record.path) {
             self.reload_settings();
@@ -2825,6 +2819,25 @@ impl Engine {
             return Box::pin(self.convert_type(id, classified)).await;
         }
         self.push_diff(id).await
+    }
+
+    /// Runs passes until the disk and the doc agree, from the bytes that were read. False when the file stays as it is.
+    fn reconcile_disk(
+        &mut self,
+        id: &str,
+        file_record: &Rec,
+        format: Format,
+        mut disk_bytes: Option<Vec<u8>>,
+    ) -> Result<bool> {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match self.reconcile_pass(id, file_record, format, &mut disk_bytes, attempts)? {
+                Pass::Retry => {}
+                Pass::Skip => return Ok(false),
+                Pass::Done => return Ok(true),
+            }
+        }
     }
 
     /// Merges the unsynced list of shared plugins on disk into the doc, then reconciles again.
