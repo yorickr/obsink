@@ -146,6 +146,8 @@ impl Engine {
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = Some(sha256_hex(disk.as_bytes()));
         }
+        // A disk edit before the next write merges against this text, as in the plugin.
+        self.save_base(id, &disk)?;
         self.save_rec(id)
     }
 
