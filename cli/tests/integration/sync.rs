@@ -715,6 +715,31 @@ fn a_conversion_that_was_not_uploaded_stays_as_a_copy_when_another_device_conver
 }
 
 #[test]
+fn a_delete_of_an_attachment_that_was_never_uploaded_is_logged_and_indexed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    b.write("keep.md", "stays");
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    b.write("p.png", "never uploaded");
+    b.once_status(&[]);
+    std::fs::remove_file(b.path("p.png")).unwrap();
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    let mut db = open_db(s.db_path());
+    let deleted = "SELECT COUNT(*) AS value FROM files WHERE type = 'blob' AND deleted = 1";
+    assert_eq!(int(&mut db, deleted), 1);
+    let logged = "SELECT COUNT(*) AS value FROM audit WHERE kind = 'delete'";
+    assert_eq!(int(&mut db, logged), 1);
+}
+
+#[test]
 fn retries_failed_blob_download() {
     let s = Server::start();
     let mut a = Dev::new(&s, "A");

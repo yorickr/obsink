@@ -130,14 +130,27 @@ impl Engine {
     pub(super) async fn upload_blob(&mut self, id: &str) -> Result<()> {
         if self.conn.is_none() {
             self.store.add_pending(keys::PENDING_BLOB_UP, id)?;
-            if let Some(file_record) = self.files.get_mut(id) {
-                file_record.blob_pending = true;
-            }
-            self.save_rec(id)?;
+            self.mark_upload_waits(id)?;
             return Ok(());
         }
         self.spawn_upload(id);
         Ok(())
+    }
+
+    /// Records that the upload of the file waits. A file that was never uploaded gets the hash of its content,
+    /// so that the scan sees its delete or rename, as in the plugin.
+    fn mark_upload_waits(&mut self, id: &str) -> Result<()> {
+        let Some(file_record) = self.files.get_mut(id) else {
+            return Ok(());
+        };
+        file_record.blob_pending = true;
+        if file_record.synced_blob.is_none()
+            && let Ok(abs) = self.root.resolve(&file_record.path)
+            && let Ok(hash) = sha256_file(&abs)
+        {
+            file_record.last_hash = Some(hash);
+        }
+        self.save_rec(id)
     }
 
     pub(super) fn spawn_upload(&mut self, id: &str) {
@@ -251,10 +264,7 @@ impl Engine {
                 self.files.end_upload(&file);
                 tracing::warn!("blob upload deferred: {error}");
                 self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
-                if let Some(file_record) = self.files.get_mut(&file) {
-                    file_record.blob_pending = true;
-                    self.save_rec(&file)?;
-                }
+                self.mark_upload_waits(&file)?;
                 self.send_failed = true;
                 Ok(())
             }
