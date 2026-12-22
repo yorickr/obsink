@@ -111,7 +111,7 @@ For a path that does not sync, a device changes nothing on the disk and sends no
 
 A batch of deletes is a mass delete when it is more than `fileCount` files, or more than `percentMinFiles` files and more than `percent` of the live files. See the [settings](../reference/configuration.md#synced-settings).
 
-A remote delete counts only when it is newer than what the device knows of the file, and the device has written or read the file. A delete of a file with an edit that is not synced does not count, because the file stays.
+A remote delete counts only when it is newer than what the device knows of the file, and the device has written or read the file. A delete does not count when the file stays: it has an edit that is not synced, it has a rename that is not sent yet, or it is a plugin file on a device where plugin code sync or that plugin is off.
 
 - Plugin: asks you. If you refuse, the status is "error: stopped: mass delete" and sync stops. Run Pause sync and then Resume sync, or restart Obsidian. If you confirm, a file that is back on disk while the question is open is kept and not deleted on the other devices.
 - CLI: asks "Continue?" in a terminal. Else it exits with code 1. `--allow-mass-delete` skips the stop and logs a warning.
