@@ -1401,7 +1401,7 @@ impl Engine {
         remote_delete(RemoteDeleteInput {
             newer: rev > old.rev,
             synced: self.synced(&old.path),
-            pending: false,
+            pending: self.files.is_pending_index(&old.file),
             known: old.last_hash.is_some(),
             unsent,
         })
