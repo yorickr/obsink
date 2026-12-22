@@ -45,6 +45,8 @@ describe("a remote rename", () => {
   it.each([
     ["a byte that is not UTF-8", "md", "a \uFFFD\n", new Uint8Array([0x61, 0x20, 0xfe, 0x0a])],
     ["a byte order mark", "json", '{\n  "a": 1\n}', enc('\uFEFF{\n  "a": 1\n}')],
+    // Both numbers are the same JavaScript number.
+    ["a long number", "json", '{\n  "id": 12345678901234568\n}', enc('{\n  "id": 12345678901234567\n}')],
   ])("keeps a local file that differs from the renamed one by %s", async (_, ext, theirs, mine) => {
     const [, b] = await renameOntoNewFile(ext, theirs, mine);
     const copy = `y (conflict B).${ext}`;

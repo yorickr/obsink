@@ -195,6 +195,13 @@ struct Parked {
 const INVALID_PATH: &str = "invalid path";
 const CANNOT_READ: &str = "cannot read a file";
 
+/// The text of a file that can be compared or merged by its values. None when it is not UTF-8, or when it has a
+/// number of 16 digits or more, which the plugin cannot read exactly.
+fn compared_text(bytes: &[u8]) -> Option<&str> {
+    let long_number = bytes.split(|byte| !byte.is_ascii_digit()).any(|run| run.len() >= 16);
+    std::str::from_utf8(bytes).ok().filter(|_| !long_number)
+}
+
 #[derive(Debug)]
 struct RenameFailed;
 
@@ -1848,7 +1855,7 @@ impl Engine {
             return Ok(true);
         }
         Ok(format_for(to, old_record.ftype)
-            .zip(std::str::from_utf8(&theirs).ok().zip(std::str::from_utf8(&mine).ok()))
+            .zip(compared_text(&theirs).zip(compared_text(&mine)))
             .is_some_and(|(format, (theirs, mine))| content_equal(format, theirs, mine)))
     }
 
@@ -1859,15 +1866,15 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let theirs = String::from_utf8(self.root.read(&old_record.path)?);
-        let mine = String::from_utf8(self.root.read(to)?);
-        let (Ok(theirs), Ok(mine)) = (theirs, mine) else {
+        let theirs = self.root.read(&old_record.path)?;
+        let mine = self.root.read(to)?;
+        let (Some(theirs), Some(mine)) = (compared_text(&theirs), compared_text(&mine)) else {
             return Ok(None);
         };
         Ok(if to == shared_plugins_path(&self.rules.config_dir) {
-            merge_id_lists(&theirs, &mine)
+            merge_id_lists(theirs, mine)
         } else {
-            merge_data(format, &theirs, &mine)
+            merge_data(format, theirs, mine)
         })
     }
 

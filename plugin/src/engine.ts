@@ -1980,18 +1980,22 @@ export class SyncEngine {
 
     if (!format) return false;
 
-    const theirText = await this.strictText(old.path);
-    const myText = await this.strictText(to);
+    const theirText = await this.comparedText(old.path);
+    const myText = await this.comparedText(to);
 
     return theirText !== null && myText !== null && contentEqual(format, theirText, myText);
   }
 
-  /** The text of the file, or null when it is not UTF-8. A byte order mark stays, as in the CLI. */
-  private async strictText(path: string): Promise<string | null> {
+  /** The text of a file that can be compared or merged by its values. Null when it is not UTF-8, or when it has a
+   *  number of 16 digits or more, which a JavaScript number cannot hold exactly. A byte order mark stays, as in
+   *  the CLI. */
+  private async comparedText(path: string): Promise<string | null> {
     const bytes = await this.o.fs.readBinary(path);
 
     try {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+
+      return /\d{16}/.test(text) ? null : text;
     } catch {
       return null;
     }
@@ -2003,8 +2007,8 @@ export class SyncEngine {
 
     if (!format || (old.type !== FileType.Data && old.type !== FileType.Config)) return null;
 
-    const theirs = await this.strictText(old.path);
-    const mine = await this.strictText(to);
+    const theirs = await this.comparedText(old.path);
+    const mine = await this.comparedText(to);
 
     if (theirs === null || mine === null) return null;
 

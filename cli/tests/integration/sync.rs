@@ -1312,6 +1312,20 @@ fn a_conflict_copy_does_not_replace_a_file_that_is_not_synced() {
     b.expect_file("y (conflict B 2).md", "B's own new note\n");
 }
 
+/// The plugin cannot tell long numbers apart, so neither client compares such files by their values.
+#[test]
+fn a_remote_rename_compares_a_file_with_a_long_number_by_bytes() {
+    let (_s, a, b) = pair();
+    a.write("x.json", "{\n  \"id\": 12345678901234567\n}");
+    a.once();
+    b.once();
+    std::fs::rename(a.path("x.json"), a.path("y.json")).unwrap();
+    a.once();
+    b.write("y.json", "{\"id\": 12345678901234567}");
+    b.once();
+    b.expect_file("y (conflict B).json", "{\"id\": 12345678901234567}");
+}
+
 #[test]
 fn a_failed_remote_rename_is_tried_again() {
     let (_s, a, b) = pair();
