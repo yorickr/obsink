@@ -70,6 +70,23 @@ describe("a remote rename", () => {
     expect(b.fs.paths()).toEqual(["Y.md", "y (conflict B).md"]);
   });
 
+  it("does not replace a file without a record with the conflict copy", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("x.md", "content of x\n");
+    await waitFor(() => b.fs.text("x.md") === "content of x\n");
+    await settle();
+    await cl.offline(b);
+    a.fs.userRename("x.md", "y.md");
+    await waitFor(() => indexed(a, "y.md"));
+    // No file event, so the engine does not know the file.
+    b.fs.files.set("y (conflict B).md", { data: enc("an older copy\n"), mtime: 1 });
+    b.fs.userWrite("y.md", "B's own new note\n");
+    await sleep(600);
+    b.engine.resume();
+    await waitFor(() => b.fs.text("y (conflict B 2).md") === "B's own new note\n", "a copy on " + b.fs.paths().join());
+    expect(b.fs.text("y (conflict B).md")).toBe("an older copy\n");
+  });
+
   it("that fails is tried again at the next connect", async () => {
     let refuse = true;
     class RefusingFS extends FakeFS {

@@ -2059,7 +2059,8 @@ impl Engine {
                 }
             );
             let cand = if dir.is_empty() { name } else { format!("{dir}/{name}") };
-            if !self.by_key.contains_key(&self.path_key(&cand)) {
+            // A file without a record also takes a name.
+            if !self.by_key.contains_key(&self.path_key(&cand)) && self.root.is_gone(&cand) {
                 return cand;
             }
             n += 1;

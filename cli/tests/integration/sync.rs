@@ -1296,6 +1296,23 @@ fn a_remote_rename_keeps_a_local_file_at_the_target() {
 }
 
 #[test]
+fn a_conflict_copy_does_not_replace_a_file_that_is_not_synced() {
+    let (_s, a, b) = pair();
+    a.write("x.md", "content of x\n");
+    a.once();
+    b.once();
+    std::fs::rename(a.path("x.md"), a.path("y.md")).unwrap();
+    a.once();
+    b.write(".obsinkignore", "y (conflict B).md\n");
+    b.write("y (conflict B).md", "an older copy\n");
+    b.write("y.md", "B's own new note\n");
+    b.once();
+    b.expect_file("y.md", "content of x\n");
+    b.expect_file("y (conflict B).md", "an older copy\n");
+    b.expect_file("y (conflict B 2).md", "B's own new note\n");
+}
+
+#[test]
 fn a_failed_remote_rename_is_tried_again() {
     let (_s, a, b) = pair();
     a.write("x.md", "content of x\n");

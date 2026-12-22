@@ -1489,7 +1489,7 @@ export class SyncEngine {
     await this.requestIndex(Math.max(0, this.indexRev - 1));
   }
 
-  uniquePath(path: string): string {
+  async uniquePath(path: string): Promise<string> {
     const folder = dirOf(path);
     const base = baseOf(path);
     const ext = extOf(base);
@@ -1498,7 +1498,8 @@ export class SyncEngine {
     for (let copy = 1; ; copy++) {
       const candidate = `${folder ? folder + "/" : ""}${stem} (conflict ${this.o.deviceName}${copy > 1 ? " " + copy : ""})${ext ? "." + ext : ""}`;
 
-      if (!this.byPathKey.has(this.o.codec.pathKey(candidate))) return candidate;
+      // A file without a record also takes a name.
+      if (!this.byPathKey.has(this.o.codec.pathKey(candidate)) && !(await this.o.fs.stat(candidate))) return candidate;
     }
   }
 
@@ -1508,7 +1509,7 @@ export class SyncEngine {
     why: string,
     to: { doc?: string; other?: string; pending?: boolean; record?: FileRec } = {},
   ): Promise<string> {
-    const alt = this.uniquePath(path);
+    const alt = await this.uniquePath(path);
     const message = `${why}, renamed from ${path}`;
 
     this.emit("conflict", { path: alt, message: to.other ? message : `renamed from ${path}`, pending: to.pending });
@@ -1961,7 +1962,7 @@ export class SyncEngine {
   /** Moves a synced file to a free name on this device only. */
   private async stepAside(holder: FileRec): Promise<void> {
     await this.lock(holder.file, async () => {
-      const alt = this.uniquePath(holder.path);
+      const alt = await this.uniquePath(holder.path);
 
       await this.renameFile(holder.path, alt);
       this.setPath(holder, alt);
@@ -2029,7 +2030,7 @@ export class SyncEngine {
   private async moveAside(old: FileRec, to: string, holder: FileRec | undefined): Promise<void> {
     // The path of the record can differ from `to` in case.
     const from = holder?.path ?? to;
-    const alt = this.uniquePath(from);
+    const alt = await this.uniquePath(from);
     const message = `same path as another file, renamed from ${from}`;
 
     this.emit("conflict", { path: alt, message, pending: !!holder && holder.type !== FileType.Blob });
@@ -3355,7 +3356,10 @@ export class SyncEngine {
       if (!cur.deleted) return;
 
       cur.deleted = false;
-      this.setPath(cur, this.byPathKey.has(this.o.codec.pathKey(cur.path)) ? this.uniquePath(cur.path) : cur.path);
+      this.setPath(
+        cur,
+        this.byPathKey.has(this.o.codec.pathKey(cur.path)) ? await this.uniquePath(cur.path) : cur.path,
+      );
 
       if (blobBytes) {
         cur.blob = blob;
