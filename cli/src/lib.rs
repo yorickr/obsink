@@ -8,7 +8,7 @@ pub mod crypto;
 pub mod engine;
 pub mod fs;
 pub mod keys;
-pub mod linediff;
+pub mod merge;
 pub mod models;
 pub mod paths;
 pub mod settings;

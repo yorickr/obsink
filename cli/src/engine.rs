@@ -21,8 +21,8 @@ use crate::codec::{
 use crate::crypto::{Codec, Kind};
 use crate::fs::{Root, SharedRules, Stat, sha256_file};
 use crate::keys::{self, base_key};
-use crate::linediff::merge3;
-use crate::models::{Format, apply_file, content_equal, merge_data, merge_data_edit, merge_id_lists, render_file};
+use crate::merge::{is_disk_edit, merge_data, merge_disk_edit, merge_id_lists};
+use crate::models::{Format, apply_file, content_equal, render_file};
 use crate::paths::{base_of, compile_allowlist, dir_of, ext_of, fold_path, normalize_path};
 use crate::settings::{SettingsState, detect_config_dir, is_settings_path, settings_on_disk};
 use crate::store::{DocRow, FileRow, Store};
@@ -2663,11 +2663,11 @@ impl Engine {
         };
         let disk_hash = disk_bytes.as_ref().map(|file_bytes| sha256_hex(file_bytes));
         let mut local_edit = false;
-        if let (Some(disk_text), Some(content_hash)) = (&disk, &disk_hash)
-            && (Some(content_hash) != file_record.last_hash.as_ref()
-                || self.files[id].last_hash.as_ref() != Some(content_hash))
-        {
-            let edit = self.with_remote_changes(id, file_record, format, disk_text)?;
+        let edit = match &disk {
+            Some(disk_text) => self.with_remote_changes(id, file_record, format, disk_text)?,
+            None => None,
+        };
+        if let Some(edit) = edit {
             match self.apply_disk_edit(id, file_record, format, &edit) {
                 Some(edited) => local_edit = edited,
                 None => return Ok(Pass::Skip),
@@ -2712,23 +2712,15 @@ impl Engine {
         Ok(Pass::Done)
     }
 
-    /// The disk edit of a note or data file, plus what the doc got since the file was last written or read.
-    fn with_remote_changes(&self, id: &str, file_record: &Rec, format: Format, disk: &str) -> Result<String> {
-        let base = self
-            .store
-            .meta_get(&base_key(id))?
-            .filter(|base| file_record.last_hash == Some(sha256_hex(base.as_bytes())));
-        let Some(base) = base else {
-            return Ok(disk.to_string());
-        };
-        let remote = render_file(&self.docs[id].doc, format, Some(&base));
-        if content_equal(format, &remote, &base) {
-            return Ok(disk.to_string());
+    /// The disk edit, plus what the doc got since the file was last written or read. None without a disk edit.
+    fn with_remote_changes(&self, id: &str, file_record: &Rec, format: Format, disk: &str) -> Result<Option<String>> {
+        let saved = [file_record.last_hash.as_deref(), self.files[id].last_hash.as_deref()];
+        if !is_disk_edit(disk, &saved) {
+            return Ok(None);
         }
-        if matches!(format, Format::Json | Format::Yaml) {
-            return Ok(merge_data_edit(format, &base, disk, &remote).unwrap_or_else(|| disk.to_string()));
-        }
-        Ok(merge3(&base, disk, &remote))
+        let base = self.store.meta_get(&base_key(id))?;
+        let remote = render_file(&self.docs[id].doc, format, Some(base.as_deref().unwrap_or(disk)));
+        Ok(merge_disk_edit(format, base.as_deref(), &saved, disk, &remote))
     }
 
     /// Keeps the text that the file and the doc last agreed on.
