@@ -12,6 +12,7 @@ mod conflicts;
 mod state;
 use state::Files;
 
+use crate::attachment::{AttachmentChange, AttachmentChangeInput, attachment_change};
 use crate::audit::{self, Fields, Origin};
 use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for, shared_plugins_path};
 use crate::codec::{
