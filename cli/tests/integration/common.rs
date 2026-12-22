@@ -275,10 +275,6 @@ impl Dev {
         self.wait_log_after("initial sync done", offset, Duration::from_secs(20));
     }
 
-    pub fn start_offline_ok(&mut self) {
-        self.spawn_sync(&[]);
-    }
-
     fn spawn_sync(&mut self, extra: &[&str]) {
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -295,10 +291,6 @@ impl Dev {
             .spawn()
             .unwrap();
         self.child = Some(child);
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
     }
 
     pub fn log_text(&self) -> String {

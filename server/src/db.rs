@@ -326,15 +326,6 @@ impl Db {
             == 1
     }
 
-    pub fn device_name(&self, id: &str) -> Option<String> {
-        devices::table
-            .filter(devices::id.eq(id))
-            .select(devices::name)
-            .first(&mut *self.c())
-            .optional()
-            .unwrap()
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn audit_add(
         &self,

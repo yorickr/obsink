@@ -15,20 +15,20 @@ describe("path conflicts", () => {
     for (const c of [a, b]) {
       expect(names(c, "same")).toEqual(["same.md"]);
       expect(c.fs.text("same.md")).toBe("same text\n");
-      expect(c.engine.pendingConflicts()).toEqual([]);
+      expect(c.engine.conflicts.pendingConflicts()).toEqual([]);
     }
   });
 
   it("different notes keep both files and record a pending conflict", async () => {
     const [a, b] = await cl.pairOf();
     await conflictBetween(a, b, "same.md");
-    expect(a.engine.pendingConflicts()).toEqual([]);
-    const pending = b.engine.pendingConflicts();
+    expect(a.engine.conflicts.pendingConflicts()).toEqual([]);
+    const pending = b.engine.conflicts.pendingConflicts();
     expect(pending).toHaveLength(1);
     expect(pending[0].origPath).toBe("same.md");
     expect(pending[0].path).toBe("same (conflict B).md");
     await waitFor(() => names(a, "same").length === 2, "conflict copy on A");
-    const t = await b.engine.conflictTexts(pending[0].file);
+    const t = await b.engine.conflicts.conflictTexts(pending[0].file);
     expect(t).toEqual({ mine: "from B", theirs: "from A" });
   });
 
@@ -36,28 +36,28 @@ describe("path conflicts", () => {
     const [a, b] = await cl.pairOf();
     await conflictBetween(a, b, "same.md");
     await waitFor(() => names(a, "same").length === 2, "conflict copy on A");
-    await b.engine.resolveConflict(b.engine.pendingConflicts()[0].file, "mine");
+    await b.engine.conflicts.resolveConflict(b.engine.conflicts.pendingConflicts()[0].file, "mine");
     await waitFor(() => names(a, "same").length === 1 && names(b, "same").length === 1, "one file each");
     await waitFor(() => a.fs.text("same.md") === "from B" && b.fs.text("same.md") === "from B", "my content");
-    expect(b.engine.pendingConflicts()).toEqual([]);
+    expect(b.engine.conflicts.pendingConflicts()).toEqual([]);
   });
 
   it("keep theirs deletes the conflict copy on both devices", async () => {
     const [a, b] = await cl.pairOf();
     await conflictBetween(a, b, "same.md");
     await waitFor(() => names(a, "same").length === 2, "conflict copy on A");
-    await b.engine.resolveConflict(b.engine.pendingConflicts()[0].file, "theirs");
+    await b.engine.conflicts.resolveConflict(b.engine.conflicts.pendingConflicts()[0].file, "theirs");
     await waitFor(() => names(a, "same").length === 1 && names(b, "same").length === 1, "one file each");
     expect(a.fs.text("same.md")).toBe("from A");
     expect(b.fs.text("same.md")).toBe("from A");
-    expect(b.engine.pendingConflicts()).toEqual([]);
+    expect(b.engine.conflicts.pendingConflicts()).toEqual([]);
   });
 
   it("keep both keeps the files and clears the entry", async () => {
     const [a, b] = await cl.pairOf();
     await conflictBetween(a, b, "same.md");
-    await b.engine.resolveConflict(b.engine.pendingConflicts()[0].file, "both");
-    expect(b.engine.pendingConflicts()).toEqual([]);
+    await b.engine.conflicts.resolveConflict(b.engine.conflicts.pendingConflicts()[0].file, "both");
+    expect(b.engine.conflicts.pendingConflicts()).toEqual([]);
     await settle(500);
     expect(names(b, "same")).toHaveLength(2);
   });
@@ -67,7 +67,7 @@ describe("path conflicts", () => {
     await conflictBetween(a, b, "same.md");
     await waitFor(() => names(a, "same").length === 2, "conflict copy on A");
     a.fs.userRemove("same.md");
-    await waitFor(() => b.engine.pendingConflicts().length === 0, "entry cleared");
+    await waitFor(() => b.engine.conflicts.pendingConflicts().length === 0, "entry cleared");
   });
 
   it("json files at the same path merge their keys", async () => {
@@ -162,7 +162,7 @@ describe("path conflicts", () => {
     for (const c of [a, b]) {
       expect(c.fs.text("old.md")).toBeUndefined();
       expect(names(c, "settings")).toEqual(["settings.md"]);
-      expect(c.engine.pendingConflicts()).toEqual([]);
+      expect(c.engine.conflicts.pendingConflicts()).toEqual([]);
     }
   });
 
@@ -185,7 +185,7 @@ describe("path conflicts", () => {
     await settle(2500);
     for (const c of [a, b]) {
       expect(names(c, "same")).toEqual(["same.md"]);
-      expect(c.engine.pendingConflicts()).toEqual([]);
+      expect(c.engine.conflicts.pendingConflicts()).toEqual([]);
     }
   });
 
@@ -195,6 +195,6 @@ describe("path conflicts", () => {
     holdPush(a);
     await clashBetween(a, b, "same.md", "same text\n", "same text\n");
     await waitFor(() => names(b, "same").length === 2, "conflict copy on B");
-    expect(b.engine.pendingConflicts()).toHaveLength(1);
+    expect(b.engine.conflicts.pendingConflicts()).toHaveLength(1);
   });
 });

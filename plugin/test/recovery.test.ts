@@ -728,13 +728,13 @@ describe("restore of deleted files and blob versions", () => {
     a.fs.userWrite("img.png", Uint8Array.from([2, 2, 2, 2]));
     await waitFor(() => b.fs.files.get("img.png")?.data.length === 4, "second version synced");
     await settle(300);
-    const list = await b.engine.listBlobVersions("img.png");
+    const list = await b.engine.blobs.listBlobVersions("img.png");
     expect(list.length).toBe(2);
     expect(list[0].size).toBeGreaterThan(0);
     expect(list.every((v) => v.device === "A")).toBe(true);
-    await b.engine.restoreBlobVersion("img.png", list[1].rev);
+    await b.engine.blobs.restoreBlobVersion("img.png", list[1].rev);
     expect([...b.fs.files.get("img.png")!.data]).toEqual([1, 1, 1]);
     await waitFor(() => [...(a.fs.files.get("img.png")?.data ?? [])].join() === "1,1,1", "old version on A");
-    expect((await a.engine.listBlobVersions("img.png")).length).toBe(3);
+    expect((await a.engine.blobs.listBlobVersions("img.png")).length).toBe(3);
   });
 });

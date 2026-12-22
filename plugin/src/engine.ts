@@ -2,7 +2,7 @@ import * as YDoc from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as awarenessProtocol from "y-protocols/awareness";
 import type { EditorView } from "@codemirror/view";
-import { b64dec, b64enc, fastHash, newFileId, sha256Hex } from "./util";
+import { b64dec, b64enc, fastHash, newFileId, sha256Hex, fromHex, toHex } from "./util";
 import { dirOf, baseOf, extOf, cleanPath } from "./paths";
 import {
   classify,
@@ -251,28 +251,7 @@ function svMerge(base: Uint8Array, otherVector: Uint8Array): Uint8Array {
   for (const [client, clock] of YDoc.decodeStateVector(otherVector))
     if ((merged.get(client) ?? 0) < clock) merged.set(client, clock);
 
-  return encodeSv(merged);
-}
-
-function encodeSv(vector: Map<number, number>): Uint8Array {
-  const parts: number[] = [];
-  const writeVarUint = (value: number) => {
-    while (value > 127) {
-      parts.push(128 | (value & 127));
-      value = Math.floor(value / 128);
-    }
-
-    parts.push(value);
-  };
-
-  writeVarUint(vector.size);
-
-  for (const [client, clock] of vector) {
-    writeVarUint(client);
-    writeVarUint(clock);
-  }
-
-  return new Uint8Array(parts);
+  return YDoc.encodeStateVector(merged);
 }
 
 type ScanFresh = { path: string; type: FileType; format: Format | null };
@@ -3104,7 +3083,7 @@ export class SyncEngine {
           const update = awarenessProtocol.encodeAwarenessUpdate(awareness, changed);
           const payload = new Uint8Array(16 + update.length);
 
-          payload.set(hexToBytes(docState.id), 0);
+          payload.set(fromHex(docState.id), 0);
           payload.set(update, 16);
           this.transport.send({ "t": "awareness", data: b64enc(this.o.codec.seal("awareness", "", payload)) });
         });
@@ -3142,7 +3121,7 @@ export class SyncEngine {
       return;
     }
 
-    const id = bytesToHex(payload.subarray(0, 16));
+    const id = toHex(payload.subarray(0, 16));
     const docState = this.docs.get(id);
 
     if (!docState?.awareness || !docState.bound) return;
@@ -3349,73 +3328,6 @@ export class SyncEngine {
 
     return cur.path;
   }
-
-  pendingConflicts(): (PendingConflict & { path: string })[] {
-    return this.conflicts.pendingConflicts();
-  }
-
-  conflictTexts(file: string): Promise<{ mine: string; theirs: string }> {
-    return this.conflicts.conflictTexts(file);
-  }
-
-  conflictInfo(file: string): Promise<{
-    mine: { device: string; mtime: number; size: number };
-    theirs: { device: string | null; size: number };
-  }> {
-    return this.conflicts.conflictInfo(file);
-  }
-
-  resolveConflict(file: string, choice: ConflictChoice): Promise<void> {
-    return this.conflicts.resolveConflict(file, choice);
-  }
-
-  remotePlugins(): string[] {
-    return this.bundles.remotePlugins();
-  }
-
-  deletePlugin(id: string): Promise<void> {
-    return this.bundles.deletePlugin(id);
-  }
-
-  sharedPlugins(): ReadonlySet<string> {
-    return this.bundles.sharedPlugins();
-  }
-
-  setSharedPlugins(ids: Iterable<string>): Promise<void> {
-    return this.bundles.setSharedPlugins(ids);
-  }
-
-  ensureSharedPlugins(): Promise<void> {
-    return this.bundles.ensureSharedPlugins();
-  }
-
-  writeEnabled(ids: Iterable<string>): Promise<void> {
-    return this.bundles.writeEnabled(ids);
-  }
-
-  pluginToggled(ids: string[]): Promise<void> {
-    return this.bundles.pluginToggled(ids);
-  }
-
-  listBlobVersions(path: string): Promise<{ rev: number; created: number; device: string | null; size: number }[]> {
-    return this.blobs.listBlobVersions(path);
-  }
-
-  restoreBlobVersion(path: string, rev: number): Promise<void> {
-    return this.blobs.restoreBlobVersion(path, rev);
-  }
-}
-
-function hexToBytes(hexText: string): Uint8Array {
-  const out = new Uint8Array(hexText.length / 2);
-
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hexText.slice(i * 2, i * 2 + 2), 16);
-
-  return out;
-}
-
-function bytesToHex(rawBytes: Uint8Array): string {
-  return Array.from(rawBytes, (right) => right.toString(16).padStart(2, "0")).join("");
 }
 
 /** Compares dotted versions part by part, numbers as numbers. */

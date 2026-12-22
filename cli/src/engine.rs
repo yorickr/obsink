@@ -50,12 +50,18 @@ impl std::fmt::Display for Fatal {
 
 impl std::error::Error for Fatal {}
 
-pub fn fatal<T>(code: i32, message: impl Into<String>) -> Result<T> {
-    Err(Fatal {
-        code,
-        msg: message.into(),
+impl Fatal {
+    pub fn error(code: i32, message: impl Into<String>) -> anyhow::Error {
+        Fatal {
+            code,
+            msg: message.into(),
+        }
+        .into()
     }
-    .into())
+}
+
+pub fn fatal<T>(code: i32, message: impl Into<String>) -> Result<T> {
+    Err(Fatal::error(code, message))
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +121,13 @@ struct Rec {
 }
 
 impl Rec {
+    fn set_stat(&mut self, stat: Option<Stat>) {
+        if let Some(found) = stat {
+            self.mtime_ms = found.mtime_ms;
+            self.size = found.size;
+        }
+    }
+
     fn row(&self) -> FileRow {
         FileRow {
             file: self.file.clone(),
@@ -2683,10 +2696,7 @@ impl Engine {
         self.save_base(id, disk.as_deref().filter(|_| unchanged).unwrap_or(&rendered))?;
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = new_hash;
-            if let Some(found) = file_stat {
-                stored.mtime_ms = found.mtime_ms;
-                stored.size = found.size;
-            }
+            stored.set_stat(file_stat);
         }
         if local_edit {
             self.mark_dirty(id);
@@ -2904,10 +2914,7 @@ impl Engine {
         self.save_base(id, &String::from_utf8_lossy(&file_bytes))?;
         if let Some(stored) = self.files.get_mut(id) {
             stored.last_hash = Some(sha256_hex(&file_bytes));
-            if let Some(found) = file_stat {
-                stored.mtime_ms = found.mtime_ms;
-                stored.size = found.size;
-            }
+            stored.set_stat(file_stat);
         }
         self.save_rec(id)?;
         self.mark_dirty(id);
