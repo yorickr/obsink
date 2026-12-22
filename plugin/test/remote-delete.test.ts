@@ -134,4 +134,21 @@ describe("remote delete", () => {
     );
     expect(asked).toEqual([]);
   });
+
+  it("forgets the content of a deleted file that this device does not sync", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("n.md", "base\n");
+    await waitFor(() => b.fs.text("n.md") === "base\n", "on B");
+    await settle();
+    const engine = b.engine as any;
+    const id = fileId(b, "n.md");
+    engine.synced = (path: string) => path !== "n.md";
+
+    a.fs.userRemove("n.md");
+    await waitFor(() => engine.files.get(id).deleted, "delete on B");
+    await sleep(500);
+    expect(b.fs.text("n.md")).toBe("base\n");
+    // A kept hash would delete the file again after a restore.
+    expect(engine.state.doc(id).lastHash).toBeUndefined();
+  });
 });

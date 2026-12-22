@@ -1705,8 +1705,7 @@ export class SyncEngine {
 
     void this.state.setDirty(old.file, false);
 
-    if (!this.synced(old.path)) return;
-
+    // The CLI also forgets the content of a file that it leaves on the disk.
     if (outcome === "ignore") return this.forgetContent(old.file);
 
     if (outcome === "keep") return isDocType(old.type) ? this.keepEditedDoc(old) : this.blobs.keepEditedBlob(old);
