@@ -386,3 +386,11 @@ export function mergeDiskEdit(
 
   return mergeKeepingOurs(base, disk, remote);
 }
+
+/**
+ * The text for a file that changed between the read and the write: the new disk text, plus what the doc got,
+ * with the text that was read as the base.
+ */
+export function mergeChangedDuringWrite(format: Format, read: string, disk: string, remote: string): string {
+  return mergeDiskEdit(format, read, fastHash(read), disk, remote) ?? remote;
+}
