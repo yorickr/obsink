@@ -137,15 +137,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Records that the upload of the file waits. A file that was never uploaded gets the hash of its content,
-    /// so that the scan sees its delete or rename, as in the plugin.
+    /// Records that the upload of the file waits. It keeps the hash of the content, so that the scan sees a
+    /// rename or delete of the file, as in the plugin.
     fn mark_upload_waits(&mut self, id: &str) -> Result<()> {
         let Some(file_record) = self.files.get_mut(id) else {
             return Ok(());
         };
         file_record.blob_pending = true;
-        if file_record.synced_blob.is_none()
-            && let Ok(abs) = self.root.resolve(&file_record.path)
+        if let Ok(abs) = self.root.resolve(&file_record.path)
             && let Ok(hash) = sha256_file(&abs)
         {
             file_record.last_hash = Some(hash);
@@ -213,23 +212,29 @@ impl Engine {
         for id in self.store.pending(keys::PENDING_BLOB_UP)? {
             match self.files.get(&id) {
                 Some(file_record) if !file_record.deleted && !self.root.is_gone(&file_record.path) => {
-                    let change = attachment_change(AttachmentChangeInput {
-                        file: true,
-                        synced: was_synced(file_record),
-                        remote: remote_waits(file_record),
-                        edited: true,
-                        same: None,
-                    });
-                    if change == AttachmentChange::Download {
-                        self.store.del_pending(keys::PENDING_BLOB_UP, &id)?;
-                        self.on_remote_blob(&id).await?;
-                    } else {
-                        self.spawn_upload(&id)
-                    }
+                    self.send_pending_blob(&id).await?;
                 }
                 _ => self.store.del_pending(keys::PENDING_BLOB_UP, &id)?,
             }
         }
+        Ok(())
+    }
+
+    /// Sends an upload that waits.
+    pub(super) async fn send_pending_blob(&mut self, id: &str) -> Result<()> {
+        let file_record = &self.files[id];
+        let change = attachment_change(AttachmentChangeInput {
+            file: true,
+            synced: was_synced(file_record),
+            remote: remote_waits(file_record),
+            edited: true,
+            same: None,
+        });
+        if change == AttachmentChange::Download {
+            self.store.del_pending(keys::PENDING_BLOB_UP, id)?;
+            return self.on_remote_blob(id).await;
+        }
+        self.spawn_upload(id);
         Ok(())
     }
 

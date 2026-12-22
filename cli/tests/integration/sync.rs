@@ -740,6 +740,36 @@ fn a_delete_of_an_attachment_that_was_never_uploaded_is_logged_and_indexed() {
 }
 
 #[test]
+fn an_offline_rename_of_an_attachment_with_an_unsent_edit_is_a_rename() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    b.write("keep.md", "stays");
+    b.write("p.png", "v1");
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    b.write("p.png", "v2 from B");
+    b.once_status(&[]);
+    std::fs::rename(b.path("p.png"), b.path("q.png")).unwrap();
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    a.once();
+    assert_eq!(a.files(), ["keep.md", "q.png"]);
+    a.expect_file("q.png", "v2 from B");
+    let mut db = open_db(s.db_path());
+    let blobs = "SELECT COUNT(*) AS value FROM files WHERE type = 'blob'";
+    assert_eq!(int(&mut db, blobs), 1);
+    let deletes = "SELECT COUNT(*) AS value FROM audit WHERE kind = 'delete'";
+    assert_eq!(int(&mut db, deletes), 0);
+}
+
+#[test]
 fn retries_failed_blob_download() {
     let s = Server::start();
     let mut a = Dev::new(&s, "A");

@@ -2156,6 +2156,10 @@ impl Engine {
             },
         );
         self.put_index(id).await?;
+        // The upload of the old path did not happen, and nothing else starts it before the next connect.
+        if self.files[id].blob_pending && !self.files[id].ftype.is_doc() {
+            Box::pin(self.send_pending_blob(id)).await?;
+        }
         self.schedule_reconcile(id, Duration::ZERO);
         Ok(())
     }
