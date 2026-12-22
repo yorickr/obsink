@@ -49,12 +49,12 @@ describe("diffLines", () => {
     expect(out.filter((l) => l.op === "equal").length).toBe(59999);
   });
 
-  it("falls back to remove plus add when there are too many unique lines", () => {
+  it("diffs a file with more unique lines than a UTF-16 unit can count", () => {
     const n = 70000;
     const a = Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
     const out = diffLines(a, a + "\nextra");
-    expect(out.length).toBe(2 * n + 1);
-    expect(out.filter((l) => l.op === "equal").length).toBe(0);
+    expect(out.length).toBe(n + 1);
+    expect(out.filter((l) => l.op === "equal").length).toBe(n);
   });
 });
 

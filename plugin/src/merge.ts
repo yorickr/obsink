@@ -1,4 +1,3 @@
-import diff from "fast-diff";
 import YAML from "yaml";
 import { contentEqual, Format, indentOf, isObj, jsonEqual, patchYaml } from "./models";
 import { fastHash } from "./util";
@@ -12,8 +11,6 @@ export interface DiffLine {
   text: string;
 }
 
-const MAX_UNIQUE = 0xffff - 0x800;
-
 function splitLines(inputText: string): string[] {
   if (inputText === "") return [];
 
@@ -24,57 +21,163 @@ function splitLines(inputText: string): string[] {
   return lines;
 }
 
-function charFor(num: number): string {
-  return String.fromCharCode(num < 0xd800 ? num : num + 0x800);
+/** A range of the old lines and the range of the new lines that replaces it. */
+interface Change {
+  start: number;
+  end: number;
+  from: number;
+  to: number;
 }
 
-function indexFor(chunk: string): number {
-  const num = chunk.charCodeAt(0);
+/** One of the two searches for a shortest edit path: the furthest point that it reached on each diagonal. */
+interface Search {
+  ends: Int32Array;
+  // Diagonals that left the grid are not walked again.
+  low: number;
+  high: number;
+  backwards: boolean;
+}
 
-  return num < 0xd800 ? num : num - 0x800;
+type Point = [number, number];
+
+/** Takes one edit step on a diagonal, then follows the equal lines. */
+function step(oldLines: string[], newLines: string[], search: Search, depth: number, diagonal: number): Point {
+  const { ends, backwards } = search;
+  const at = ends.length / 2 - 1 + diagonal;
+  const down = diagonal === -depth || (diagonal !== depth && ends[at - 1] < ends[at + 1]);
+  const lineAt = (lines: string[], index: number): string => lines[backwards ? lines.length - index - 1 : index];
+  let oldAt = down ? ends[at + 1] : ends[at - 1] + 1;
+  let newAt = oldAt - diagonal;
+
+  while (oldAt < oldLines.length && newAt < newLines.length && lineAt(oldLines, oldAt) === lineAt(newLines, newAt)) {
+    oldAt++;
+    newAt++;
+  }
+
+  ends[at] = oldAt;
+
+  return [oldAt, newAt];
+}
+
+/** The split point, when the other search already reached the point of this one. */
+function meeting(lengths: Point, search: Search, other: Search, diagonal: number, point: Point): Point | null {
+  const mirrored = lengths[0] - lengths[1] - diagonal;
+  const reached = other.ends[other.ends.length / 2 - 1 + mirrored] ?? -1;
+
+  if (reached === -1) return null;
+
+  if (search.backwards) return reached >= lengths[0] - point[0] ? [reached, reached - mirrored] : null;
+
+  return point[0] >= lengths[0] - reached ? point : null;
+}
+
+function advance(oldLines: string[], newLines: string[], search: Search, other: Search, depth: number): Point | null {
+  const lengths: Point = [oldLines.length, newLines.length];
+  const front = (lengths[0] - lengths[1]) % 2 !== 0;
+
+  for (let diagonal = -depth + search.low; diagonal <= depth - search.high; diagonal += 2) {
+    const point = step(oldLines, newLines, search, depth, diagonal);
+
+    if (point[0] > lengths[0]) search.high += 2;
+    else if (point[1] > lengths[1]) search.low += 2;
+    else if (front !== search.backwards) {
+      const split = meeting(lengths, search, other, diagonal, point);
+
+      if (split) return split;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * A point on a shortest edit path between two ranges, found from both ends. null when no line is equal.
+ * The CLI has the same code, so that both align equal lines alike.
+ */
+function middle(oldLines: string[], newLines: string[]): Point | null {
+  const max = Math.ceil((oldLines.length + newLines.length) / 2);
+  const search = (backwards: boolean): Search => {
+    const ends = new Int32Array(2 * max + 2).fill(-1);
+
+    ends[max + 1] = 0;
+
+    return { ends, low: 0, high: 0, backwards };
+  };
+  const forward = search(false);
+  const backward = search(true);
+
+  for (let depth = 0; depth < max; depth++) {
+    const split =
+      advance(oldLines, newLines, forward, backward, depth) ?? advance(oldLines, newLines, backward, forward, depth);
+
+    if (split) return split;
+  }
+
+  return null;
+}
+
+/** The two ranges without the equal lines at their start and end. */
+function trimEqual(oldLines: string[], newLines: string[], range: Change): Change {
+  let { start, end, from, to } = range;
+
+  while (start < end && from < to && oldLines[start] === newLines[from]) {
+    start++;
+    from++;
+  }
+
+  while (start < end && from < to && oldLines[end - 1] === newLines[to - 1]) {
+    end--;
+    to--;
+  }
+
+  return { start, end, from, to };
+}
+
+/** Adds a change, joined with the one before it when no equal line is between them. */
+function addChange(out: Change[], change: Change): void {
+  const last = out[out.length - 1];
+
+  if (last && last.end === change.start && last.to === change.from) {
+    last.end = change.end;
+    last.to = change.to;
+  } else out.push(change);
+}
+
+/** The changes that turn the old lines into the new lines, in order. */
+function changesOf(oldLines: string[], newLines: string[]): Change[] {
+  const out: Change[] = [];
+  const walk = (range: Change): void => {
+    const { start, end, from, to } = trimEqual(oldLines, newLines, range);
+    const split = start < end && from < to ? middle(oldLines.slice(start, end), newLines.slice(from, to)) : null;
+
+    if (split) {
+      walk({ start, end: start + split[0], from, to: from + split[1] });
+      walk({ start: start + split[0], end, from: from + split[1], to });
+    } else if (start < end || from < to) addChange(out, { start, end, from, to });
+  };
+
+  walk({ start: 0, end: oldLines.length, from: 0, to: newLines.length });
+
+  return out;
 }
 
 export function diffLines(oldText: string, newText: string): DiffLine[] {
   const left = splitLines(oldText);
   const right = splitLines(newText);
-  const ids = new Map<string, number>();
-  const table: string[] = [];
-  const encode = (lines: string[]): string | null => {
-    let out = "";
-
-    for (const line of lines) {
-      let id = ids.get(line);
-
-      if (id === undefined) {
-        if (table.length >= MAX_UNIQUE) return null;
-
-        id = table.length;
-        ids.set(line, id);
-        table.push(line);
-      }
-
-      out += charFor(id);
-    }
-
-    return out;
-  };
-  const encodedLeft = encode(left);
-  const encodedRight = encode(right);
-
-  if (encodedLeft === null || encodedRight === null) {
-    return [
-      ...left.map((lineText): DiffLine => ({ "op": "remove", text: lineText })),
-      ...right.map((lineText): DiffLine => ({ "op": "add", text: lineText })),
-    ];
-  }
-
   const out: DiffLine[] = [];
+  const add = (kind: DiffOp, lines: string[]): void => {
+    for (const text of lines) out.push({ "op": kind, text });
+  };
+  let at = 0;
 
-  for (const [operation, chars] of diff(encodedLeft, encodedRight)) {
-    const diffOp: DiffOp = operation === diff.EQUAL ? "equal" : operation === diff.DELETE ? "remove" : "add";
-
-    for (const char of chars) out.push({ "op": diffOp, text: table[indexFor(char)] });
+  for (const change of changesOf(left, right)) {
+    add("equal", left.slice(at, change.start));
+    add("remove", left.slice(change.start, change.end));
+    add("add", right.slice(change.from, change.to));
+    at = change.end;
   }
+
+  add("equal", left.slice(at));
 
   return out;
 }
@@ -91,29 +194,14 @@ interface Hunk {
 }
 
 function hunksOf(base: string, sideText: string, side: 0 | 1): Hunk[] {
-  const out: Hunk[] = [];
-  let i = 0;
-  let cur: Hunk | null = null;
+  const lines = splitLines(sideText);
 
-  for (const line of diffLines(base, sideText)) {
-    if (line.op === "equal") {
-      cur = null;
-      i++;
-      continue;
-    }
-
-    if (!cur) {
-      cur = { start: i, end: i, lines: [], side };
-      out.push(cur);
-    }
-
-    if (line.op === "remove") {
-      i++;
-      cur.end = i;
-    } else cur.lines.push(line.text);
-  }
-
-  return out;
+  return changesOf(splitLines(base), lines).map(({ start, end, from, to }) => ({
+    start,
+    end,
+    lines: lines.slice(from, to),
+    side,
+  }));
 }
 
 function clusterHunks(hunks: Hunk[]): Hunk[][] {

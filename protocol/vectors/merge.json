@@ -20,7 +20,9 @@
     {"name":"json tabs","format":"json","base":"{\n\t\"a\": 1\n}","saved":"{\n\t\"a\": 1\n}","disk":"{\n\t\"a\": 1,\n\t\"c\": 3\n}","remote":"{\"a\":1,\"b\":2}","expected":"{\n\t\"a\": 1,\n\t\"b\": 2,\n\t\"c\": 3\n}"},
     {"name":"yaml comments","format":"yaml","base":"a: 1\n","saved":"a: 1\n","disk":"# note\na: 1\nc: 3\n","remote":"a: 5\n","expected":"# note\na: 5\nc: 3\n"},
     {"name":"yaml emptied remote","format":"yaml","base":"a: 1\n","saved":"a: 1\n","disk":"a: 1\nb: 2\n","remote":"","expected":"b: 2\n"},
-    {"name":"text keeps both","format":"text","base":"a{}\nb{}\n","saved":"a{}\nb{}\n","disk":"A{}\nb{}\n","remote":"a{}\nB{}\n","expected":"A{}\nB{}\n"}
+    {"name":"text keeps both","format":"text","base":"a{}\nb{}\n","saved":"a{}\nb{}\n","disk":"A{}\nb{}\n","remote":"a{}\nB{}\n","expected":"A{}\nB{}\n"},
+    {"name":"moved blank line","format":"md","base":"}\n\n","saved":"}\n\n","disk":"\n}","remote":"\n","expected":"\n}"},
+    {"name":"edits around repeated lines","format":"md","base":"a\nb\n","saved":"a\nb\n","disk":"b\na\n","remote":"a\nb\nc\n","expected":"b\na\n"}
   ],
   "data": [
     {"name":"keys of both","format":"json","remote":"{\n  \"a\": 1,\n  \"n\": {\n    \"x\": 1\n  }\n}\n","local":"{\n  \"b\": 2,\n  \"n\": {\n    \"y\": 2\n  }\n}\n","expected":"{\n  \"a\": 1,\n  \"n\": {\n    \"x\": 1,\n    \"y\": 2\n  },\n  \"b\": 2\n}\n"},
