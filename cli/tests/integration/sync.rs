@@ -1188,6 +1188,43 @@ fn an_attachment_edit_keeps_a_remote_version_that_waits() {
     }
 }
 
+#[test]
+fn the_same_new_content_on_both_sides_makes_no_copy() {
+    let (_s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    std::thread::sleep(Duration::from_millis(50));
+    a.write("p.png", "v2 on both");
+    b.write("p.png", "v2 on both");
+    a.once();
+    b.once();
+    assert_eq!(b.files(), ["p.png"]);
+    b.expect_file("p.png", "v2 on both");
+}
+
+#[test]
+fn a_locally_edited_attachment_stays_in_place_while_the_download_fails() {
+    let (s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    let blobs = s.data.path().join("blobs");
+    let before: Vec<_> = std::fs::read_dir(&blobs).unwrap().map(|e| e.unwrap().path()).collect();
+    a.write("p.png", "v2 from A");
+    a.once();
+    let added = std::fs::read_dir(&blobs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| !before.contains(path))
+        .unwrap();
+    std::fs::rename(&added, s.data.path().join("hidden")).unwrap();
+    b.write("p.png", "v3 from B");
+    b.once_status(&[]);
+    assert_eq!(b.files(), ["p.png"]);
+    b.expect_file("p.png", "v3 from B");
+}
+
 #[cfg(unix)]
 fn set_writable(dir: &std::path::Path, on: bool) {
     use std::os::unix::fs::PermissionsExt;
