@@ -1888,7 +1888,7 @@ impl Engine {
                     AuditKind::Conflict,
                     Fields {
                         path: Some(alt),
-                        doc: Some(old_record.file.clone()),
+                        other: Some(old_record.file.clone()),
                         message: Some(format!("same path as another file, renamed from {to}")),
                         ..Fields::default()
                     },
