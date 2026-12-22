@@ -45,6 +45,7 @@ import { createNoteBinding, type NoteBindingHandle } from "./editor";
 import { remoteDelete, type RemoteDelete } from "./remote-delete";
 import { isMassDelete, type MassDeleteRule, type VaultSettingsStore } from "./settings";
 import { BlobSync } from "./blobs";
+import { renameChange, type RenameChangeInput } from "./attachment";
 import { PluginBundles } from "./bundles";
 import { Conflicts } from "./conflicts";
 
@@ -1903,27 +1904,44 @@ export class SyncEngine {
   /** Renames for a remote change. Another file at `to` follows the rules for two files on one path first. */
   private async renameOnto(old: FileRec, to: string): Promise<void> {
     const toKey = this.o.codec.pathKey(to);
-
-    if (toKey === old.pathKey || !(await this.o.fs.stat(to)) || !(await this.o.fs.stat(old.path)))
-      return this.renameFile(old.path, to);
-
     const holder = this.otherAt(toKey, old.file);
+    const { input, merged } = await this.renameInput(old, to, holder);
 
-    if (await this.sameBytesOrContent(old, to)) await this.removeTarget(to, holder);
-    // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
-    else if (holder && holder.rev > 0 && this.state.file(holder.file).pendingVer === undefined)
-      await this.stepAside(holder);
-    else return this.clash(old, to, holder);
+    switch (renameChange(input)) {
+      case "replace":
+        await this.removeTarget(to, holder);
+        break;
+      case "stepAside":
+        await this.stepAside(holder!);
+        break;
+      case "merge":
+        await this.removeTarget(to, holder);
+        await this.renameFile(old.path, to);
+        await this.o.fs.write(to, merged!);
+
+        return;
+      case "aside":
+        await this.moveAside(old, to, holder);
+        break;
+    }
 
     await this.renameFile(old.path, to);
   }
 
-  /** Two files on one path: merge them, or move the file at `to` aside. */
-  private async clash(old: FileRec, to: string, holder: FileRec | undefined): Promise<void> {
-    if (await this.mergeOnto(old, to, holder)) return;
+  /** What the rename decision needs to know, and the merged text when the two files merge. */
+  private async renameInput(
+    old: FileRec,
+    to: string,
+    holder: FileRec | undefined,
+  ): Promise<{ input: RenameChangeInput; merged: string | null }> {
+    const target =
+      this.o.codec.pathKey(to) !== old.pathKey && !!(await this.o.fs.stat(to)) && !!(await this.o.fs.stat(old.path));
+    // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
+    const synced = !!holder && holder.rev > 0 && this.state.file(holder.file).pendingVer === undefined;
+    const same = target && (await this.sameBytesOrContent(old, to));
+    const merged = target && !same ? await this.mergedOnto(old, to) : null;
 
-    await this.moveAside(old, to, holder);
-    await this.renameFile(old.path, to);
+    return { input: { target, same, synced, merges: merged !== null }, merged };
   }
 
   private otherAt(pathKey: string, file: string): FileRec | undefined {
@@ -1962,23 +1980,16 @@ export class SyncEngine {
     return !!format && contentEqual(format, await this.o.fs.read(old.path), await this.o.fs.read(to));
   }
 
-  /** For data and config files, the keys of both files stay. Returns false when they do not merge. */
-  private async mergeOnto(old: FileRec, to: string, holder: FileRec | undefined): Promise<boolean> {
+  /** The keys of both files, for data and config files. Null when the two do not merge. */
+  private async mergedOnto(old: FileRec, to: string): Promise<string | null> {
     const format = formatFor(to, old.type);
 
-    if (!format || (old.type !== FileType.Data && old.type !== FileType.Config)) return false;
+    if (!format || (old.type !== FileType.Data && old.type !== FileType.Config)) return null;
 
     const theirs = await this.o.fs.read(old.path);
     const mine = await this.o.fs.read(to);
-    const merged = to === this.bundles.sharedPath ? mergeIdLists(theirs, mine) : mergeData(format, theirs, mine);
 
-    if (merged === null) return false;
-
-    await this.removeTarget(to, holder);
-    await this.renameFile(old.path, to);
-    await this.o.fs.write(to, merged);
-
-    return true;
+    return to === this.bundles.sharedPath ? mergeIdLists(theirs, mine) : mergeData(format, theirs, mine);
   }
 
   /** Forgets a local file whose content the renamed file takes over. */
