@@ -195,3 +195,31 @@ async fn a_remote_delete_counts_only_when_it_is_new_and_the_file_was_on_disk() {
         "a file that was never on the disk"
     );
 }
+
+/// A synced note with nothing left to send, and the record that a delete from another device gives it.
+async fn synced_note(engine: &mut Engine, text: &str) -> (Rec, Rec) {
+    let id = local_file(engine, "n.md", text).await;
+    engine.drop_unsent(&id).unwrap();
+    engine.files.set_pending_index(&id, false);
+    engine.docs.get_mut(&id).unwrap().has_cursor = true;
+    let record = engine.files.get_mut(&id).unwrap();
+    record.last_hash = Some(sha256_hex(text.as_bytes()));
+    let old = record.clone();
+    let mut deleted = old.clone();
+    deleted.deleted = true;
+    deleted.rev = old.rev + 1;
+    (old, deleted)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_delete_keeps_a_file_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let (old, mut deleted) = synced_note(&mut engine, "n\n").await;
+    let path = dir.path().join("vault/n.md");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(engine.replace_previous(&old, &mut deleted).is_err());
+    assert!(path.exists());
+}

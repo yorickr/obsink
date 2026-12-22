@@ -1391,7 +1391,8 @@ impl Engine {
     fn counts_as_delete(&self, entry: &Entry) -> bool {
         self.deletes_live(entry)
             && self.files.get(&entry.file).is_some_and(|file_record| {
-                let unsent = self.edited_locally(file_record);
+                // A file that cannot be read is not counted. The delete of it fails and runs again.
+                let unsent = self.edited_locally(file_record).unwrap_or(true);
                 self.remote_delete_of(file_record, entry.rev.unwrap_or(0), unsent) == RemoteDelete::Remove
             })
     }
@@ -1589,7 +1590,7 @@ impl Engine {
     /// Applies what a changed remote entry means for the record it replaces.
     fn replace_previous(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
         if file_record.deleted {
-            let unsent = self.edited_locally(old_record);
+            let unsent = self.edited_locally(old_record)?;
             if self.remote_delete_of(old_record, file_record.rev, unsent) == RemoteDelete::Keep {
                 self.kept_after_delete.insert(old_record.path.clone());
             } else {
@@ -1714,28 +1715,26 @@ impl Engine {
         self.on_remote_blob(&entry.file).await
     }
 
-    fn edited_locally(&self, file_record: &Rec) -> bool {
+    /// An error means that the file is there and cannot be read, so it must not be removed or replaced.
+    fn edited_locally(&self, file_record: &Rec) -> Result<bool> {
         if self.root.is_gone(&file_record.path) {
-            return false;
+            return Ok(false);
         }
-        if file_record.ftype.is_doc() {
+        Ok(if file_record.ftype.is_doc() {
             self.docs
                 .get(&file_record.file)
                 .is_some_and(|doc_state| doc_state.dirty)
                 || self.store.dirty_docs().is_ok_and(|ids| ids.contains(&file_record.file))
                 || self
                     .root
-                    .read(&file_record.path)
-                    .is_ok_and(|file_bytes| Some(sha256_hex(&file_bytes)) != file_record.last_hash)
+                    .read_if_present(&file_record.path)
+                    .context("cannot read a file")?
+                    .is_some_and(|file_bytes| Some(sha256_hex(&file_bytes)) != file_record.last_hash)
         } else {
             file_record.blob_pending
-                || self
-                    .root
-                    .resolve(&file_record.path)
-                    .ok()
-                    .and_then(|abs| sha256_file(&abs).ok())
-                    .is_some_and(|content_hash| Some(content_hash) != file_record.last_hash)
-        }
+                || Some(sha256_file(&self.root.resolve(&file_record.path)?).context("cannot read a file")?)
+                    != file_record.last_hash
+        })
     }
 
     fn remove_local(&mut self, file_record: &Rec) -> Result<()> {
@@ -2979,7 +2978,7 @@ impl Engine {
 
     /// Prepares the record of an entry that turned a doc into a blob, or back. A local edit stays as a conflict copy.
     async fn receive_conversion(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
-        let edited = self.edited_locally(old_record);
+        let edited = self.edited_locally(old_record)?;
         self.drop_doc(&old_record.file)?;
         self.store.del_pending(keys::PENDING_BLOB_UP, &old_record.file)?;
         file_record.last_hash = None;
