@@ -137,8 +137,6 @@ export class BlobSync {
     if (!exists && synced) return;
 
     await this.engine.lock(fileRecord.file, async () => {
-      if (exists && !synced) return this.reconcileBlob(fileRecord);
-
       const blobBytes = await this.tryDownloadAttachment(fileRecord);
 
       if (!blobBytes) return this.scheduleDownloadRetry(fileRecord);
@@ -148,9 +146,9 @@ export class BlobSync {
     });
   }
 
-  /** Writes a downloaded blob. A local edit of the file stays as a copy, unless it is the same content. */
+  /** Writes a downloaded blob. A local file that was edited or never synced stays as a copy, unless it is the same content. */
   private async installBlob(fileRecord: FileRec, blobBytes: Uint8Array, exists: boolean): Promise<void> {
-    if (exists && (await this.blobEditedLocally(fileRecord))) {
+    if (exists && (!this.engine.state.file(fileRecord.file).blobState || (await this.blobEditedLocally(fileRecord)))) {
       const plain = await sha256Hex(blobBytes);
 
       if ((await sha256Hex(await this.engine.o.fs.readBinary(fileRecord.path))) === plain) {
@@ -213,10 +211,10 @@ export class BlobSync {
 
   /** Renames the locally edited file to a conflict copy, registers a conflict for it, and clears the sync state of `fileRecord`. */
   async keepBlobCopy(fileRecord: FileRec): Promise<void> {
-    const alt = await this.engine.moveToConflictCopy(fileRecord.path, "attachment changed on both sides", {
-      doc: fileRecord.file,
-      pending: true,
-    });
+    const why = this.engine.state.file(fileRecord.file).blobState
+      ? "attachment changed on both sides"
+      : "attachment differs from the synced file";
+    const alt = await this.engine.moveToConflictCopy(fileRecord.path, why, { doc: fileRecord.file, pending: true });
 
     this.engine.state.markBlobPending(fileRecord.file, false);
     this.engine.keptAfterDelete.add(alt);
@@ -268,31 +266,6 @@ export class BlobSync {
           .catch((error) => this.engine.log(BUNDLE_FAILED, id, error));
   }
 
-  /** A new local file at the path of a synced blob: the same content is adopted, other content moves aside. */
-  private async meetRemoteBlob(
-    fileRecord: FileRec,
-    plain: string,
-    stat: { mtime: number; size: number },
-  ): Promise<void> {
-    const remote = await this.tryDownloadAttachment(fileRecord);
-
-    if (!remote) return;
-
-    if ((await sha256Hex(remote)) === plain) {
-      this.engine.state.setBlobState(fileRecord.file, { blob: fileRecord.blob!, plain });
-      this.engine.state.setStat(fileRecord.file, stat);
-
-      return;
-    }
-
-    this.engine.debounceLocal(
-      await this.engine.moveToConflictCopy(fileRecord.path, "attachment differs from the synced file", {
-        doc: fileRecord.file,
-      }),
-    );
-    await this.writeBlobLocal(fileRecord, remote);
-  }
-
   async reconcileBlob(fileRecord: FileRec): Promise<void> {
     if (this.engine.state.file(fileRecord.file).converting) return;
 
@@ -341,7 +314,7 @@ export class BlobSync {
     );
   }
 
-  /** A local edit while a remote version waits follows the rule for an attachment changed on both sides. */
+  /** A local file that meets a remote version follows the rule for an attachment changed on both sides. */
   private async meetWaitingBlob(fileRecord: FileRec): Promise<void> {
     const remote = await this.tryDownloadAttachment(fileRecord);
 
@@ -366,7 +339,7 @@ export class BlobSync {
       return;
     }
 
-    if (!known && fileRecord.blob && !plugin) return this.meetRemoteBlob(fileRecord, plain, stat);
+    if (!known && fileRecord.blob && !plugin) return this.meetWaitingBlob(fileRecord);
 
     await this.engine.publishEdit(fileRecord, known && !plugin);
   }
