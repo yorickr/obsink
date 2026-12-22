@@ -1642,9 +1642,12 @@ export class SyncEngine {
   }
 
   private async unsentEdit(old: FileRec): Promise<boolean> {
+    // A file that is gone from the disk has nothing to keep.
+    if (!(await this.o.fs.stat(old.path))) return false;
+
     if (isDocType(old.type)) return this.docEditedLocally(old);
 
-    if (old.type !== FileType.Blob || !(await this.o.fs.stat(old.path))) return false;
+    if (old.type !== FileType.Blob) return false;
 
     // A file that was never synced here has content that the relay does not have.
     return !this.state.file(old.file).blobState || this.blobs.blobEditedLocally(old);
