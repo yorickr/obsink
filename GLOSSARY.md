@@ -12,6 +12,8 @@ These words have one meaning in Obsink docs.
 - **Relay**: the Obsink server. It stores encrypted data and sends each change to the other devices. It cannot read or merge the content.
 - **Snapshot**: a saved state of one doc. A device makes snapshots so that the server can delete old small updates. You can restore a file to a snapshot.
 - **Allowlist**: the list of path patterns that sync. A file that is not on the list stays on the disk and is not synced.
+- **Base**: the text of a file that the disk and the doc last agreed on. A device uses it to merge an edit on the disk with a change from another device.
+- **Unsent edit**: a local change that the relay does not have yet.
 - **Conflict copy**: a second file that keeps your local data when a merge is not possible. Its name is `name (conflict <device>).ext`, with a number after the device name when that name is taken.
 - **Audit log**: the shared list of events (which device pushed, renamed, deleted, or had a conflict). All devices can read it.
 - **Login method**: how a device proves its identity. The two methods are device key (pairing code) and OIDC (login at an identity provider).
