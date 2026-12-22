@@ -133,8 +133,11 @@ export class BlobSync {
 
     const exists = !!(await this.engine.o.fs.stat(fileRecord.path));
 
+    // A synced file that is gone was deleted here. The delete handling takes it, with the mass delete check.
+    if (!exists && synced) return;
+
     await this.engine.lock(fileRecord.file, async () => {
-      if (exists !== !!synced) return this.reconcileBlob(fileRecord);
+      if (exists && !synced) return this.reconcileBlob(fileRecord);
 
       const blobBytes = await this.tryDownloadAttachment(fileRecord);
 
