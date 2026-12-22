@@ -2,8 +2,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
 use obsink::crypto::{Codec, Kind, derive_master_key};
+use obsink::merge::{merge_data, merge_disk_edit, merge_id_lists};
 use obsink::models::{Format, apply_file, content_equal, render_file};
 use obsink_protocol::http::KdfParams;
+use obsink_protocol::ids::sha256_hex;
 use obsink_protocol::testkit::{jstr as s, load_vector, vector_path};
 use serde_json::Value;
 use yrs::Doc;
@@ -199,4 +201,49 @@ fn settings_files_parse_like_the_plugin() {
             }
         }
     }
+}
+
+#[test]
+fn merge_decisions_match_the_plugin() {
+    let vectors = load_vector("merge.json");
+    let cases = |kind: &str| vectors[kind].as_array().unwrap().clone();
+    let mut wrong = Vec::new();
+    let mut check = |case: &Value, got: Option<String>| {
+        let same = match (got.as_deref(), case["expected"].as_str()) {
+            // A styleOnly case may differ in layout, but keeps the content and every comment.
+            (Some(got), Some(expected)) if case["styleOnly"].as_bool() == Some(true) => {
+                let comments = expected.lines().filter_map(|line| line.find('#').map(|at| &line[at..]));
+                content_equal(fmt(s(case, "format")), got, expected) && comments.into_iter().all(|c| got.contains(c))
+            }
+            (got, expected) => got == expected,
+        };
+        if !same {
+            wrong.push(format!(
+                "{}: got {got:?}, expected {}",
+                s(case, "name"),
+                case["expected"]
+            ));
+        }
+    };
+    for case in cases("diskEdit") {
+        let saved = case["saved"].as_str().map(|text| sha256_hex(text.as_bytes()));
+        let got = merge_disk_edit(
+            fmt(s(&case, "format")),
+            case["base"].as_str(),
+            &[saved.as_deref()],
+            s(&case, "disk"),
+            s(&case, "remote"),
+        );
+        check(&case, got);
+    }
+    for case in cases("data") {
+        check(
+            &case,
+            merge_data(fmt(s(&case, "format")), s(&case, "remote"), s(&case, "local")),
+        );
+    }
+    for case in cases("idLists") {
+        check(&case, merge_id_lists(s(&case, "remote"), s(&case, "local")));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
