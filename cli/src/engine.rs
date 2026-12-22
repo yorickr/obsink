@@ -1372,18 +1372,27 @@ impl Engine {
     }
 
     fn guard_remote_deletes(&self, entries: &[Entry]) -> Result<()> {
-        let n = entries.iter().filter(|entry| self.deletes_live(entry)).count();
+        let n = entries.iter().filter(|entry| self.counts_as_delete(entry)).count();
         if n > 0 {
             self.mass_guard(n, "remote deletes")?;
         }
         Ok(())
     }
 
+    /// True for a delete that waits, so that the mass delete check sees it with the next ones.
     fn deletes_live(&self, entry: &Entry) -> bool {
         entry.deleted
             && self.files.get(&entry.file).is_some_and(|file_record| {
                 !file_record.deleted
                     && self.remote_delete_of(file_record, entry.rev.unwrap_or(0), false) == RemoteDelete::Remove
+            })
+    }
+
+    fn counts_as_delete(&self, entry: &Entry) -> bool {
+        self.deletes_live(entry)
+            && self.files.get(&entry.file).is_some_and(|file_record| {
+                let unsent = self.edited_locally(file_record);
+                self.remote_delete_of(file_record, entry.rev.unwrap_or(0), unsent) == RemoteDelete::Remove
             })
     }
 

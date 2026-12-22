@@ -175,9 +175,16 @@ async fn a_remote_delete_counts_only_when_it_is_new_and_the_file_was_on_disk() {
     };
     let record = engine.files.get_mut(&id).unwrap();
     record.rev = 7;
-    record.last_hash = Some("hash".to_string());
-    assert!(engine.deletes_live(&delete(8)));
-    assert!(!engine.deletes_live(&delete(7)), "an old delete");
+    record.last_hash = Some(sha256_hex(b"n\n"));
+    engine.drop_unsent(&id).unwrap();
+    assert!(engine.counts_as_delete(&delete(8)));
+    assert!(!engine.counts_as_delete(&delete(7)), "an old delete");
+    engine.root.write_atomic("n.md", b"edit\n").unwrap();
+    assert!(!engine.counts_as_delete(&delete(8)), "a file with an unsent edit");
     engine.files.get_mut(&id).unwrap().last_hash = None;
-    assert!(!engine.deletes_live(&delete(8)), "a file that was never on the disk");
+    engine.root.remove_file("n.md").unwrap();
+    assert!(
+        !engine.counts_as_delete(&delete(8)),
+        "a file that was never on the disk"
+    );
 }
