@@ -1,11 +1,15 @@
 //! Merge of two edits of one file. All functions here are pure.
 
+use std::ops::Range;
+
 use obsink_protocol::ids::sha256_hex;
 use serde_json::Value;
-use similar::{Algorithm, DiffTag, capture_diff_slices};
 
 use crate::codec::{Obj, js_order};
 use crate::models::{Format, content_equal, indent_of, json_stringify, parse_data, patch_yaml, yaml_fresh};
+
+/// A range of the old lines and the range of the new lines that replaces it.
+type Change = (Range<usize>, Range<usize>);
 
 struct Hunk<'a> {
     start: usize,
@@ -18,15 +22,124 @@ fn split_lines(text: &str) -> Vec<&str> {
     text.lines().collect()
 }
 
+/// A point on a shortest edit path between two ranges, found from both ends. None when no line is equal.
+/// The plugin has the same code, so that both align equal lines alike.
+fn middle(old_lines: &[&str], new_lines: &[&str]) -> Option<(usize, usize)> {
+    let (old_len, new_len) = (old_lines.len() as isize, new_lines.len() as isize);
+    let max = (old_len + new_len + 1) / 2;
+    let delta = old_len - new_len;
+    let front = delta % 2 != 0;
+    let len = 2 * max + 2;
+    // The furthest old line of each diagonal, from the start and from the end.
+    let mut ends = [vec![-1isize; len as usize], vec![-1isize; len as usize]];
+    // Diagonals that left the grid are not walked again.
+    let mut trim = [[0isize; 2]; 2];
+    ends[0][(max + 1) as usize] = 0;
+    ends[1][(max + 1) as usize] = 0;
+    for depth in 0..max {
+        for side in [0, 1] {
+            let mut diagonal = -depth + trim[side][0];
+            while diagonal <= depth - trim[side][1] {
+                let at = (max + diagonal) as usize;
+                let down = diagonal == -depth || (diagonal != depth && ends[side][at - 1] < ends[side][at + 1]);
+                let mut old_at = if down {
+                    ends[side][at + 1]
+                } else {
+                    ends[side][at - 1] + 1
+                };
+                let mut new_at = old_at - diagonal;
+                let is_equal = |old_at: isize, new_at: isize| {
+                    let (old_index, new_index) = if side == 0 {
+                        (old_at, new_at)
+                    } else {
+                        (old_len - old_at - 1, new_len - new_at - 1)
+                    };
+                    old_lines[old_index as usize] == new_lines[new_index as usize]
+                };
+                while old_at < old_len && new_at < new_len && is_equal(old_at, new_at) {
+                    old_at += 1;
+                    new_at += 1;
+                }
+                ends[side][at] = old_at;
+                if old_at > old_len {
+                    trim[side][1] += 2;
+                } else if new_at > new_len {
+                    trim[side][0] += 2;
+                } else if front == (side == 0) {
+                    let other = max + delta - diagonal;
+                    if other >= 0 && other < len && ends[1 - side][other as usize] != -1 {
+                        let reached = ends[1 - side][other as usize];
+                        if side == 0 && old_at >= old_len - reached {
+                            return Some((old_at as usize, new_at as usize));
+                        }
+                        if side == 1 && reached >= old_len - old_at {
+                            return Some((reached as usize, (max + reached - other) as usize));
+                        }
+                    }
+                }
+                diagonal += 2;
+            }
+        }
+    }
+    None
+}
+
+/// Adds the changed ranges of `old_lines[old]` that turn it into `new_lines[new]`, in order.
+fn changes(
+    old_lines: &[&str],
+    new_lines: &[&str],
+    mut old: Range<usize>,
+    mut new: Range<usize>,
+    out: &mut Vec<Change>,
+) {
+    while !old.is_empty() && !new.is_empty() && old_lines[old.start] == new_lines[new.start] {
+        old.start += 1;
+        new.start += 1;
+    }
+    while !old.is_empty() && !new.is_empty() && old_lines[old.end - 1] == new_lines[new.end - 1] {
+        old.end -= 1;
+        new.end -= 1;
+    }
+    let split = if old.is_empty() || new.is_empty() {
+        None
+    } else {
+        middle(&old_lines[old.clone()], &new_lines[new.clone()])
+    };
+    if let Some((old_at, new_at)) = split {
+        changes(
+            old_lines,
+            new_lines,
+            old.start..old.start + old_at,
+            new.start..new.start + new_at,
+            out,
+        );
+        changes(
+            old_lines,
+            new_lines,
+            old.start + old_at..old.end,
+            new.start + new_at..new.end,
+            out,
+        );
+    } else if !old.is_empty() || !new.is_empty() {
+        match out.last_mut() {
+            Some((last_old, last_new)) if last_old.end == old.start && last_new.end == new.start => {
+                last_old.end = old.end;
+                last_new.end = new.end;
+            }
+            _ => out.push((old, new)),
+        }
+    }
+}
+
 /// The changed ranges of `base` that turn it into `side`.
 fn hunks<'a>(base: &[&str], side: &[&'a str], ours: bool) -> Vec<Hunk<'a>> {
-    capture_diff_slices(Algorithm::Myers, base, side)
-        .iter()
-        .filter(|operation| operation.tag() != DiffTag::Equal)
-        .map(|operation| Hunk {
-            start: operation.old_range().start,
-            end: operation.old_range().end,
-            lines: side[operation.new_range()].to_vec(),
+    let mut out = Vec::new();
+    changes(base, side, 0..base.len(), 0..side.len(), &mut out);
+    out.into_iter()
+        .map(|(old, new)| Hunk {
+            start: old.start,
+            end: old.end,
+            lines: side[new].to_vec(),
             ours,
         })
         .collect()
