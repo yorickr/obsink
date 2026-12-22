@@ -239,7 +239,7 @@ export async function makeClient(
       allowlist: vaultSettings.allowlist,
       largeFileBytes: () => vaultSettings.largeFileBytes,
       pluginSync: () => !!o.syncPluginCode,
-      pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.sharedPlugins(), o.pluginOverrides ?? {}),
+      pluginRuns: (id) => !!o.syncPluginCode && runsHere(id, engine.bundles.sharedPlugins(), o.pluginOverrides ?? {}),
     }),
     vaultSettings,
     massDelete: () => o.massDelete ?? DEFAULT_MASS_DELETE,

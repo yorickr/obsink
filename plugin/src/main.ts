@@ -430,7 +430,7 @@ export default class LiveVaultSync extends Plugin {
   }
 
   /** True when the plugin runs on this device. */
-  runsHere(id: string, shared: ReadonlySet<string> = this.engine?.sharedPlugins() ?? new Set()): boolean {
+  runsHere(id: string, shared: ReadonlySet<string> = this.engine?.bundles.sharedPlugins() ?? new Set()): boolean {
     const blocked = Platform.isMobile && !!this.internals.manifests()[id]?.isDesktopOnly;
 
     return runsHere(id, shared, this.settings.pluginOverrides, blocked);
@@ -622,7 +622,7 @@ export default class LiveVaultSync extends Plugin {
 
     if (!engine) return void new Notice(NOT_RUNNING);
 
-    if (!engine.pendingConflicts().length && !engine.pendingFailures().length)
+    if (!engine.conflicts.pendingConflicts().length && !engine.pendingFailures().length)
       return void new Notice("No pending conflicts");
 
     new ConflictModal(this.app, engine).open();
@@ -698,7 +698,7 @@ export default class LiveVaultSync extends Plugin {
     let versions;
 
     try {
-      const blobs = await engine.listBlobVersions(file.path);
+      const blobs = await engine.blobs.listBlobVersions(file.path);
 
       versions = await engine.listVersions(file.path);
 
@@ -1143,12 +1143,12 @@ class SyncSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             if (!plugin.engine) return;
 
-            const next = new Set(plugin.engine.sharedPlugins());
+            const next = new Set(plugin.engine.bundles.sharedPlugins());
 
             if (value) next.add(id);
             else next.delete(id);
 
-            await plugin.engine.setSharedPlugins(next);
+            await plugin.engine.bundles.setSharedPlugins(next);
             await changed([id]);
           }),
       )
@@ -1173,7 +1173,7 @@ class SyncSettingTab extends PluginSettingTab {
             if (!plugin.engine || !(await ask(this.app, `Delete ${manifest?.name ?? id} from all devices?`, "Delete")))
               return;
 
-            await plugin.engine.deletePlugin(id);
+            await plugin.engine.bundles.deletePlugin(id);
             await plugin.internals.uninstall(id);
             delete plugin.settings.pluginOverrides[id];
             await plugin.saveSettings();
@@ -1196,13 +1196,13 @@ class SyncSettingTab extends PluginSettingTab {
           plugin.settings.syncPluginCode = enabled;
           await plugin.saveSettings();
           drawPlugins();
-          await plugin.engine?.ensureSharedPlugins();
-          await changed(plugin.engine?.remotePlugins() ?? []);
+          await plugin.engine?.bundles.ensureSharedPlugins();
+          await changed(plugin.engine?.bundles.remotePlugins() ?? []);
         }),
       );
     const list = element.createDiv();
     const changed = async (ids: string[]) => {
-      await plugin.engine?.pluginToggled(ids);
+      await plugin.engine?.bundles.pluginToggled(ids);
       await plugin.internals.loadManifests();
       plugin.reloader?.refresh();
       drawPlugins();
@@ -1213,8 +1213,8 @@ class SyncSettingTab extends PluginSettingTab {
       if (!plugin.settings.syncPluginCode) return;
 
       const manifests = plugin.internals.manifests();
-      const shared = plugin.engine?.sharedPlugins() ?? new Set<string>();
-      const ids = new Set([...Object.keys(manifests), ...(plugin.engine?.remotePlugins() ?? []), ...shared]);
+      const shared = plugin.engine?.bundles.sharedPlugins() ?? new Set<string>();
+      const ids = new Set([...Object.keys(manifests), ...(plugin.engine?.bundles.remotePlugins() ?? []), ...shared]);
 
       ids.delete(PLUGIN_ID);
       const name = (id: string) => manifests[id]?.name ?? id;

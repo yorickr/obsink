@@ -177,7 +177,7 @@ describe("long-offline device", () => {
     const copies = a.fs.paths().filter((p) => p !== "att/pic.png");
     expect(copies).toHaveLength(1);
     expect([...(await a.fs.readBinary(copies[0]))].join()).toBe([...mine].join());
-    const pending = a.engine.pendingConflicts();
+    const pending = a.engine.conflicts.pendingConflicts();
     expect(pending).toHaveLength(1);
     expect(pending[0].kind).toBe("blob");
     expect(pending[0].path).toBe(copies[0]);

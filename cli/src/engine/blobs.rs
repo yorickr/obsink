@@ -267,10 +267,7 @@ impl Engine {
         file_record.blob_pending = false;
         file_record.last_hash = Some(plain);
         file_record.synced_blob = Some(blob);
-        if let Some(found) = stat {
-            file_record.mtime_ms = found.mtime_ms;
-            file_record.size = found.size;
-        }
+        file_record.set_stat(stat);
         self.put_index(&file).await
     }
 
@@ -312,10 +309,7 @@ impl Engine {
         let stored = self.files.get_mut(&file).unwrap();
         stored.last_hash = Some(plain);
         stored.synced_blob = Some(blob);
-        if let Some(found) = file_stat {
-            stored.mtime_ms = found.mtime_ms;
-            stored.size = found.size;
-        }
+        stored.set_stat(file_stat);
         self.save_rec(&file)
     }
 
@@ -463,8 +457,7 @@ impl Engine {
         let plain = sha256_file(&abs)?;
         if file_record.synced_blob.is_some() && file_record.last_hash.as_deref() == Some(plain.as_str()) {
             let stored = self.files.get_mut(id).unwrap();
-            stored.mtime_ms = found.mtime_ms;
-            stored.size = found.size;
+            stored.set_stat(Some(found));
             return self.save_rec(id);
         }
         if file_record.synced_blob.is_some()
@@ -497,8 +490,7 @@ impl Engine {
                 let stored = self.files.get_mut(id).unwrap();
                 stored.last_hash = Some(plain);
                 stored.synced_blob = file_record.blob.clone();
-                stored.mtime_ms = found.mtime_ms;
-                stored.size = found.size;
+                stored.set_stat(Some(found));
                 self.save_rec(id)
             }
             Some(false) => {
@@ -557,10 +549,7 @@ impl Engine {
         file_record.blob = Some(blob.to_string());
         file_record.synced_blob = Some(blob.to_string());
         file_record.last_hash = Some(content_hash);
-        if let Some(found) = file_stat {
-            file_record.mtime_ms = found.mtime_ms;
-            file_record.size = found.size;
-        }
+        file_record.set_stat(file_stat);
         Ok(())
     }
 

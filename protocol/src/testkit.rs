@@ -156,11 +156,6 @@ pub fn jstr<'a>(json_value: &'a Value, field_name: &str) -> &'a str {
     json_value[field_name].as_str().unwrap()
 }
 
-/// The server env that turns OIDC on for `issuer` and allows the comma separated `subs`.
-pub fn oidc_env(issuer: &Issuer, subs: &str) -> Vec<(String, String)> {
-    issuer.oidc_env(subs)
-}
-
 /// Borrows an owned env list for `ServerProc::start`.
 pub fn env_refs(env: &[(String, String)]) -> Vec<(&str, &str)> {
     env.iter()
@@ -174,6 +169,7 @@ pub struct Issuer {
 }
 
 impl Issuer {
+    /// The server env that turns OIDC on for this issuer and allows the comma separated `subs`.
     pub fn oidc_env(&self, subs: &str) -> Vec<(String, String)> {
         vec![
             ("OBSINK_OIDC_ISSUER".into(), self.url.clone()),

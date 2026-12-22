@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::engine::Fatal;
+use crate::engine::fatal;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pairing {
@@ -64,14 +64,6 @@ pub struct Config {
     pub dir: PathBuf,
 }
 
-fn not_ready<T>(message: &str) -> Result<T> {
-    Err(Fatal {
-        code: 2,
-        msg: message.to_string(),
-    }
-    .into())
-}
-
 impl Config {
     pub fn new(dir: Option<PathBuf>) -> Config {
         Config {
@@ -90,7 +82,7 @@ impl Config {
     pub fn pairing(&self) -> Result<Pairing> {
         match std::fs::read_to_string(self.pairing_path()) {
             Ok(pairing_json) => Ok(serde_json::from_str(&pairing_json).context("pairing file is damaged")?),
-            Err(_) => not_ready("not paired. Run `obsink pair` or `obsink login` first."),
+            Err(_) => fatal(2, "not paired. Run `obsink pair` or `obsink login` first."),
         }
     }
 
@@ -153,7 +145,7 @@ impl Config {
 
     pub fn master_key(&self) -> Result<[u8; 32]> {
         let Some(secret_hex) = self.secret(MASTER_KEY) else {
-            return not_ready("not unlocked. Run `obsink unlock` first.");
+            return fatal(2, "not unlocked. Run `obsink unlock` first.");
         };
         let key_bytes = hex::decode(secret_hex).context("stored key is damaged")?;
         key_bytes

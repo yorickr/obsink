@@ -526,7 +526,7 @@ export class BlobVersionsModal extends Modal {
     private path: string,
     private versions: { rev: number; created: number; device: string | null; size: number }[],
     private snapshots: { upto: number; created: number; size: number }[],
-    private engine: Pick<SyncEngine, "restoreBlobVersion" | "restoreVersion">,
+    private engine: Pick<SyncEngine, "blobs" | "restoreVersion">,
   ) {
     super(app);
   }
@@ -541,7 +541,7 @@ export class BlobVersionsModal extends Modal {
       ...this.versions.map((version) => ({
         created: version.created,
         text: `${version.device ?? "unknown device"} (${version.size} bytes)`,
-        restore: () => this.engine.restoreBlobVersion(this.path, version.rev),
+        restore: () => this.engine.blobs.restoreBlobVersion(this.path, version.rev),
       })),
       ...this.snapshots.map((snapshot) => ({
         created: snapshot.created,
@@ -590,14 +590,7 @@ export class ConflictModal extends Modal {
     app: App,
     private engine: Pick<
       SyncEngine,
-      | "pendingConflicts"
-      | "conflictTexts"
-      | "conflictInfo"
-      | "resolveConflict"
-      | "pendingFailures"
-      | "retryFailure"
-      | "proposedName"
-      | "renameFailure"
+      "conflicts" | "pendingFailures" | "retryFailure" | "proposedName" | "renameFailure"
     >,
   ) {
     super(app);
@@ -619,7 +612,7 @@ export class ConflictModal extends Modal {
     const element = this.contentEl;
 
     element.empty();
-    const list = this.engine.pendingConflicts();
+    const list = this.engine.conflicts.pendingConflicts();
     const failures = this.engine.pendingFailures();
 
     this.renderFailures(element, failures);
@@ -696,12 +689,12 @@ export class ConflictModal extends Modal {
 
   private async renderDiff(
     diffEl: HTMLElement,
-    chunk: ReturnType<SyncEngine["pendingConflicts"]>[number],
+    chunk: ReturnType<SyncEngine["conflicts"]["pendingConflicts"]>[number],
     token: number,
   ): Promise<void> {
     try {
       if (chunk.kind === "blob") {
-        const i = await this.engine.conflictInfo(chunk.file);
+        const i = await this.engine.conflicts.conflictInfo(chunk.file);
 
         if (token !== this.token) return;
 
@@ -713,7 +706,7 @@ export class ConflictModal extends Modal {
         return;
       }
 
-      const texts = await this.engine.conflictTexts(chunk.file);
+      const texts = await this.engine.conflicts.conflictTexts(chunk.file);
 
       if (token !== this.token) return;
 
@@ -739,7 +732,7 @@ export class ConflictModal extends Modal {
   }
 
   private async resolve(conflict: PendingConflict, choice: ConflictChoice): Promise<void> {
-    await this.act("Resolve failed: ", () => this.engine.resolveConflict(conflict.file, choice));
+    await this.act("Resolve failed: ", () => this.engine.conflicts.resolveConflict(conflict.file, choice));
   }
 }
 

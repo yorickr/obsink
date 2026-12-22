@@ -140,7 +140,7 @@ export class PluginReloader implements PluginHooks {
 
     await this.applyRunning(want);
     want.add(this.selfId);
-    await this.engine()?.writeEnabled(want);
+    await this.engine()?.bundles.writeEnabled(want);
     this.internals.setEnabledPlugins(want);
   }
 

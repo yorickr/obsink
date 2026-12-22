@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::{Config, DEVICE_KEY, OidcCfg, Pairing, REFRESH_TOKEN};
-use crate::engine::Fatal;
+use crate::engine::fatal;
 use crate::transport::{b64d, b64e};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,14 +43,6 @@ pub fn http_client() -> reqwest::Client {
         .expect("http client")
 }
 
-fn relogin<T>(message: &str) -> Result<T> {
-    Err(Fatal {
-        code: 2,
-        msg: message.to_string(),
-    }
-    .into())
-}
-
 /// `POST /auth/login`. A 401 is fatal: the device must pair or log in again.
 pub async fn server_login(http: &reqwest::Client, server: &str, body: LoginReq) -> Result<Session> {
     let response = http
@@ -59,7 +51,7 @@ pub async fn server_login(http: &reqwest::Client, server: &str, body: LoginReq) 
         .send()
         .await?;
     if response.status() == 401 {
-        return relogin("the server refused the login. Pair or log in again.");
+        return fatal(2, "the server refused the login. Pair or log in again.");
     }
     if !response.status().is_success() {
         bail!("login failed ({})", response.status());
@@ -126,7 +118,7 @@ impl Auth {
         let body = match &path.oidc {
             None => {
                 let Some(hexkey) = self.cfg.secret(DEVICE_KEY) else {
-                    return relogin("no device key. Run `obsink pair` first.");
+                    return fatal(2, "no device key. Run `obsink pair` first.");
                 };
                 let signing_key = SigningKey::from_slice(&hex::decode(hexkey)?)
                     .map_err(|_| anyhow!("stored device key is damaged"))?;
@@ -163,7 +155,7 @@ impl Auth {
     /// Trades the stored refresh token for a new access token. Keeps a rotated refresh token.
     async fn refresh(&self, oidc: &OidcCfg) -> Result<String> {
         let Some(runtime) = self.cfg.secret(REFRESH_TOKEN) else {
-            return relogin("no refresh token. Run `obsink login` again.");
+            return fatal(2, "no refresh token. Run `obsink login` again.");
         };
         let response = self
             .http
@@ -176,7 +168,10 @@ impl Auth {
             .send()
             .await?;
         if response.status().is_client_error() {
-            return relogin("the identity provider refused the refresh token. Run `obsink login` again.");
+            return fatal(
+                2,
+                "the identity provider refused the refresh token. Run `obsink login` again.",
+            );
         }
         if !response.status().is_success() {
             bail!("token refresh failed ({})", response.status());

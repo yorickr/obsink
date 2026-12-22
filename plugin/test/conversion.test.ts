@@ -76,9 +76,9 @@ describe("type conversion", () => {
     a.fs.userWrite("n.md", "small again\n");
     await waitFor(() => typeOf(a, "n.md") === "note", "a note");
     await settle();
-    const versions = await a.engine.listBlobVersions("n.md");
+    const versions = await a.engine.blobs.listBlobVersions("n.md");
     expect(versions.length).toBe(1);
-    await a.engine.restoreBlobVersion("n.md", versions[0].rev);
+    await a.engine.blobs.restoreBlobVersion("n.md", versions[0].rev);
     await waitFor(() => has(a, "n.md", BIG) && typeOf(a, "n.md") === "blob", "the restored blob");
   });
 

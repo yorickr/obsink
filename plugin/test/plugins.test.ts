@@ -49,7 +49,7 @@ function installedFs(version: string, code = "code " + version): FakeFS {
 }
 
 const enabled = (c: TestClient): string[] => JSON.parse(c.fs.text(ENABLED_PLUGINS) ?? "[]");
-const shared = (c: TestClient): string[] => [...c.engine.sharedPlugins()].sort();
+const shared = (c: TestClient): string[] => [...c.engine.bundles.sharedPlugins()].sort();
 /** What `PluginReloader.syncEnabled` runs: the plugin is installed and runs here. */
 const runs = (c: TestClient, id: string): boolean =>
   c.fs.files.has(`.obsidian/plugins/${id}/manifest.json`) && (c.engine as any).o.settings().pluginRuns(id);
@@ -115,12 +115,12 @@ describe("plugin bundles", () => {
     install(a, "1.0.0");
     a.fs.userWrite(P + "data.json", JSON.stringify({ x: 1 }));
     await waitFor(() => version(b) === "1.0.0" && !!b.fs.text(P + "data.json"), "plugin on B");
-    await a.engine.deletePlugin("foo");
+    await a.engine.bundles.deletePlugin("foo");
     expect(la).toContain("removing foo");
     expect([...a.fs.files.keys()].filter((p) => p.startsWith(P))).toEqual([]);
     await waitFor(() => ![...b.fs.files.keys()].some((p) => p.startsWith(P)), "plugin gone on B");
     expect(lb).toContain("removing foo");
-    expect(a.engine.remotePlugins()).toEqual([]);
+    expect(a.engine.bundles.remotePlugins()).toEqual([]);
   });
 
   it("deletes a plugin on a device where it is off", async () => {
@@ -128,13 +128,13 @@ describe("plugin bundles", () => {
     const b = await cl.client("B", { syncPluginCode: true });
     install(a, "1.0.0");
     await waitFor(() => version(b) === "1.0.0", "plugin on B");
-    await a.engine.setSharedPlugins([]);
+    await a.engine.bundles.setSharedPlugins([]);
     await waitFor(() => shared(b).length === 0, "foo off on B");
-    await a.engine.deletePlugin("foo");
+    await a.engine.bundles.deletePlugin("foo");
     await waitFor(() => ![...b.fs.files.keys()].some((p) => p.startsWith(P)), "plugin gone on B");
     await b.engine.scan();
     await settle(300);
-    expect(a.engine.remotePlugins()).toEqual([]);
+    expect(a.engine.bundles.remotePlugins()).toEqual([]);
   });
 
   it("keeps a plugin that is always off out of sync on one device", async () => {
@@ -153,7 +153,7 @@ describe("plugin bundles", () => {
     );
     await settle(600);
     expect(version(b)).toBe("1.0.0");
-    expect(b.engine.remotePlugins()).toEqual(["foo"]);
+    expect(b.engine.bundles.remotePlugins()).toEqual(["foo"]);
 
     for (const f of ["main.js", "styles.css", "lib/x.wasm", "manifest.json"]) b.fs.userRemove(P + f);
     await settle(600);
@@ -163,7 +163,7 @@ describe("plugin bundles", () => {
     expect(a.engine.recByPath(P + "manifest.json")?.deleted).toBe(false);
 
     delete pluginOverrides.foo;
-    await b.engine.pluginToggled(["foo"]);
+    await b.engine.bundles.pluginToggled(["foo"]);
     await waitFor(() => version(b) === "1.1.0", "1.1.0 on B");
     expect(b.fs.text(P + "main.js")).toBe("code 1.1.0");
     expect(b.fs.text(P + "styles.css")).toBe(".x{}");
@@ -224,15 +224,18 @@ describe("shared plugin list", () => {
     const b = await cl.client("B", ob);
     install(a, "1.0.0");
     install(a, "2.0.0", "bar code", "bar");
-    await waitFor(() => shared(a).join() === "bar,foo" && a.engine.remotePlugins().length === 2, "both indexed");
-    await a.engine.setSharedPlugins(["foo"]);
+    await waitFor(
+      () => shared(a).join() === "bar,foo" && a.engine.bundles.remotePlugins().length === 2,
+      "both indexed",
+    );
+    await a.engine.bundles.setSharedPlugins(["foo"]);
     await waitFor(() => shared(b).join() === "foo", "shared list on B");
     await settle(300);
     expect(b.fs.files.has(P + "manifest.json")).toBe(false);
 
     ob.syncPluginCode = true;
-    await b.engine.ensureSharedPlugins();
-    await b.engine.pluginToggled(b.engine.remotePlugins());
+    await b.engine.bundles.ensureSharedPlugins();
+    await b.engine.bundles.pluginToggled(b.engine.bundles.remotePlugins());
     await waitFor(() => version(b) === "1.0.0", "foo on B");
     expect(runs(b, "foo")).toBe(true);
     await settle(400);
@@ -244,7 +247,10 @@ describe("shared plugin list", () => {
     const a = await cl.client("A", { syncPluginCode: true });
     const b = await cl.client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" } });
     install(a, "1.0.0");
-    await waitFor(() => shared(b).join() === "foo" && b.engine.remotePlugins().includes("foo"), "foo shared on B");
+    await waitFor(
+      () => shared(b).join() === "foo" && b.engine.bundles.remotePlugins().includes("foo"),
+      "foo shared on B",
+    );
     await settle(600);
     expect(b.fs.files.has(P + "manifest.json")).toBe(false);
     expect(runs(b, "foo")).toBe(false);
@@ -274,7 +280,7 @@ describe("shared plugin list", () => {
     install(a, "1.0.0");
     await waitFor(() => version(b) === "1.0.0" && runs(b, "foo"), "foo runs on B");
 
-    await a.engine.writeEnabled(["obsink"]);
+    await a.engine.bundles.writeEnabled(["obsink"]);
     await settle(400);
     expect(shared(a)).toEqual(["foo"]);
 
@@ -340,7 +346,7 @@ describe("upload of installed plugins", () => {
   it("uploads a plugin that does not run here, and the other device does not install it", async () => {
     const a = await cl.client("A", { syncPluginCode: true });
     const b = await cl.client("B", { syncPluginCode: true, fs: installedFs("1.0.0") });
-    await waitFor(() => a.engine.remotePlugins().includes("foo"), "foo listed on A");
+    await waitFor(() => a.engine.bundles.remotePlugins().includes("foo"), "foo listed on A");
     await waitFor(() => b.engine.summary().unsynced === 0, "B synced");
     await settle(600);
     expect(shared(a)).toEqual([]);
@@ -365,7 +371,7 @@ describe("upload of installed plugins", () => {
   it("does not upload an older version", async () => {
     const { a, rev } = await serverAt2();
     const b = await cl.client("B", { syncPluginCode: true, pluginOverrides: { foo: "off" }, fs: installedFs("1.0.0") });
-    await waitFor(() => b.engine.remotePlugins().includes("foo"), "foo listed on B");
+    await waitFor(() => b.engine.bundles.remotePlugins().includes("foo"), "foo listed on B");
     await settle(800);
     expect(a.engine.recByPath(P + "manifest.json")!.rev).toBe(rev);
     expect(version(a)).toBe("2.0.0");
@@ -391,7 +397,7 @@ describe("upload of installed plugins", () => {
       pluginOverrides: { foo: "off" },
       fs: installedFs("2.0.0", "changed"),
     });
-    await waitFor(() => b.engine.remotePlugins().includes("foo"), "foo listed on B");
+    await waitFor(() => b.engine.bundles.remotePlugins().includes("foo"), "foo listed on B");
     b.fs.userWrite(P + "main.js", "changed again");
     await settle(800);
     expect(a.engine.recByPath(P + "main.js")!.rev).toBe(mainRev);

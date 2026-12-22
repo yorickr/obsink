@@ -170,10 +170,7 @@ pub async fn pair(config: &Config, server: &str, code: &str, name: Option<String
     let pair_result = Api::new(&server, None)
         .pair(code, &name, &pubkey_b64(&signing_key))
         .await
-        .map_err(|error| Fatal {
-            code: 1,
-            msg: format!("{error:#}"),
-        })?;
+        .map_err(|error| Fatal::error(1, format!("{error:#}")))?;
     config.store_secret(DEVICE_KEY, &hex::encode(signing_key.to_bytes()))?;
     config.clear_secret(VAULT_PIN);
     config.save_pairing(&Pairing {
@@ -190,20 +187,17 @@ pub async fn pair(config: &Config, server: &str, code: &str, name: Option<String
 pub async fn login(config: &Config, server: &str, name: Option<String>) -> Result<()> {
     let name = name.unwrap_or_else(hostname);
     let server = server.trim_end_matches('/').to_string();
-    let conf = Api::new(&server, None).auth_config().await.map_err(|error| Fatal {
-        code: 4,
-        msg: format!("server unreachable: {error:#}"),
-    })?;
+    let conf = Api::new(&server, None)
+        .auth_config()
+        .await
+        .map_err(|error| Fatal::error(4, format!("server unreachable: {error:#}")))?;
     let Some(oidc_conf) = conf.oidc else {
         return fatal(1, "this server has no OpenID Connect login. Use `obsink pair`.");
     };
     let http = crate::auth::http_client();
     let (oidc, tokens) = idp_login(&http, &oidc_conf.issuer, &oidc_conf.client_id, &oidc_conf.scopes)
         .await
-        .map_err(|error| Fatal {
-            code: 1,
-            msg: format!("{error:#}"),
-        })?;
+        .map_err(|error| Fatal::error(1, format!("{error:#}")))?;
     let Some(refresh) = tokens.refresh_token else {
         return fatal(
             1,
@@ -276,10 +270,8 @@ fn open_vault(cfg: &Config, vault: &VaultInfo, pin: Option<&String>, from_stdin:
     }
     let salt = b64d(salt_b64)?;
     let kdf = vault.kdf.ok_or_else(|| anyhow!("server sent no kdf parameters"))?;
-    kdf.validate(salt.len()).map_err(|meta| Fatal {
-        code: 3,
-        msg: meta.to_string(),
-    })?;
+    kdf.validate(salt.len())
+        .map_err(|meta| Fatal::error(3, meta.to_string()))?;
     let (pass, _) = read_passphrase(from_stdin, "Passphrase: ")?;
     let master = derive_master_key(&pass, &salt, kdf)?;
     if !Codec::new(&master).verify_key_check(vault.key_check.as_deref().unwrap_or("")) {
@@ -294,10 +286,10 @@ fn open_vault(cfg: &Config, vault: &VaultInfo, pin: Option<&String>, from_stdin:
 pub async fn unlock(config: &Config, from_stdin: bool) -> Result<()> {
     let auth = Auth::load(config)?;
     let api = Api::new(&auth.pairing.server, Some(auth.clone()));
-    let mut vault = api.get_vault().await.map_err(|error| Fatal {
-        code: 4,
-        msg: format!("server unreachable: {error:#}"),
-    })?;
+    let mut vault = api
+        .get_vault()
+        .await
+        .map_err(|error| Fatal::error(4, format!("server unreachable: {error:#}")))?;
     let pin = config.vault_pin();
     if !vault.initialized {
         if create_vault(config, &api, from_stdin, pin.is_some()).await? {
@@ -309,13 +301,8 @@ pub async fn unlock(config: &Config, from_stdin: bool) -> Result<()> {
 }
 
 fn abs_folder(folder: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(folder).map_err(|error| {
-        Fatal {
-            code: 1,
-            msg: format!("cannot open folder {}: {error}", folder.display()),
-        }
-        .into()
-    })
+    std::fs::canonicalize(folder)
+        .map_err(|error| Fatal::error(1, format!("cannot open folder {}: {error}", folder.display())))
 }
 
 struct SyncOpts {
@@ -526,10 +513,9 @@ fn locate(config: &Config, path: &Path) -> Result<(PathBuf, PathBuf, String)> {
         }
         abs
     };
-    let (folder, dir) = config.profile_for_path(&abs).ok_or_else(|| Fatal {
-        code: 1,
-        msg: "this path is not inside a synced folder".into(),
-    })?;
+    let (folder, dir) = config
+        .profile_for_path(&abs)
+        .ok_or_else(|| Fatal::error(1, "this path is not inside a synced folder"))?;
     let rel = abs.strip_prefix(&folder)?.to_string_lossy().replace('\\', "/");
     Ok((folder, dir, rel))
 }
@@ -571,10 +557,7 @@ pub async fn history(config: &Config, path: &Path) -> Result<()> {
         .files()?
         .into_iter()
         .find(|candidate| !candidate.deleted && paths::fold_path(&candidate.path) == paths::fold_path(&n))
-        .ok_or_else(|| Fatal {
-            code: 1,
-            msg: "file is not synced".into(),
-        })?;
+        .ok_or_else(|| Fatal::error(1, "file is not synced"))?;
     drop(store);
     let (connection, stop) = open_session(config).await?;
     let codec = Codec::new(&config.master_key()?);
@@ -632,10 +615,8 @@ pub async fn log(
 ) -> Result<()> {
     let min_time = match since {
         Some(since_text) => {
-            let secs = parse_duration(&since_text).ok_or_else(|| Fatal {
-                code: 2,
-                msg: format!("bad duration {since_text}. Use 30s, 15m, 2h or 7d."),
-            })?;
+            let secs = parse_duration(&since_text)
+                .ok_or_else(|| Fatal::error(2, format!("bad duration {since_text}. Use 30s, 15m, 2h or 7d.")))?;
             now_secs() - secs
         }
         None => 0,
@@ -759,14 +740,8 @@ pub async fn conflicts_diff(config: &Config, path: &Path) -> Result<()> {
             paths::fold_path(&row.orig_path) == path_key
                 || mine.as_ref().is_some_and(|meta| paths::fold_path(meta) == path_key)
         })
-        .ok_or_else(|| Fatal {
-            code: 1,
-            msg: "no pending conflict for this path".into(),
-        })?;
-    let mine = mine.ok_or_else(|| Fatal {
-        code: 1,
-        msg: "the conflict copy is gone".into(),
-    })?;
+        .ok_or_else(|| Fatal::error(1, "no pending conflict for this path"))?;
+    let mine = mine.ok_or_else(|| Fatal::error(1, "the conflict copy is gone"))?;
     let theirs = std::fs::read(folder.join(&row.orig_path))?;
     let ours = std::fs::read(folder.join(&mine))?;
     let (Ok(theirs), Ok(ours)) = (String::from_utf8(theirs.clone()), String::from_utf8(ours.clone())) else {
