@@ -481,16 +481,14 @@ impl Engine {
             stored.set_stat(Some(found));
             return self.save_rec(id);
         }
+        // A newer remote version comes first: a type conversion would replace it.
+        if file_record.blob.is_some() && file_record.synced_blob != file_record.blob {
+            return self.spawn_download(id, Some(plain));
+        }
         if file_record.synced_blob.is_some()
             && let Some(classified) = self.conversion(&file_record)
         {
             return Box::pin(self.convert_type(id, classified)).await;
-        }
-        if file_record.synced_blob.is_none() && file_record.blob.is_some() {
-            return self.spawn_download(id, Some(plain));
-        }
-        if remote_waits(&file_record) {
-            return self.spawn_download(id, Some(plain));
         }
         self.upload_blob(id).await
     }

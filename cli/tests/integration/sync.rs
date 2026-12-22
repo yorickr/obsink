@@ -910,6 +910,37 @@ fn an_edit_converts_a_note_to_a_blob_and_back() {
 }
 
 #[test]
+fn a_converting_edit_keeps_an_attachment_version_that_waits() {
+    let (s, a, b) = pair();
+    a.write(SETTINGS, LIMIT_1_MIB);
+    a.write("n.md", big_note());
+    a.once();
+    b.once();
+    let blobs = s.data.path().join("blobs");
+    let before: Vec<_> = std::fs::read_dir(&blobs).unwrap().map(|e| e.unwrap().path()).collect();
+    let newer = big_note() + "from A\n";
+    a.write("n.md", &newer);
+    a.once();
+    let added = std::fs::read_dir(&blobs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| !before.contains(path))
+        .unwrap();
+    let hidden = s.data.path().join("hidden");
+    std::fs::rename(&added, &hidden).unwrap();
+    b.once_status(&[]);
+    b.write("n.md", "small on B\n");
+    b.once_status(&[]);
+    std::fs::rename(&hidden, &added).unwrap();
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("n.md", &newer);
+        device.expect_file("n (conflict B).md", "small on B\n");
+    }
+}
+
+#[test]
 fn an_unedited_file_keeps_its_type() {
     let (s, mut a, mut b) = pair();
     a.start();
