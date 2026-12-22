@@ -1587,12 +1587,28 @@ impl Engine {
         Some(file_record)
     }
 
+    /// The disk text can lack content of the doc, so the doc is merged into the file that stays, as in the plugin.
+    fn write_doc_before_keep(&mut self, old_record: &Rec) -> Result<()> {
+        if !old_record.ftype.is_doc() {
+            return Ok(());
+        }
+        self.load_doc(&old_record.file)?;
+        if !self.docs[&old_record.file].has_cursor {
+            return Ok(());
+        }
+        let format = old_record.format.unwrap_or(Format::Text);
+        let disk = self.root.read_if_present(&old_record.path)?;
+        self.reconcile_disk(&old_record.file, old_record, format, disk)?;
+        Ok(())
+    }
+
     /// Applies what a changed remote entry means for the record it replaces.
     fn replace_previous(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
         if file_record.deleted {
             let unsent = self.edited_locally(old_record)?;
             if self.remote_delete_of(old_record, file_record.rev, unsent) == RemoteDelete::Keep {
                 self.kept_after_delete.insert(old_record.path.clone());
+                self.write_doc_before_keep(old_record)?;
             } else {
                 self.remove_local(old_record)?;
             }

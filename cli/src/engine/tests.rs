@@ -223,3 +223,20 @@ async fn a_remote_delete_keeps_a_file_that_cannot_be_read() {
     assert!(engine.replace_previous(&old, &mut deleted).is_err());
     assert!(path.exists());
 }
+
+#[tokio::test]
+async fn a_remote_delete_writes_the_doc_text_before_it_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let (old, mut deleted) = synced_note(&mut engine, "one\ntwo\n").await;
+    // A change that reached the doc and not the disk, and then an edit on the disk.
+    assert!(apply_file(
+        &engine.docs[&old.file].doc,
+        Format::Md,
+        "one\ntwo doc\n",
+        REMOTE
+    ));
+    engine.root.write_atomic("n.md", b"one disk\ntwo\n").unwrap();
+    engine.replace_previous(&old, &mut deleted).unwrap();
+    assert_eq!(engine.root.read("n.md").unwrap(), b"one disk\ntwo doc\n");
+}
