@@ -1977,7 +1977,23 @@ export class SyncEngine {
 
     const format = formatFor(to, old.type);
 
-    return !!format && contentEqual(format, await this.o.fs.read(old.path), await this.o.fs.read(to));
+    if (!format) return false;
+
+    const theirText = await this.strictText(old.path);
+    const myText = await this.strictText(to);
+
+    return theirText !== null && myText !== null && contentEqual(format, theirText, myText);
+  }
+
+  /** The text of the file, or null when it is not UTF-8. A byte order mark stays, as in the CLI. */
+  private async strictText(path: string): Promise<string | null> {
+    const bytes = await this.o.fs.readBinary(path);
+
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      return null;
+    }
   }
 
   /** The keys of both files, for data and config files. Null when the two do not merge. */
@@ -1986,8 +2002,10 @@ export class SyncEngine {
 
     if (!format || (old.type !== FileType.Data && old.type !== FileType.Config)) return null;
 
-    const theirs = await this.o.fs.read(old.path);
-    const mine = await this.o.fs.read(to);
+    const theirs = await this.strictText(old.path);
+    const mine = await this.strictText(to);
+
+    if (theirs === null || mine === null) return null;
 
     return to === this.bundles.sharedPath ? mergeIdLists(theirs, mine) : mergeData(format, theirs, mine);
   }

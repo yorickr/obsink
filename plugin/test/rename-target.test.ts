@@ -4,6 +4,22 @@ import { useCluster } from "./support/cluster";
 import { FakeFS } from "./support/fs";
 
 const cl = useCluster();
+const enc = (s: string) => new TextEncoder().encode(s);
+
+/** A writes `x.<ext>` and renames it to `y.<ext>` while B, offline, gets its own file there. */
+async function renameOntoNewFile(ext: string, theirs: string, mine: Uint8Array) {
+  const [a, b] = await cl.pairOf();
+  a.fs.userWrite("x." + ext, theirs);
+  await waitFor(() => b.fs.text("x." + ext) === theirs);
+  await settle();
+  await cl.offline(b);
+  a.fs.userRename("x." + ext, "y." + ext);
+  await waitFor(() => indexed(a, "y." + ext));
+  b.fs.userWrite("y." + ext, mine);
+  await sleep(600);
+  b.engine.resume();
+  return [a, b];
+}
 
 describe("a remote rename", () => {
   it("keeps a local file at the target as a conflict copy", async () => {
@@ -24,6 +40,17 @@ describe("a remote rename", () => {
       );
       expect(c.fs.paths()).not.toContain("x.md");
     }
+  });
+
+  it.each([
+    ["a byte that is not UTF-8", "md", "a \uFFFD\n", new Uint8Array([0x61, 0x20, 0xfe, 0x0a])],
+    ["a byte order mark", "json", '{\n  "a": 1\n}', enc('\uFEFF{\n  "a": 1\n}')],
+  ])("keeps a local file that differs from the renamed one by %s", async (_, ext, theirs, mine) => {
+    const [, b] = await renameOntoNewFile(ext, theirs, mine);
+    const copy = `y (conflict B).${ext}`;
+    await waitFor(() => b.fs.files.has(copy), "a copy on " + b.fs.paths().join());
+    expect(b.fs.files.get(copy)!.data).toEqual(mine);
+    expect(b.fs.text("y." + ext)).toBe(theirs);
   });
 
   it("that fails is tried again at the next connect", async () => {
