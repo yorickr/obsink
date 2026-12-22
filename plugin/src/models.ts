@@ -152,13 +152,23 @@ export function indentOf(hint: string | null): string | number {
   return match ? match[1] : hint.includes("\n") ? 2 : 0;
 }
 
-function updateDocument(dir: YAML.Document, obj: Obj): void {
-  const cur = (dir.toJS() ?? {}) as Obj;
+/** Changes only the keys that differ, also in nested maps, so that comments stay. */
+function updateMap(dir: YAML.Document, map: YAML.YAMLMap, cur: Obj, obj: Obj): void {
+  for (const fieldKey of Object.keys(cur)) if (!(fieldKey in obj)) map.delete(fieldKey);
 
-  for (const fieldKey of Object.keys(cur)) if (!(fieldKey in obj)) dir.delete(fieldKey);
+  for (const [fieldKey, fieldValue] of Object.entries(obj)) {
+    if (fieldKey in cur && deepEqual(cur[fieldKey], fieldValue)) continue;
 
-  for (const [fieldKey, fieldValue] of Object.entries(obj))
-    if (!(fieldKey in cur) || !deepEqual(cur[fieldKey], fieldValue)) dir.set(fieldKey, fieldValue);
+    const node = map.get(fieldKey, true);
+
+    if (YAML.isMap(node) && isObj(fieldValue)) updateMap(dir, node, cur[fieldKey], fieldValue);
+    else if (YAML.isCollection(node)) {
+      const next = dir.createNode(fieldValue) as YAML.ParsedNode;
+
+      next.comment = node.comment;
+      map.set(fieldKey, next);
+    } else map.set(fieldKey, fieldValue);
+  }
 }
 
 export function patchYaml(innerHint: string | null, obj: Obj): string {
@@ -168,7 +178,7 @@ export function patchYaml(innerHint: string | null, obj: Obj): string {
 
   if (dir.errors.length || !YAML.isMap(dir.contents)) return YAML.stringify(obj);
 
-  updateDocument(dir, obj);
+  updateMap(dir, dir.contents, (dir.toJS() ?? {}) as Obj, obj);
 
   const out = String(dir);
 

@@ -2,7 +2,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 use yaml_splice::render::{EmitOptions, render_value};
-use yaml_splice::{EditOptions, FieldEdit, Mapping, edit_yaml_with};
+use yaml_splice::{EditOptions, FieldEdit, Mapping, PathSegment, edit_yaml_with};
 use yrs::{Array, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, Out, ReadTxn, Transact, TransactionMut};
 
 use crate::codec::{Obj, any_to_json, apply_text_diff, cmp_utf16, js_order, json_to_any, map_to_object};
@@ -263,6 +263,24 @@ pub(crate) fn yaml_fresh(value: &Value) -> String {
         .unwrap_or_else(|_| format!("{value}\n"))
 }
 
+/// Changes only the keys that differ, also in nested maps, so that comments stay.
+fn map_edits(path: &[PathSegment], cur: &Obj, obj: &Obj, edits: &mut Vec<FieldEdit>) {
+    let child = |key: &String| [path, &[PathSegment::Key(key.clone())]].concat();
+    for key in cur.keys().filter(|key| !obj.contains_key(*key)) {
+        edits.push(FieldEdit::RemovePath { path: child(key) });
+    }
+    for (key, value) in obj {
+        match (cur.get(key), value) {
+            (Some(old), _) if old == value => {}
+            (Some(Value::Object(old)), Value::Object(fields)) => map_edits(&child(key), old, fields, edits),
+            _ => edits.push(FieldEdit::SetPath {
+                path: child(key),
+                value: to_ys(value),
+            }),
+        }
+    }
+}
+
 pub fn patch_yaml(inner_hint: Option<&str>, obj: &Obj) -> String {
     let fresh = || {
         if obj.is_empty() {
@@ -278,19 +296,7 @@ pub fn patch_yaml(inner_hint: Option<&str>, obj: &Obj) -> String {
         return yaml_fresh(&Value::Object(obj.clone()));
     };
     let mut edits = Vec::new();
-    for kid in cur.keys() {
-        if !obj.contains_key(kid) {
-            edits.push(FieldEdit::Remove { key: kid.clone() });
-        }
-    }
-    for (kid, field_value) in obj {
-        if cur.get(kid) != Some(field_value) {
-            edits.push(FieldEdit::Set {
-                key: kid.clone(),
-                value: to_ys(field_value),
-            });
-        }
-    }
+    map_edits(&[], &cur, obj, &mut edits);
     match edit_yaml_with(hint.as_bytes(), &edits, &EditOptions::default().case_sensitive(true)) {
         Ok(fields) => {
             let out = String::from_utf8(fields.bytes).unwrap_or_default();
