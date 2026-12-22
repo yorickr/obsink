@@ -89,4 +89,29 @@ describe("remote delete", () => {
     await waitFor(() => !b.fs.files.has("n.md"), "removed on B");
     expect(a.fs.files.has("n.md")).toBe(false);
   });
+
+  it("does not count a plugin file that stays because the plugin is off here", async () => {
+    const asked: number[] = [];
+    const overrides: Record<string, "on" | "off"> = {};
+    const a = await cl.client("A", { syncPluginCode: true });
+    const b = await cl.client("B", {
+      syncPluginCode: true,
+      pluginOverrides: (overrides.foo = "on") && overrides,
+      massDelete: { fileCount: 1, percentMinFiles: 1000, percent: 100 },
+      confirmMassDelete: async (count) => (asked.push(count), true),
+    });
+    const names = ["main.js", "manifest.json"].map((n) => ".obsidian/plugins/foo/" + n);
+    a.fs.userWrite(names[0]!, "code");
+    a.fs.userWrite(names[1]!, JSON.stringify({ id: "foo", version: "1.0.0" }));
+    await waitFor(() => names.every((n) => b.fs.files.has(n) && indexed(b, n)), "plugin on B");
+    await settle();
+    const ids = names.map((n) => fileId(b, n));
+    overrides.foo = "off";
+
+    await a.engine.bundles.deletePlugin("foo");
+    await waitFor(() => ids.every((id) => (b.engine as any).files.get(id).deleted), "deletes on B");
+    await sleep(1000);
+    expect(asked).toEqual([]);
+    expect(names.every((n) => b.fs.files.has(n))).toBe(true);
+  });
 });

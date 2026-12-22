@@ -45,11 +45,15 @@ export class PluginBundles {
     return `${this.engine.o.settings().configDir}/plugins/${id}/manifest.json`;
   }
 
-  async deletePluginFile(old: FileRec, id: string): Promise<void> {
+  /** True for a plugin file that a remote delete leaves here: plugin code sync or the plugin is off. */
+  leavesDeleted(path: string): boolean {
+    const plugin = this.pluginFile(path);
     const over = this.engine.o.pluginOverrides?.();
 
-    if (!over || over[id] === "off") return;
+    return !!plugin && (!over || over[plugin.id] === "off");
+  }
 
+  async deletePluginFile(old: FileRec, id: string): Promise<void> {
     this.engine.emit("delete", { path: old.path, message: "remote" });
     await this.engine.o.plugins?.removing(id);
     await this.engine.removeLocal(old, true);

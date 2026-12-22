@@ -1632,7 +1632,7 @@ export class SyncEngine {
   private remoteDeleteOf(old: FileRec, rev: number, unsent: boolean): RemoteDelete {
     return remoteDelete({
       newer: rev > old.rev,
-      synced: this.synced(old.path),
+      synced: this.synced(old.path) && !this.bundles.leavesDeleted(old.path),
       pending: false,
       known: isDocType(old.type)
         ? this.state.doc(old.file).lastHash !== undefined
