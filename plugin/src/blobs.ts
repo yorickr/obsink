@@ -142,12 +142,17 @@ export class BlobSync {
       if (!blobBytes) return this.scheduleDownloadRetry(fileRecord);
 
       this.engine.state.file(fileRecord.file).download = undefined;
-      await this.installBlob(fileRecord, blobBytes, exists);
+      await this.installBlob(fileRecord, blobBytes);
     });
   }
 
   /** Writes a downloaded blob. A local file that was edited or never synced stays as a copy, unless it is the same content. */
-  private async installBlob(fileRecord: FileRec, blobBytes: Uint8Array, exists: boolean): Promise<void> {
+  private async installBlob(fileRecord: FileRec, blobBytes: Uint8Array): Promise<void> {
+    // The file can appear or go away during the download.
+    const exists = !!(await this.engine.o.fs.stat(fileRecord.path));
+
+    if (!exists && this.engine.state.file(fileRecord.file).blobState) return;
+
     if (exists && (!this.engine.state.file(fileRecord.file).blobState || (await this.blobEditedLocally(fileRecord)))) {
       const plain = await sha256Hex(blobBytes);
 
@@ -321,7 +326,7 @@ export class BlobSync {
 
     if (!remote) return this.scheduleDownloadRetry(fileRecord);
 
-    await this.installBlob(fileRecord, remote, true);
+    await this.installBlob(fileRecord, remote);
   }
 
   /** A changed local blob: plugin files wait for their bundle, a new file at a synced path adopts or moves aside, any other is uploaded. */
