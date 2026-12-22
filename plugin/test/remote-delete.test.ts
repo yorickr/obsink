@@ -40,4 +40,28 @@ describe("remote delete", () => {
     await sleep(500);
     expect(b.fs.text("n.md")).toBeUndefined();
   });
+
+  it("uploads a kept attachment without the old copy question", async () => {
+    const gate = gatedHttp();
+    const a = await cl.client("A");
+    const b = await cl.client("B", { http: gate.http });
+    a.fs.userWrite("x.png", "one");
+    await waitFor(() => b.fs.text("x.png") === "one", "on B");
+    await settle();
+    const engine = b.engine as any;
+    const id = fileId(b, "x.png");
+    const first = engine.files.get(id).blob;
+
+    gate.down = true;
+    a.fs.userWrite("x.png", "two");
+    await waitFor(() => engine.files.get(id).blob !== first, "new blob on B");
+    await settle();
+    // B makes the same change before it gets the one of A.
+    b.fs.files.set("x.png", { data: bytes("two"), mtime: 1 });
+    gate.down = false;
+
+    a.fs.userRemove("x.png");
+    await waitFor(() => a.fs.text("x.png") === "two", "uploaded again");
+    expect(b.engine.pendingOld.size).toBe(0);
+  });
 });
