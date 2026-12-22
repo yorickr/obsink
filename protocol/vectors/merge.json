@@ -22,9 +22,12 @@
     {"name":"text keeps both","format":"text","base":"a{}\nb{}\n","saved":"a{}\nb{}\n","disk":"A{}\nb{}\n","remote":"a{}\nB{}\n","expected":"A{}\nB{}\n"}
   ],
   "data": [
+    {"name":"keys of both","format":"json","remote":"{\n  \"a\": 1,\n  \"n\": {\n    \"x\": 1\n  }\n}\n","local":"{\n  \"b\": 2,\n  \"n\": {\n    \"y\": 2\n  }\n}\n","expected":"{\n  \"a\": 1,\n  \"n\": {\n    \"x\": 1,\n    \"y\": 2\n  },\n  \"b\": 2\n}\n"},
+    {"name":"local wins on a shared key","format":"json","remote":"{\n  \"a\": 1,\n  \"b\": 2\n}\n","local":"{\n  \"a\": 9\n}\n","expected":"{\n  \"a\": 9,\n  \"b\": 2\n}\n"},
     {"name":"empty local","format":"json","remote":"{\n  \"a\": 1\n}\n","local":"","expected":"{\n  \"a\": 1\n}"},
     {"name":"array","format":"json","remote":"[1]","local":"[2]","expected":null},
     {"name":"not valid","format":"json","remote":"{","local":"{}","expected":null},
+    {"name":"yaml keys","format":"yaml","remote":"a: 1\nb: 2\n","local":"c: 3\na: 9\n","expected":"a: 9\nb: 2\nc: 3\n"},
     {"name":"yaml strings that need quotes","format":"yaml","remote":"a: 'yes'\nb: \"1\"\n","local":"c: 'a: b'\nd: null\ne: |\n  x\n  y\n","expected":"a: yes\nb: \"1\"\nc: \"a: b\"\nd: null\ne: |\n  x\n  y\n"},
     {"name":"yaml long line","format":"yaml","remote":"a: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \n","local":"b: []\nc: {}\nd:\n  - e: 1\n    f: 2\n","expected":"a: word word word word word word word word word word word word word word word\n  word word word word word word word word word word word word word word word\nb: []\nc: {}\nd:\n  - e: 1\n    f: 2\n"},
     {"name":"text has no keys","format":"text","remote":"a","local":"b","expected":null}

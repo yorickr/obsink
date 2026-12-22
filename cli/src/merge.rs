@@ -85,11 +85,13 @@ fn merge_values(remote: Value, local: Value) -> Value {
     match (remote, local) {
         (Value::Object(mut remote_fields), Value::Object(local_fields)) => {
             for (field_key, value) in local_fields {
-                let merged = match remote_fields.shift_remove(&field_key) {
-                    Some(old) => merge_values(old, value),
-                    None => value,
-                };
-                remote_fields.insert(field_key, merged);
+                // A key of both keeps its place, as in the plugin.
+                match remote_fields.get_mut(&field_key) {
+                    Some(old) => *old = merge_values(old.take(), value),
+                    None => {
+                        remote_fields.insert(field_key, value);
+                    }
+                }
             }
             Value::Object(remote_fields)
         }
