@@ -42,6 +42,7 @@ import {
 } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
+import { remoteDelete, type RemoteDelete } from "./remote-delete";
 import { isMassDelete, type MassDeleteRule, type VaultSettingsStore } from "./settings";
 import { BlobSync } from "./blobs";
 import { PluginBundles } from "./bundles";
@@ -1609,12 +1610,28 @@ export class SyncEngine {
   private deletesLive(entry: any): boolean {
     const old = this.files.get(entry.file);
 
-    if (!entry.deleted || !old || old.deleted || entry.rev <= old.rev || !this.synced(old.path)) return false;
+    if (!entry.deleted || !old || old.deleted) return false;
 
-    // Written or read on this device.
-    return isDocType(old.type)
-      ? this.state.doc(old.file).lastHash !== undefined
-      : !!this.state.file(old.file).blobState;
+    return this.remoteDeleteOf(old, entry.rev, false) === "remove";
+  }
+
+  /** The decision for a delete of `old` at `rev`. The mass delete check counts with it, and the delete follows it. */
+  private remoteDeleteOf(old: FileRec, rev: number, unsent: boolean): RemoteDelete {
+    return remoteDelete({
+      newer: rev > old.rev,
+      synced: this.synced(old.path),
+      pending: false,
+      known: isDocType(old.type)
+        ? this.state.doc(old.file).lastHash !== undefined
+        : !!this.state.file(old.file).blobState,
+      unsent,
+    });
+  }
+
+  private async unsentEdit(old: FileRec): Promise<boolean> {
+    if (isDocType(old.type)) return this.docEditedLocally(old);
+
+    return old.type === FileType.Blob && this.blobs.blobEditedLocally(old);
   }
 
   /** Decrypts an index entry into a record. Returns null when the entry cannot be read. */
@@ -1664,16 +1681,14 @@ export class SyncEngine {
     this.debounceLocal(old.path);
   }
 
-  private async onRemoteDelete(old: FileRec): Promise<void> {
-    const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
+  private async onRemoteDelete(old: FileRec, rev: number): Promise<void> {
+    const outcome = this.remoteDeleteOf(old, rev, await this.unsentEdit(old));
 
     void this.state.setDirty(old.file, false);
 
     if (!this.synced(old.path)) return;
 
-    if (keepDoc) return this.keepEditedDoc(old);
-
-    if (old.type === FileType.Blob && (await this.blobs.blobEditedLocally(old))) return this.blobs.keepEditedBlob(old);
+    if (outcome === "keep") return isDocType(old.type) ? this.keepEditedDoc(old) : this.blobs.keepEditedBlob(old);
 
     const plugin = this.bundles.pluginFile(old.path);
 
@@ -1730,7 +1745,7 @@ export class SyncEngine {
   private async applyToPrevious(old: FileRec | undefined, fileRecord: FileRec): Promise<void> {
     if (!old || old.deleted) return;
 
-    if (fileRecord.deleted) await this.onRemoteDelete(old);
+    if (fileRecord.deleted) await this.onRemoteDelete(old, fileRecord.rev);
     else await this.onRemoteChange(old, fileRecord);
 
     if (this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);

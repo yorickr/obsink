@@ -40,7 +40,7 @@ The plugin tests need the server binary, the CLI binary and the mock issuer. If 
 
 ### Regenerate the vectors
 
-`protocol/vectors/*.json` are shared between Rust and TypeScript. A change to a format needs new vectors. `merge.json` is written by hand: it holds the merge decisions that the plugin and the CLI must make alike.
+`protocol/vectors/*.json` are shared between Rust and TypeScript. A change to a format needs new vectors. `merge.json` is written by hand: it holds the merge decisions that the plugin and the CLI must make alike. `remote-delete.json` is also written by hand, for the remote delete decisions.
 
 ```
 cd plugin && node scripts/gen-model-vectors.mjs

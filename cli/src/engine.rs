@@ -24,6 +24,7 @@ use crate::keys::{self, base_key};
 use crate::merge::{is_disk_edit, merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
 use crate::models::{Format, apply_file, content_equal, render_file};
 use crate::paths::{base_of, compile_allowlist, dir_of, ext_of, fold_path, normalize_path};
+use crate::remote_delete::{RemoteDelete, RemoteDeleteInput, remote_delete};
 use crate::settings::{SettingsState, detect_config_dir, is_settings_path, settings_on_disk};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
@@ -1382,10 +1383,19 @@ impl Engine {
         entry.deleted
             && self.files.get(&entry.file).is_some_and(|file_record| {
                 !file_record.deleted
-                    && entry.rev.unwrap_or(0) > file_record.rev
-                    && file_record.last_hash.is_some()
-                    && self.synced(&file_record.path)
+                    && self.remote_delete_of(file_record, entry.rev.unwrap_or(0), false) == RemoteDelete::Remove
             })
+    }
+
+    /// The decision for a delete of `old` at `rev`. The mass delete check counts with it, and the delete follows it.
+    fn remote_delete_of(&self, old: &Rec, rev: i64, unsent: bool) -> RemoteDelete {
+        remote_delete(RemoteDeleteInput {
+            newer: rev > old.rev,
+            synced: self.synced(&old.path),
+            pending: false,
+            known: old.last_hash.is_some(),
+            unsent,
+        })
     }
 
     /// Adds temporary records for the remote entries so that old copies can be recognized.
@@ -1570,7 +1580,8 @@ impl Engine {
     /// Applies what a changed remote entry means for the record it replaces.
     fn replace_previous(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
         if file_record.deleted {
-            if self.edited_locally(old_record) {
+            let unsent = self.edited_locally(old_record);
+            if self.remote_delete_of(old_record, file_record.rev, unsent) == RemoteDelete::Keep {
                 self.kept_after_delete.insert(old_record.path.clone());
             } else {
                 self.remove_local(old_record)?;

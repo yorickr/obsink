@@ -11,6 +11,7 @@ pub mod keys;
 pub mod merge;
 pub mod models;
 pub mod paths;
+pub mod remote_delete;
 pub mod settings;
 pub mod store;
 pub mod transport;

@@ -1,0 +1,10 @@
+[
+  {"name":"clean file","newer":true,"synced":true,"pending":false,"known":true,"unsent":false,"expected":"remove"},
+  {"name":"unsent edit","newer":true,"synced":true,"pending":false,"known":true,"unsent":true,"expected":"keep"},
+  {"name":"unsent edit of a file that was never synced","newer":true,"synced":true,"pending":false,"known":false,"unsent":true,"expected":"keep"},
+  {"name":"file that was never on the disk","newer":true,"synced":true,"pending":false,"known":false,"unsent":false,"expected":"ignore"},
+  {"name":"old delete","newer":false,"synced":true,"pending":false,"known":true,"unsent":false,"expected":"ignore"},
+  {"name":"old delete of an edited file","newer":false,"synced":true,"pending":false,"known":true,"unsent":true,"expected":"ignore"},
+  {"name":"path that does not sync","newer":true,"synced":false,"pending":false,"known":true,"unsent":false,"expected":"ignore"},
+  {"name":"unsent index change","newer":true,"synced":true,"pending":true,"known":true,"unsent":false,"expected":"ignore"}
+]
