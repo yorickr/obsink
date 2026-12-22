@@ -1,7 +1,6 @@
 use super::common::*;
 use diesel::connection::SimpleConnection;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[test]
@@ -600,46 +599,4 @@ fn live_remote_mass_delete_stops_a_running_sync() {
     b.wait_log("would be deleted", Duration::from_secs(20));
     assert_eq!(b.stop().and_then(|status| status.code()), Some(1));
     assert_eq!(b.files().len(), 31);
-}
-
-/// An editor that saves all the time changes the file during every merge.
-#[test]
-fn a_file_that_changes_during_every_read_is_not_overwritten() {
-    let (_s, mut a, mut b) = pair();
-    a.start();
-    b.start();
-    // Long enough that one merge takes longer than the pause between two saves.
-    let body: String = (0..5000).map(|i| format!("line {i}\n")).collect();
-    let note = |head: &str, tail: &str| format!("{head}\n{body}{tail}\n");
-    a.write("n.md", note("head", "tail"));
-    b.expect_file("n.md", &note("head", "tail"));
-
-    let stop = AtomicBool::new(false);
-    let (path, tmp) = (b.path("n.md"), b.cfg.path().join("editor.tmp"));
-    let (saves, overwritten) = std::thread::scope(|scope| {
-        let editor = scope.spawn(|| {
-            let mut saves = 0;
-            let mut overwritten = false;
-            while !stop.load(Ordering::Relaxed) {
-                saves += 1;
-                std::fs::write(&tmp, note(&format!("head {saves}"), "tail")).unwrap();
-                std::fs::rename(&tmp, &path).unwrap();
-                std::thread::sleep(Duration::from_millis(1));
-                overwritten |= std::fs::read_to_string(&path).unwrap().contains("REMOTE");
-            }
-            (saves, overwritten)
-        });
-        std::thread::sleep(Duration::from_millis(500));
-        a.write("n.md", note("head", "REMOTE"));
-        std::thread::sleep(Duration::from_secs(3));
-        stop.store(true, Ordering::Relaxed);
-        editor.join().unwrap()
-    });
-    assert!(!overwritten, "the CLI wrote a file that was being edited");
-
-    let merged = note(&format!("head {saves}"), "REMOTE");
-    b.expect_file("n.md", &merged);
-    a.expect_file("n.md", &merged);
-    a.stop();
-    b.stop();
 }

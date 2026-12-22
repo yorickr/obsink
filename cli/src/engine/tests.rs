@@ -1,0 +1,87 @@
+//! Tests of engine steps that need no server.
+
+use super::*;
+use crate::config::{Config, Pairing};
+
+fn engine_in(dir: &std::path::Path) -> Engine {
+    let root = dir.join("vault");
+    std::fs::create_dir_all(&root).unwrap();
+    let config = Config::new(Some(dir.join("config")));
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    config
+        .save_pairing(&Pairing {
+            server: "http://127.0.0.1:1".to_string(),
+            device_id: "test".to_string(),
+            device_name: "test".to_string(),
+            method: "device_key".to_string(),
+            oidc: None,
+        })
+        .unwrap();
+    Engine::new(EngineCfg {
+        root,
+        state_db: dir.join("state.db"),
+        device_name: "test".to_string(),
+        base_url: "http://127.0.0.1:1".to_string(),
+        auth: crate::auth::Auth::load(&config).unwrap(),
+        codec: Codec::new(&[0; 32]),
+        once: true,
+        yes: true,
+        allow_mass_delete: false,
+        interactive: false,
+        max_parallel: 1,
+        compact_after: 100,
+        pull_batch: 100,
+        action: None,
+    })
+    .unwrap()
+}
+
+/// A new local file that no reconcile has written or read yet. Returns its ID.
+async fn local_file(engine: &mut Engine, path: &str, text: &str) -> String {
+    engine.root.write_atomic(path, text.as_bytes()).unwrap();
+    let classified = classify(path, &engine.rules).unwrap();
+    let file_stat = engine.root.stat(path).unwrap().unwrap();
+    engine.register_local(path, classified, file_stat).await.unwrap();
+    let id = engine
+        .files
+        .values()
+        .find(|record| record.path == path)
+        .unwrap()
+        .file
+        .clone();
+    engine.load_doc(&id).unwrap();
+    id
+}
+
+#[tokio::test]
+async fn a_file_that_changes_during_every_read_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let note = |head: &str, tail: &str| format!("{head}\nmiddle\n{tail}\n");
+    let id = local_file(&mut engine, "n.md", &note("head", "tail")).await;
+    engine.docs.get_mut(&id).unwrap().has_cursor = true;
+    engine.reconcile(&id).await.unwrap();
+    assert!(apply_file(
+        &engine.docs[&id].doc,
+        Format::Md,
+        &note("head", "REMOTE"),
+        REMOTE
+    ));
+    engine.persist_doc(&id).unwrap();
+
+    let file_record = engine.files[&id].clone();
+    let mut read = Some(engine.root.read("n.md").unwrap());
+    for attempt in 1..=4 {
+        // The editor saves after the read and before the write.
+        let saved = note(&format!("head {attempt}"), "tail");
+        engine.root.write_atomic("n.md", saved.as_bytes()).unwrap();
+        let pass = engine
+            .reconcile_pass(&id, &file_record, Format::Md, &mut read, attempt)
+            .unwrap();
+        assert_eq!(engine.root.read("n.md").unwrap(), saved.as_bytes());
+        assert!(matches!(pass, Pass::Skip) == (attempt == 4));
+    }
+
+    engine.reconcile(&id).await.unwrap();
+    assert_eq!(engine.root.read("n.md").unwrap(), note("head 4", "REMOTE").as_bytes());
+}
