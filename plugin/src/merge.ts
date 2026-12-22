@@ -1,4 +1,9 @@
 import diff from "fast-diff";
+import YAML from "yaml";
+import { contentEqual, Format, indentOf, isObj, jsonEqual, patchYaml } from "./models";
+import { fastHash } from "./util";
+
+type Obj = Record<string, any>;
 
 export type DiffOp = "equal" | "add" | "remove";
 
@@ -197,4 +202,119 @@ export function mergeKeepingOurs(base: string, ours: string, theirs: string): st
   const body = out.join("\n");
 
   return out.length === 0 ? "" : trailing ? body + "\n" : body;
+}
+
+/** The union of two JSON arrays of plugin IDs, or null when one side is not an array. */
+export function mergeIdLists(remote: string, local: string): string | null {
+  try {
+    const lists: unknown[] = [JSON.parse(remote), JSON.parse(local)];
+
+    return lists.every(Array.isArray) ? JSON.stringify([...new Set(lists.flat())].sort(), null, 2) : null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeValues(remote: unknown, local: unknown): unknown {
+  if (!isObj(remote) || !isObj(local)) return local;
+
+  const out: Obj = { ...remote };
+
+  for (const [fieldKey, value] of Object.entries(local))
+    out[fieldKey] = fieldKey in out ? mergeValues(out[fieldKey], value) : value;
+
+  return out;
+}
+
+/**
+ * Merges the objects of two files that never shared history. Keys from both stay.
+ * For a key in both, `local` wins. null when the format has no keys or a text does not parse.
+ */
+export function mergeData(format: Format, remote: string, local: string): string | null {
+  if (format !== Format.Json && format !== Format.Yaml) return null;
+
+  try {
+    const parse = (rawText: string): unknown =>
+      format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {});
+    const remoteValue = parse(remote);
+    const line = parse(local);
+
+    if (!isObj(remoteValue) || !isObj(line)) return null;
+
+    const mergedValue = mergeValues(remoteValue, line);
+
+    if (format === Format.Yaml) return YAML.stringify(mergedValue);
+
+    const out = JSON.stringify(mergedValue, null, indentOf(local));
+
+    return local.endsWith("\n") ? out + "\n" : out;
+  } catch {
+    return null;
+  }
+}
+
+function applyDiskEdit(base: Obj, disk: Obj, remote: Obj): void {
+  for (const [fieldKey, fieldValue] of Object.entries(disk)) {
+    const old = Object.hasOwn(base, fieldKey) ? base[fieldKey] : undefined;
+
+    if (jsonEqual(old, fieldValue)) continue;
+
+    if (isObj(old) && isObj(fieldValue) && isObj(remote[fieldKey])) applyDiskEdit(old, fieldValue, remote[fieldKey]);
+    else remote[fieldKey] = fieldValue;
+  }
+
+  for (const fieldKey of Object.keys(base)) if (!Object.hasOwn(disk, fieldKey)) delete remote[fieldKey];
+}
+
+/**
+ * The keys that the disk edit changed since the last synced text, applied on top of the doc text.
+ * Keys that only the doc changed stay. null when the format has no keys or a text does not parse.
+ */
+export function mergeDataEdit(format: Format, base: string, disk: string, remote: string): string | null {
+  if (format !== Format.Json && format !== Format.Yaml) return null;
+
+  try {
+    const parse = (rawText: string): unknown =>
+      format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {});
+    const baseValue = parse(base);
+    const diskValue = parse(disk);
+    const remoteValue = parse(remote);
+
+    if (!isObj(baseValue) || !isObj(diskValue) || !isObj(remoteValue)) return null;
+
+    applyDiskEdit(baseValue, diskValue, remoteValue);
+
+    if (format === Format.Yaml) return patchYaml(disk, remoteValue);
+
+    const out = JSON.stringify(remoteValue, null, indentOf(disk));
+
+    return disk.endsWith("\n") ? out + "\n" : out;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the disk text is not the one that the device last wrote or read. */
+export function isDiskEdit(disk: string, lastHash: string | undefined): boolean {
+  return fastHash(disk) !== lastHash;
+}
+
+/**
+ * The text to put into the doc for a disk edit: the disk text, plus what the doc got since `base`, the text
+ * that the file and the doc last agreed on. null (skip) when the disk has no edit.
+ */
+export function mergeDiskEdit(
+  format: Format,
+  base: string | undefined,
+  lastHash: string | undefined,
+  disk: string,
+  remote: string,
+): string | null {
+  if (!isDiskEdit(disk, lastHash)) return null;
+
+  if (base === undefined || fastHash(base) !== lastHash || contentEqual(format, remote, base)) return disk;
+
+  if (format === Format.Json || format === Format.Yaml) return mergeDataEdit(format, base, disk, remote) ?? disk;
+
+  return mergeKeepingOurs(base, disk, remote);
 }

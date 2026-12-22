@@ -18,19 +18,8 @@ import {
   type ClassifyOptions,
   type PluginOverride,
 } from "./classify";
-import { merge3, mergeKeepingOurs } from "./linediff";
-import {
-  applyFile,
-  renderFile,
-  contentEqual,
-  mergeData,
-  mergeDataEdit,
-  LOCAL,
-  REMOTE,
-  LOCAL_ORIGINS,
-  FileType,
-  Format,
-} from "./models";
+import { isDiskEdit, merge3, mergeData, mergeDiskEdit, mergeIdLists } from "./merge";
+import { applyFile, renderFile, contentEqual, LOCAL, REMOTE, LOCAL_ORIGINS, FileType, Format } from "./models";
 import { UnknownSeen } from "./unknown";
 import { Connection, SyncState, type DocState } from "./state";
 import { META, PREFIX, unprefix } from "./keys";
@@ -255,17 +244,6 @@ function svMerge(base: Uint8Array, otherVector: Uint8Array): Uint8Array {
 }
 
 type ScanFresh = { path: string; type: FileType; format: Format | null };
-
-/** The union of two JSON arrays of plugin IDs, or null when one side is not an array. */
-function mergeIdLists(remote: string, local: string): string | null {
-  try {
-    const lists: unknown[] = [JSON.parse(remote), JSON.parse(local)];
-
-    return lists.every(Array.isArray) ? JSON.stringify([...new Set(lists.flat())].sort(), null, 2) : null;
-  } catch {
-    return null;
-  }
-}
 
 const RENAME_FAILED = "rename failed";
 
@@ -758,7 +736,7 @@ export class SyncEngine {
     if (this.keepsBase(this.files.get(id))) this.state.setBase(id, content);
   }
 
-  /** The disk edit of a note, plus what the doc got since the file was last written or read. */
+  /** The disk edit, plus what the doc got since the file was last written or read. */
   private async withRemoteChanges(
     fileRecord: FileRec,
     docState: DocState,
@@ -766,16 +744,9 @@ export class SyncEngine {
     disk: string,
   ): Promise<string> {
     const base = this.keepsBase(fileRecord) ? await this.state.base(fileRecord.file) : undefined;
+    const remote = renderFile(docState.ydoc, format, base ?? disk);
 
-    if (base === undefined || fastHash(base) !== this.state.doc(fileRecord.file).lastHash) return disk;
-
-    const remote = renderFile(docState.ydoc, format, base);
-
-    if (contentEqual(format, remote, base)) return disk;
-
-    if (format === Format.Json || format === Format.Yaml) return mergeDataEdit(format, base, disk, remote) ?? disk;
-
-    return mergeKeepingOurs(base, disk, remote);
+    return mergeDiskEdit(format, base, this.state.doc(fileRecord.file).lastHash, disk, remote) ?? disk;
   }
 
   private keepsBase(fileRecord: { type: FileType; format: Format | null } | undefined): boolean {
@@ -2842,14 +2813,16 @@ export class SyncEngine {
   ): Promise<{ stop: boolean; disk: string | null }> {
     const id = fileRecord.file;
 
-    if (disk === null || fastHash(disk) === this.state.doc(id).lastHash) return { stop: false, disk };
+    if (disk === null || !isDiskEdit(disk, this.state.doc(id).lastHash)) return { stop: false, disk };
 
-    const remote = renderFile(docState.ydoc, format, disk);
+    if (unknownHash) {
+      const remote = renderFile(docState.ydoc, format, disk);
 
-    if (unknownHash && remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
-      await this.moveDiskAside(fileRecord);
+      if (remote !== "" && remote !== disk && !contentEqual(format, remote, disk)) {
+        await this.moveDiskAside(fileRecord);
 
-      return { stop: false, disk: null };
+        return { stop: false, disk: null };
+      }
     }
 
     this.log("apply disk", fileRecord.path);

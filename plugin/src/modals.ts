@@ -8,7 +8,7 @@ import type {
   SyncEngine,
   VersionInfo,
 } from "./engine";
-import { diffLines } from "./linediff";
+import { diffLines } from "./merge";
 import { cleanPath } from "./paths";
 import { localDeletions, auditText, type AuditEntry } from "./audit";
 

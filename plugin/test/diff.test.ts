@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLines, hasChanges, merge3, mergeKeepingOurs } from "../src/linediff";
+import { diffLines, hasChanges, merge3, mergeKeepingOurs } from "../src/merge";
 
 const ops = (a: string, b: string) => diffLines(a, b).map((l) => `${l.op[0]}:${l.text}`);
 
