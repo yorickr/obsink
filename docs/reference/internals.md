@@ -53,7 +53,7 @@ After "keep", the path is on a list so that the next sync uploads it without a q
 
 ## Local write protection
 
-- A write of a note to disk returns false when the text on disk changed since the read. The engine then merges by line the text it read, the text now on disk and the doc text. It applies the user's edit to the doc and writes the merge. When two edits overlap, it keeps the disk text and reconciles again until disk and doc agree.
+- A write of a note to disk returns false when the text on disk changed since the read. The engine then merges the text now on disk with the doc text, with the text it read as the base: a JSON or YAML file by key, other files by line. Where both changed the same key or line, the disk value stays. It applies the result to the doc and writes it. When the result is not valid, or the file changed again, it reconciles again.
 - A bound note: Obsidian writes the editor text to disk, and the doc has it already. A reconcile then only stores the disk hash and stat.
 
 ## Mass-delete wait

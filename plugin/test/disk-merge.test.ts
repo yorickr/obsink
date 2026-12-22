@@ -48,3 +48,17 @@ describe("a disk edit of a data file before a remote change is written", () => {
     for (const c of [a, b]) await waitFor(() => isEqual(parsed(c, "d.json"), want), "json merge");
   });
 });
+
+describe("a data file that changes while the remote change is written", () => {
+  it("is merged by key, so that the disk edit of a key wins", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("d.json", '{\n  "a": 1,\n  "z": 0\n}\n');
+    await waitFor(() => isEqual(parsed(b, "d.json"), { a: 1, z: 0 }), "first json on B");
+    await settle();
+    b.fs.beforeWrite = (path) => b.fs.userWrite(path, '{\n  "b": 9,\n  "a": 1,\n  "z": 0\n}\n');
+    a.fs.userWrite("d.json", '{\n  "a": 1,\n  "z": 0,\n  "b": 2\n}\n');
+    const want = { a: 1, b: 9, z: 0 };
+    for (const c of [a, b])
+      await waitFor(() => isEqual(parsed(c, "d.json"), want), "key merge: " + c.fs.text("d.json"));
+  });
+});

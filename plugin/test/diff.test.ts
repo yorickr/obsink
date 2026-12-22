@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLines, hasChanges, merge3, mergeKeepingOurs } from "../src/merge";
+import { diffLines, hasChanges, mergeKeepingOurs } from "../src/merge";
 
 const ops = (a: string, b: string) => diffLines(a, b).map((l) => `${l.op[0]}:${l.text}`);
 
@@ -58,27 +58,22 @@ describe("diffLines", () => {
   });
 });
 
-describe("merge3", () => {
+describe("mergeKeepingOurs", () => {
   it("merges disjoint hunks", () => {
-    expect(merge3("a\nb\nc\n", "a\nb\nc\nd\n", "x\na\nb\nc\n")).toBe("x\na\nb\nc\nd\n");
+    expect(mergeKeepingOurs("a\nb\nc\n", "a\nb\nc\nd\n", "x\na\nb\nc\n")).toBe("x\na\nb\nc\nd\n");
   });
 
   it("merges identical hunks once", () => {
-    expect(merge3("a\nb\nc\n", "a\nB\nc\n", "a\nB\nc\nd\n")).toBe("a\nB\nc\nd\n");
+    expect(mergeKeepingOurs("a\nb\nc\n", "a\nB\nc\n", "a\nB\nc\nd\n")).toBe("a\nB\nc\nd\n");
   });
 
-  it("returns null for overlapping different hunks", () => {
-    expect(merge3("a\nb\nc\n", "a\nX\nc\n", "a\nY\nc\n")).toBeNull();
-  });
-
-  it("handles an empty base", () => {
-    expect(merge3("", "a\n", "a\n")).toBe("a\n");
-    expect(merge3("", "a\n", "b\n")).toBeNull();
+  it("keeps ours for overlapping different hunks", () => {
+    expect(mergeKeepingOurs("a\nb\nc\n", "a\nX\nc\n", "a\nY\nc\n")).toBe("a\nX\nc\n");
+    expect(mergeKeepingOurs("", "a\n", "b\n")).toBe("a\n");
   });
 
   it("keeps edits on adjacent lines", () => {
     const base = "one\ntwo\nthree\n";
-    expect(merge3(base, "one L\ntwo\nthree\n", "one\ntwo R\nthree\n")).toBe("one L\ntwo R\nthree\n");
     expect(mergeKeepingOurs(base, "one L\ntwo\nthree\n", "one\ntwo R\nthree\n")).toBe("one L\ntwo R\nthree\n");
   });
 });
