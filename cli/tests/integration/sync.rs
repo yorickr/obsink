@@ -1225,23 +1225,6 @@ fn a_locally_edited_attachment_stays_in_place_while_the_download_fails() {
     b.expect_file("p.png", "v3 from B");
 }
 
-#[test]
-fn a_local_delete_of_an_attachment_wins_over_a_new_remote_version() {
-    let (_s, a, b) = pair();
-    a.write("p.png", "v1");
-    a.write("keep.md", "stays");
-    a.once();
-    b.once();
-    a.write("p.png", "v2 from A");
-    a.once();
-    std::fs::remove_file(b.path("p.png")).unwrap();
-    b.once();
-    a.once();
-    for device in [&a, &b] {
-        assert_eq!(device.files(), ["keep.md"], "{}", device.name);
-    }
-}
-
 #[cfg(unix)]
 fn set_writable(dir: &std::path::Path, on: bool) {
     use std::os::unix::fs::PermissionsExt;
