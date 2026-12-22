@@ -114,4 +114,24 @@ describe("remote delete", () => {
     expect(asked).toEqual([]);
     expect(names.every((n) => b.fs.files.has(n))).toBe(true);
   });
+
+  it("does not count a delete that waits for an unsent index change", async () => {
+    const asked: number[] = [];
+    const a = await cl.client("A");
+    const b = await cl.client("B", {
+      massDelete: { fileCount: 0, percentMinFiles: 1000, percent: 100 },
+      confirmMassDelete: async (count) => (asked.push(count), true),
+    });
+    a.fs.userWrite("n.md", "base\n");
+    await waitFor(() => b.fs.text("n.md") === "base\n" && indexed(b, "n.md"), "on B");
+    await settle();
+    const engine = b.engine as any;
+    const id = fileId(b, "n.md");
+    engine.state.file(id).pendingVer = 1;
+
+    expect(await engine.guardRemoteDeletes([{ file: id, deleted: true, rev: engine.files.get(id).rev + 1 }])).toBe(
+      true,
+    );
+    expect(asked).toEqual([]);
+  });
 });

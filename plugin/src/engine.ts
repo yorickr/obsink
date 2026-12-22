@@ -1633,7 +1633,7 @@ export class SyncEngine {
     return remoteDelete({
       newer: rev > old.rev,
       synced: this.synced(old.path) && !this.bundles.leavesDeleted(old.path),
-      pending: false,
+      pending: this.state.file(old.file).pendingVer !== undefined,
       known: isDocType(old.type)
         ? this.state.doc(old.file).lastHash !== undefined
         : !!this.state.file(old.file).blobState,
