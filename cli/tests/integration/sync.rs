@@ -684,6 +684,37 @@ fn an_attachment_that_was_not_uploaded_stays_as_a_copy_when_a_remote_version_arr
 }
 
 #[test]
+fn a_conversion_that_was_not_uploaded_stays_as_a_copy_when_another_device_converts_the_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    a.write(SETTINGS, LIMIT_1_MIB);
+    a.write("n.md", "small\n");
+    a.once();
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    let big_b = big_note() + "from B\n";
+    b.write("n.md", &big_b);
+    b.once_status(&[]);
+    let big_a = big_note() + "from A\n";
+    a.write("n.md", &big_a);
+    a.once();
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("n.md", &big_a);
+        device.expect_file("n (conflict B).md", &big_b);
+    }
+}
+
+#[test]
 fn retries_failed_blob_download() {
     let s = Server::start();
     let mut a = Dev::new(&s, "A");

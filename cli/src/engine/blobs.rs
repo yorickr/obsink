@@ -113,7 +113,7 @@ pub async fn blob_versions(connection: &Conn, codec: &Codec, file: &str) -> Resu
 
 /// True when another device has a newer blob that is not on disk yet.
 fn remote_waits(file_record: &Rec) -> bool {
-    file_record.synced_blob.is_some() && file_record.blob.is_some() && file_record.synced_blob != file_record.blob
+    file_record.blob.is_some() && file_record.synced_blob != file_record.blob
 }
 
 impl Engine {
@@ -482,7 +482,7 @@ impl Engine {
             return self.save_rec(id);
         }
         // A newer remote version comes first: a type conversion would replace it.
-        if file_record.blob.is_some() && file_record.synced_blob != file_record.blob {
+        if remote_waits(&file_record) {
             return self.spawn_download(id, Some(plain));
         }
         if file_record.synced_blob.is_some()
