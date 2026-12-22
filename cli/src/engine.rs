@@ -1381,7 +1381,10 @@ impl Engine {
     fn deletes_live(&self, entry: &Entry) -> bool {
         entry.deleted
             && self.files.get(&entry.file).is_some_and(|file_record| {
-                !file_record.deleted && file_record.last_hash.is_some() && self.synced(&file_record.path)
+                !file_record.deleted
+                    && entry.rev.unwrap_or(0) > file_record.rev
+                    && file_record.last_hash.is_some()
+                    && self.synced(&file_record.path)
             })
     }
 
