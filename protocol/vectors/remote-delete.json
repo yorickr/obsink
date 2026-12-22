@@ -6,5 +6,6 @@
   {"name":"old delete","newer":false,"synced":true,"pending":false,"known":true,"unsent":false,"expected":"ignore"},
   {"name":"old delete of an edited file","newer":false,"synced":true,"pending":false,"known":true,"unsent":true,"expected":"ignore"},
   {"name":"path that does not sync","newer":true,"synced":false,"pending":false,"known":true,"unsent":false,"expected":"ignore"},
+  {"name":"unsent edit on a path that does not sync","newer":true,"synced":false,"pending":false,"known":true,"unsent":true,"expected":"ignore"},
   {"name":"unsent index change","newer":true,"synced":true,"pending":true,"known":true,"unsent":false,"expected":"ignore"}
 ]

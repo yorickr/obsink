@@ -151,4 +151,26 @@ describe("remote delete", () => {
     // A kept hash would delete the file again after a restore.
     expect(engine.state.doc(id).lastHash).toBeUndefined();
   });
+
+  it("checks for an old copy after a delete of an edited file on an excluded path", async () => {
+    const [a, b] = await cl.pairOf();
+    a.fs.userWrite("n.md", "n\n");
+    a.fs.userWrite("m.md", "moved\n");
+    await waitFor(() => b.fs.text("n.md") === "n\n" && b.fs.text("m.md") === "moved\n", "on B");
+    await settle();
+    const engine = b.engine as any;
+    const id = fileId(b, "n.md");
+    const synced = engine.synced;
+    engine.synced = (path: string) => path !== "n.md";
+    // The file of m.md is gone here, so the edited n.md looks moved from it.
+    b.fs.files.delete("m.md");
+    b.fs.files.set("n.md", { data: bytes("moved\n"), mtime: 1e6 });
+
+    a.fs.userRemove("n.md");
+    await waitFor(() => engine.files.get(id).deleted, "delete on B");
+    await sleep(500);
+    engine.synced = synced;
+    b.fs.userWrite("n.md", "moved\n");
+    await waitFor(() => !b.fs.files.has("n.md"), "old copy removed on B");
+  });
 });

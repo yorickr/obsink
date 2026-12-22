@@ -240,3 +240,25 @@ async fn a_remote_delete_writes_the_doc_text_before_it_keeps_the_file() {
     engine.replace_previous(&old, &mut deleted).unwrap();
     assert_eq!(engine.root.read("n.md").unwrap(), b"one disk\ntwo doc\n");
 }
+
+#[tokio::test]
+async fn an_edited_file_of_a_delete_on_an_excluded_path_gets_the_old_copy_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let (old, mut deleted) = synced_note(&mut engine, "n\n").await;
+    // Another note with the text of the edit. Its file is gone here, so the edited file looks moved from it.
+    let other = local_file(&mut engine, "m.md", "moved\n").await;
+    engine.docs.get_mut(&other).unwrap().has_cursor = true;
+    engine.root.remove_file("m.md").unwrap();
+    engine.root.write_atomic("n.md", b"moved\n").unwrap();
+
+    engine.rules.allow = compile_allowlist(&[".obsidian/**".to_string()]).unwrap();
+    engine.replace_previous(&old, &mut deleted).unwrap();
+    engine.files.insert(old.file.clone(), deleted);
+    engine.rules.allow = Rules::default().allow;
+
+    let classified = classify("n.md", &engine.rules).unwrap();
+    let file_stat = engine.root.stat("n.md").unwrap().unwrap();
+    engine.create_local("n.md", classified, file_stat).await.unwrap();
+    assert!(engine.root.is_gone("n.md"));
+}
