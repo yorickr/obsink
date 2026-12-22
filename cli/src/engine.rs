@@ -1583,7 +1583,7 @@ impl Engine {
             mtime_ms: old.map_or(0, |old_record| old_record.mtime_ms),
             size: old.map_or(0, |old_record| old_record.size),
             synced_blob: old.and_then(|old_record| old_record.synced_blob.clone()),
-            blob_pending: false,
+            blob_pending: old.is_some_and(|old_record| old_record.blob_pending),
         };
         Some(file_record)
     }

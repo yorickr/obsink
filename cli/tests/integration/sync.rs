@@ -587,16 +587,25 @@ fn adopting_an_uploaded_identical_note_deletes_its_old_file_id() {
 
 /// A TCP proxy to `port` that answers 500 to the first `GET /blob/` request on a connection, once.
 fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let failed = std::sync::Arc::new(AtomicUsize::new(0));
+    let f = failed.clone();
+    let pport = failing_proxy(port, move |request| {
+        request.starts_with(b"GET /blob/") && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    });
+    (pport, failed)
+}
+
+/// A TCP proxy to `port` that answers 500 to a connection whose first request `fails` picks.
+fn failing_proxy(port: u16, fails: impl Fn(&[u8]) -> bool + Send + Sync + 'static) -> u16 {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let pport = l.local_addr().unwrap().port();
-    let f = failed.clone();
+    let fails = std::sync::Arc::new(fails);
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
-            let f = f.clone();
+            let fails = fails.clone();
             std::thread::spawn(move || {
                 let mut c = c;
                 let mut buf = vec![0u8; 65536];
@@ -604,9 +613,7 @@ fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::Atom
                 if n == 0 {
                     return;
                 }
-                if buf[..n].starts_with(b"GET /blob/")
-                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-                {
+                if fails(&buf[..n]) {
                     let _ = c.write_all(
                         b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
                     );
@@ -626,7 +633,54 @@ fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::Atom
             });
         }
     });
-    (pport, failed)
+    pport
+}
+
+/// A device that reaches the server through the proxy on `port`.
+fn dev_through(server: &Server, name: &str, port: u16) -> Dev {
+    let device = Dev::unpaired(server, name);
+    assert!(
+        quiet_status(device.cmd().args([
+            "pair",
+            "--server",
+            &format!("http://127.0.0.1:{port}"),
+            "--code",
+            &server.pairing_code(),
+            "--name",
+            name,
+        ]))
+        .success()
+    );
+    assert!(device.unlock_status().success());
+    device
+}
+
+#[test]
+fn an_attachment_that_was_not_uploaded_stays_as_a_copy_when_a_remote_version_arrives() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    b.write("p.png", "v3 from B");
+    b.once_status(&[]);
+    // The unsent version goes back to the old content.
+    b.write("p.png", "v1");
+    a.write("p.png", "v2 from A");
+    a.once();
+    b.once_status(&[]);
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    b.expect_file("p.png", "v2 from A");
+    b.expect_file("p (conflict B).png", "v1");
 }
 
 #[test]

@@ -234,6 +234,10 @@ impl Engine {
                 self.files.end_upload(&file);
                 tracing::warn!("blob upload deferred: {error}");
                 self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
+                if let Some(file_record) = self.files.get_mut(&file) {
+                    file_record.blob_pending = true;
+                    self.save_rec(&file)?;
+                }
                 self.send_failed = true;
                 Ok(())
             }
@@ -301,14 +305,18 @@ impl Engine {
             return Ok(());
         }
         if let Some(local) = now_local
-            && (file_record.synced_blob.is_none() || file_record.last_hash.as_ref() != Some(&local))
+            && (file_record.synced_blob.is_none()
+                || file_record.blob_pending
+                || file_record.last_hash.as_ref() != Some(&local))
         {
+            self.store.del_pending(keys::PENDING_BLOB_UP, &file)?;
             if local == plain {
                 let _ = std::fs::remove_file(&tmp);
                 let file_stat = self.root.stat(&file_record.path)?;
                 let stored = self.files.get_mut(&file).unwrap();
                 stored.last_hash = Some(plain);
                 stored.synced_blob = Some(blob);
+                stored.blob_pending = false;
                 stored.set_stat(file_stat);
                 return self.save_rec(&file);
             }
@@ -431,6 +439,7 @@ impl Engine {
         if let Some(stored) = self.files.get_mut(&file_record.file) {
             stored.last_hash = None;
             stored.synced_blob = None;
+            stored.blob_pending = false;
         }
         self.save_rec(&file_record.file)?;
         let Some(file_stat) = self.root.stat(alt)? else {
