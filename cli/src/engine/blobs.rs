@@ -417,6 +417,10 @@ impl Engine {
         }
         let abs = self.root.resolve(&file_record.path)?;
         let exists = self.root.stat(&file_record.path)?.is_some();
+        // A synced file that is gone was deleted here. The delete handling takes it, with the mass delete check.
+        if !exists && file_record.synced_blob.is_some() && file_record.last_hash.is_some() {
+            return Ok(());
+        }
         let local = if exists { Some(sha256_file(&abs)?) } else { None };
         self.spawn_download(id, local)
     }
