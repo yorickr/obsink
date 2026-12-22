@@ -2027,22 +2027,24 @@ export class SyncEngine {
   }
 
   private async moveAside(old: FileRec, to: string, holder: FileRec | undefined): Promise<void> {
-    const alt = this.uniquePath(to);
-    const message = `same path as another file, renamed from ${to}`;
+    // The path of the record can differ from `to` in case.
+    const from = holder?.path ?? to;
+    const alt = this.uniquePath(from);
+    const message = `same path as another file, renamed from ${from}`;
 
     this.emit("conflict", { path: alt, message, pending: !!holder && holder.type !== FileType.Blob });
     this.audit("conflict", { path: alt, doc: holder?.file, other: old.file, message });
 
     // A file that was never synced uploads as a new file under its new name.
     if (!holder) {
-      await this.renameFile(to, alt);
+      await this.renameFile(from, alt);
       this.debounceLocal(alt);
 
       return;
     }
 
     await this.lock(holder.file, async () => {
-      await this.renameFile(to, alt);
+      await this.renameFile(from, alt);
       this.setPath(holder, alt);
       this.background("index " + alt, this.putIndex(holder));
 

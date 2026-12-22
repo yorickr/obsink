@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeClient, settle, sleep, waitFor, indexed } from "./support/client";
 import { useCluster } from "./support/cluster";
-import { FakeFS } from "./support/fs";
+import { FakeFS, FoldingFS } from "./support/fs";
 
 const cl = useCluster();
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -51,6 +51,23 @@ describe("a remote rename", () => {
     await waitFor(() => b.fs.files.has(copy), "a copy on " + b.fs.paths().join());
     expect(b.fs.files.get(copy)!.data).toEqual(mine);
     expect(b.fs.text("y." + ext)).toBe(theirs);
+  });
+
+  it("names the conflict copy after the local file, also when the case of its name differs", async () => {
+    const a = await makeClient(cl.server, "A", cl.master);
+    const b = await makeClient(cl.server, "B", cl.master, { fs: new FoldingFS() });
+    cl.track(a, b);
+    a.fs.userWrite("x.md", "content of x\n");
+    await waitFor(() => b.fs.text("x.md") === "content of x\n");
+    await settle();
+    await cl.offline(b);
+    a.fs.userRename("x.md", "Y.md");
+    await waitFor(() => indexed(a, "Y.md"));
+    b.fs.userWrite("y.md", "B's own new note\n");
+    await sleep(600);
+    b.engine.resume();
+    await waitFor(() => b.fs.paths().some((p) => p.includes("conflict B")), "a copy on " + b.fs.paths().join());
+    expect(b.fs.paths()).toEqual(["Y.md", "y (conflict B).md"]);
   });
 
   it("that fails is tried again at the next connect", async () => {
