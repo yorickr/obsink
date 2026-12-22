@@ -2685,9 +2685,15 @@ impl Engine {
                     .read(&file_record.path)
                     .ok()
                     .map(|file_bytes| sha256_hex(&file_bytes));
-                if now.as_ref() != Some(content_hash) && attempts < 4 {
-                    *disk_bytes = self.root.read(&file_record.path).ok();
-                    return Ok(Pass::Retry);
+                if now.as_ref() != Some(content_hash) {
+                    if attempts < 4 {
+                        *disk_bytes = self.root.read(&file_record.path).ok();
+                        return Ok(Pass::Retry);
+                    }
+                    // The doc holds edits that are not on disk. The next try starts from the stored doc.
+                    self.docs.remove(id);
+                    self.schedule_reconcile(id, UNSETTLED_RECONCILE);
+                    return Ok(Pass::Skip);
                 }
             }
             new_hash = Some(self.write_rendered(&file_record.path, &rendered)?);
