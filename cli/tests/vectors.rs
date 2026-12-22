@@ -1,6 +1,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use obsink::attachment::{AttachmentChange, AttachmentChangeInput, attachment_change};
+use obsink::attachment::{
+    AttachmentChange, AttachmentChangeInput, RenameChange, RenameChangeInput, attachment_change, rename_change,
+};
 use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
 use obsink::crypto::{Codec, Kind, derive_master_key};
 use obsink::merge::{merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
@@ -281,7 +283,7 @@ fn remote_delete_vectors() {
 
 #[test]
 fn attachment_vectors() {
-    for case in load_vector("attachment.json").as_array().unwrap() {
+    for case in load_vector("attachment.json")["changes"].as_array().unwrap() {
         let flag = |key: &str| case[key].as_bool().unwrap();
         let got = attachment_change(AttachmentChangeInput {
             file: flag("file"),
@@ -297,6 +299,28 @@ fn attachment_vectors() {
             "aside" => AttachmentChange::Aside,
             "delete" => AttachmentChange::Delete,
             "wait" => AttachmentChange::Wait,
+            other => panic!("unknown outcome {other}"),
+        };
+        assert_eq!(got, expected, "{}", s(case, "name"));
+    }
+}
+
+#[test]
+fn rename_vectors() {
+    for case in load_vector("attachment.json")["renames"].as_array().unwrap() {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let got = rename_change(RenameChangeInput {
+            target: flag("target"),
+            same: flag("same"),
+            synced: flag("synced"),
+            merges: flag("merges"),
+        });
+        let expected = match s(case, "expected") {
+            "move" => RenameChange::Move,
+            "replace" => RenameChange::Replace,
+            "stepAside" => RenameChange::StepAside,
+            "merge" => RenameChange::Merge,
+            "aside" => RenameChange::Aside,
             other => panic!("unknown outcome {other}"),
         };
         assert_eq!(got, expected, "{}", s(case, "name"));
