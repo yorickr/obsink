@@ -1,17 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import * as YAML from "yaml";
-import {
-  applyFile,
-  contentEqual,
-  jsonEqual,
-  mapToObject,
-  mergeDataEdit,
-  renderFile,
-  splitNote,
-  REMOTE,
-  Format,
-} from "../src/models";
+import { applyFile, contentEqual, jsonEqual, mapToObject, renderFile, splitNote, REMOTE, Format } from "../src/models";
+import { mergeDataEdit } from "../src/merge";
 import { normalizePath, foldPath, compileAllowlist } from "../src/paths";
 import { readFileSync } from "node:fs";
 

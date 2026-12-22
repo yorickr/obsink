@@ -25,7 +25,7 @@ export const EDITOR = "editor";
 export const RESTORE = "restore";
 export const LOCAL_ORIGINS = new Set<unknown>([LOCAL, EDITOR, RESTORE]);
 
-function isObj(candidate: unknown): candidate is Obj {
+export function isObj(candidate: unknown): candidate is Obj {
   return typeof candidate === "object" && candidate !== null && !Array.isArray(candidate);
 }
 
@@ -161,7 +161,7 @@ function updateDocument(dir: YAML.Document, obj: Obj): void {
     if (!(fieldKey in cur) || !deepEqual(cur[fieldKey], fieldValue)) dir.set(fieldKey, fieldValue);
 }
 
-function patchYaml(innerHint: string | null, obj: Obj): string {
+export function patchYaml(innerHint: string | null, obj: Obj): string {
   if (!innerHint) return Object.keys(obj).length ? YAML.stringify(obj) : "";
 
   const dir = YAML.parseDocument(innerHint);
@@ -392,85 +392,6 @@ export function renderFile(doc: YDoc.Doc, format: Format, hint: string | null): 
       return renderData(doc, format, hint);
     default:
       return doc.getText("body").toString();
-  }
-}
-
-function mergeValues(remote: unknown, local: unknown): unknown {
-  if (!isObj(remote) || !isObj(local)) return local;
-
-  const out: Obj = { ...remote };
-
-  for (const [fieldKey, value] of Object.entries(local))
-    out[fieldKey] = fieldKey in out ? mergeValues(out[fieldKey], value) : value;
-
-  return out;
-}
-
-/**
- * Merges the objects of two files that never shared history. Keys from both stay.
- * For a key in both, `local` wins. null when the format has no keys or a text does not parse.
- */
-export function mergeData(format: Format, remote: string, local: string): string | null {
-  if (format !== Format.Json && format !== Format.Yaml) return null;
-
-  try {
-    const parse = (rawText: string): unknown =>
-      format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {});
-    const remoteValue = parse(remote);
-    const line = parse(local);
-
-    if (!isObj(remoteValue) || !isObj(line)) return null;
-
-    const mergedValue = mergeValues(remoteValue, line);
-
-    if (format === Format.Yaml) return YAML.stringify(mergedValue);
-
-    const out = JSON.stringify(mergedValue, null, indentOf(local));
-
-    return local.endsWith("\n") ? out + "\n" : out;
-  } catch {
-    return null;
-  }
-}
-
-function applyDiskEdit(base: Obj, disk: Obj, remote: Obj): void {
-  for (const [fieldKey, fieldValue] of Object.entries(disk)) {
-    const old = Object.hasOwn(base, fieldKey) ? base[fieldKey] : undefined;
-
-    if (jsonEqual(old, fieldValue)) continue;
-
-    if (isObj(old) && isObj(fieldValue) && isObj(remote[fieldKey])) applyDiskEdit(old, fieldValue, remote[fieldKey]);
-    else remote[fieldKey] = fieldValue;
-  }
-
-  for (const fieldKey of Object.keys(base)) if (!Object.hasOwn(disk, fieldKey)) delete remote[fieldKey];
-}
-
-/**
- * The keys that the disk edit changed since the last synced text, applied on top of the doc text.
- * Keys that only the doc changed stay. null when the format has no keys or a text does not parse.
- */
-export function mergeDataEdit(format: Format, base: string, disk: string, remote: string): string | null {
-  if (format !== Format.Json && format !== Format.Yaml) return null;
-
-  try {
-    const parse = (rawText: string): unknown =>
-      format === Format.Json ? (rawText.trim() ? JSON.parse(rawText) : {}) : (YAML.parse(rawText) ?? {});
-    const baseValue = parse(base);
-    const diskValue = parse(disk);
-    const remoteValue = parse(remote);
-
-    if (!isObj(baseValue) || !isObj(diskValue) || !isObj(remoteValue)) return null;
-
-    applyDiskEdit(baseValue, diskValue, remoteValue);
-
-    if (format === Format.Yaml) return patchYaml(disk, remoteValue);
-
-    const out = JSON.stringify(remoteValue, null, indentOf(disk));
-
-    return disk.endsWith("\n") ? out + "\n" : out;
-  } catch {
-    return null;
   }
 }
 
