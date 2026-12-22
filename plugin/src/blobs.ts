@@ -306,8 +306,9 @@ export class BlobSync {
   private remoteWaits(fileRecord: FileRec): boolean {
     const synced = this.engine.state.file(fileRecord.file).blobState;
 
+    // An empty synced blob is a version of before a type conversion, so the new one waits too.
     return (
-      !!synced?.blob &&
+      !!synced &&
       !!fileRecord.blob &&
       synced.blob !== fileRecord.blob &&
       !this.engine.bundles.pluginFile(fileRecord.path)
