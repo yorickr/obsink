@@ -1,17 +1,66 @@
 import { b64dec, sha256Hex } from "./util";
 import { PLUGIN_FILE_MAX } from "./classify";
-import { FileType } from "./models";
+import { FileType, type Format } from "./models";
 import { PREFIX } from "./keys";
 import { expectReply, type WireBlobVersion } from "./messages";
 import { BLOB_RETRY_MS } from "./protocol-constants";
 import { attachmentChange, type AttachmentChange } from "./attachment";
-import { UNKNOWN_FILE, BUNDLE_FAILED, type FileRec, dec, isDocType, type SyncEngine } from "./engine";
+import {
+  UNKNOWN_FILE,
+  BUNDLE_FAILED,
+  type FileRec,
+  type EngineOptions,
+  type ActivityKind,
+  type ActivityEvent,
+  dec,
+  isDocType,
+} from "./engine";
+import type { AuditKind, AuditFields } from "./audit";
+import type { Classified } from "./classify";
+import type { SyncState } from "./state";
+import type { Api } from "./http";
+import type { Transport } from "./transport";
+import type { PluginBundles } from "./bundles";
+import type { Conflicts } from "./conflicts";
 
 const DOWNLOAD_FAILED = "blob download failed";
 
+/** The engine members that {@link BlobSync} uses. */
+interface BlobEngine {
+  readonly o: EngineOptions;
+  readonly state: Pick<SyncState, "file" | "fileIds" | "markBlobPending" | "setBlobState" | "setStat">;
+  readonly files: SyncState["files"];
+  readonly api: Pick<Api, "getBlob" | "putBlob">;
+  readonly transport: Pick<Transport, "request">;
+  readonly bundles: Pick<
+    PluginBundles,
+    "applyBundle" | "bundleUploading" | "localManifestVersion" | "pluginFile" | "scheduleBundle"
+  >;
+  readonly conflicts: Pick<Conflicts, "addConflict">;
+  readonly timers: Map<string, ReturnType<typeof setTimeout>>;
+  readonly keptAfterDelete: Set<string>;
+  readonly stopped: boolean;
+  emit(kind: ActivityKind, fields?: Omit<ActivityEvent, "time" | "kind">): void;
+  audit(kind: AuditKind, fields: AuditFields): void;
+  log(...logArguments: unknown[]): void;
+  background(what: string, work: Promise<unknown>): void;
+  lock<T>(id: string, work: () => Promise<T>): Promise<T>;
+  synced(path: string): boolean;
+  classifyPath(path: string): Promise<Classified | null>;
+  recByPath(path: string): FileRec | undefined;
+  debounceLocal(path: string): void;
+  fileFailed(id: string, error: Error): void;
+  reconcile(id: string): Promise<void>;
+  publishEdit(fileRecord: FileRec, mayConvert: boolean): Promise<void>;
+  moveToConflictCopy(path: string, why: string, to?: { doc?: string; pending?: boolean }): Promise<string>;
+  createLocal(path: string, type: FileType, format: Format | null): Promise<void>;
+  localDeleted(fileRecord: FileRec): Promise<void>;
+  putIndex(fileRecord: FileRec): Promise<void>;
+}
+
 /** Attachments: upload, download, local changes and old versions. */
 export class BlobSync {
-  constructor(private engine: SyncEngine) {}
+  constructor(private engine: BlobEngine) {}
 
   async keepEditedBlob(old: FileRec): Promise<void> {
     this.engine.keptAfterDelete.add(old.path);
