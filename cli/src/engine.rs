@@ -3302,3 +3302,6 @@ pub async fn list_versions(connection: &Conn, doc: &str) -> Result<Vec<VersionIn
         other => Err(unexpected_reply(&other)),
     }
 }
+
+#[cfg(test)]
+mod tests;
