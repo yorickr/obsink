@@ -29,6 +29,23 @@ describe("mass delete count", () => {
     expect(asked).toEqual([]);
   });
 
+  it("does not count a delete of a file with an unsent edit", async () => {
+    const asked: number[] = [];
+    const a = await cl.client("A");
+    const b = await cl.client("B", { massDelete, confirmMassDelete: async (count) => (asked.push(count), true) });
+    for (const n of names) a.fs.userWrite(n, "body of " + n);
+    await waitFor(() => names.every((n) => b.fs.files.has(n) && indexed(b, n)), "files on B");
+    await settle();
+    const ids = names.map((n) => fileId(b, n));
+    // An edit that B has not seen yet, so it is not sent.
+    for (const n of names) b.fs.files.set(n, { data: new TextEncoder().encode("edit of " + n), mtime: 1e6 });
+
+    for (const n of names) a.fs.userRemove(n);
+    await waitFor(() => ids.every((id) => (b.engine as any).files.get(id).deleted), "deletes on B");
+    await sleep(1000);
+    expect(asked).toEqual([]);
+  });
+
   it("does not count an old delete that arrives again", async () => {
     const asked: number[] = [];
     const a = await cl.client("A");

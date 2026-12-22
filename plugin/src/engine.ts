@@ -1604,15 +1604,28 @@ export class SyncEngine {
   }
 
   private async guardRemoteDeletes(entries: any[]): Promise<boolean> {
-    return this.massGuard(entries.filter((entry) => this.deletesLive(entry)).length, "remote deletes");
+    let count = 0;
+
+    for (const entry of entries) if (await this.countsAsDelete(entry)) count++;
+
+    return this.massGuard(count, "remote deletes");
   }
 
+  /** True for a delete that waits, so that the mass delete check sees it with the next ones. */
   private deletesLive(entry: any): boolean {
     const old = this.files.get(entry.file);
 
-    if (!entry.deleted || !old || old.deleted) return false;
+    return !!entry.deleted && !!old && !old.deleted && this.remoteDeleteOf(old, entry.rev, false) === "remove";
+  }
 
-    return this.remoteDeleteOf(old, entry.rev, false) === "remove";
+  private async countsAsDelete(entry: any): Promise<boolean> {
+    if (!this.deletesLive(entry)) return false;
+
+    const old = this.files.get(entry.file)!;
+    // A file that cannot be read is not counted. The delete of it fails and runs again.
+    const unsent = await this.unsentEdit(old).catch(() => true);
+
+    return this.remoteDeleteOf(old, entry.rev, unsent) === "remove";
   }
 
   /** The decision for a delete of `old` at `rev`. The mass delete check counts with it, and the delete follows it. */
