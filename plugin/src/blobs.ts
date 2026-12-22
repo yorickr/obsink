@@ -81,14 +81,17 @@ export class BlobSync {
         continue;
       }
 
-      await this.engine.lock(id, async () => {
-        if (!(await this.engine.o.fs.stat(fileRecord.path))) return;
-
-        if (this.localChange(fileRecord) === "download") return this.meetWaitingBlob(fileRecord);
-
-        if (await this.uploadBlob(fileRecord)) await this.engine.putIndex(fileRecord);
-      });
+      await this.engine.lock(id, () => this.sendPending(fileRecord));
     }
+  }
+
+  /** Sends an upload that waits. The caller holds the lock of the file. */
+  async sendPending(fileRecord: FileRec): Promise<void> {
+    if (!(await this.engine.o.fs.stat(fileRecord.path))) return;
+
+    if (this.localChange(fileRecord) === "download") return this.meetWaitingBlob(fileRecord);
+
+    if (await this.uploadBlob(fileRecord)) await this.engine.putIndex(fileRecord);
   }
 
   async tryDownloadAttachment(fileRecord: FileRec): Promise<Uint8Array | null> {

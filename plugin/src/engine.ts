@@ -2134,10 +2134,7 @@ export class SyncEngine {
           return this.debounceLocal(to);
         }
 
-        this.emit("rename", { path: to, message: `from ${fileRecord.path}` });
-        this.audit("rename", { path: to, doc: fileRecord.file, message: `from ${fileRecord.path}` });
-        this.setPath(fileRecord, to);
-        await this.putIndex(fileRecord);
+        await this.renameRec(fileRecord, { path: to });
       });
     })();
 
@@ -2483,11 +2480,14 @@ export class SyncEngine {
     return byHash;
   }
 
-  private async renameRec(fileRecord: FileRec, file: { path: string; format: Format | null }): Promise<void> {
+  private async renameRec(fileRecord: FileRec, file: { path: string }): Promise<void> {
     this.emit("rename", { path: file.path, message: `from ${fileRecord.path}` });
     this.audit("rename", { path: file.path, doc: fileRecord.file, message: `from ${fileRecord.path}` });
     this.setPath(fileRecord, file.path);
     await this.putIndex(fileRecord);
+
+    // The upload of the old path did not happen, and nothing else starts it before the next connect.
+    if (this.state.file(fileRecord.file).blobPending) await this.blobs.sendPending(fileRecord);
   }
 
   /** Reconciles one file of a scan whose record is live. */
@@ -2715,7 +2715,7 @@ export class SyncEngine {
 
     await this.lock(id, async () => {
       await this.renameLocal(fileRecord.path, to);
-      await this.renameRec(fileRecord, { path: to, format: formatFor(to, fileRecord.type) });
+      await this.renameRec(fileRecord, { path: to });
     });
     await this.retryFailure(id);
   }
