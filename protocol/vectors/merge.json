@@ -28,6 +28,13 @@
     {"name":"moved blank line","format":"md","base":"}\n\n","saved":"}\n\n","disk":"\n}","remote":"\n","expected":"\n}"},
     {"name":"edits around repeated lines","format":"md","base":"a\nb\n","saved":"a\nb\n","disk":"b\na\n","remote":"a\nb\nc\n","expected":"b\na\n"}
   ],
+  "duringWrite": [
+    {"name":"text keeps both","format":"text","read":"a{}\nb{}\n","disk":"A{}\nb{}\n","remote":"a{}\nB{}\n","expected":"A{}\nB{}\n"},
+    {"name":"canvas keeps both","format":"canvas","read":"{\n\"a\":1,\n\"b\":2,\n\"c\":3\n}","disk":"{\n\"a\":9,\n\"b\":2,\n\"c\":3\n}","remote":"{\n\"a\":1,\n\"b\":2,\n\"c\":7\n}","expected":"{\n\"a\":9,\n\"b\":2,\n\"c\":7\n}"},
+    {"name":"no remote change","format":"text","read":"a\n","disk":"b\n","remote":"a\n","expected":"b\n"},
+    {"name":"disk changed back","format":"md","read":"a\n","disk":"a\n","remote":"b\n","expected":"b\n"},
+    {"name":"json by key","format":"json","read":"{\n  \"a\": 1\n}\n","disk":"{\n  \"a\": 1,\n  \"c\": 3\n}\n","remote":"{\n  \"a\": 5\n}\n","expected":"{\n  \"a\": 5,\n  \"c\": 3\n}\n"}
+  ],
   "data": [
     {"name":"keys of both","format":"json","remote":"{\n  \"a\": 1,\n  \"n\": {\n    \"x\": 1\n  }\n}\n","local":"{\n  \"b\": 2,\n  \"n\": {\n    \"y\": 2\n  }\n}\n","expected":"{\n  \"a\": 1,\n  \"n\": {\n    \"x\": 1,\n    \"y\": 2\n  },\n  \"b\": 2\n}\n"},
     {"name":"local wins on a shared key","format":"json","remote":"{\n  \"a\": 1,\n  \"b\": 2\n}\n","local":"{\n  \"a\": 9\n}\n","expected":"{\n  \"a\": 9,\n  \"b\": 2\n}\n"},

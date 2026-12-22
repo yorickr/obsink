@@ -316,6 +316,13 @@ pub fn merge_disk_edit(
     Some(merge_keeping_ours(base, disk, remote))
 }
 
+/// The text for a file that changed between the read and the write: the new disk text, plus what the doc got,
+/// with the text that was read as the base.
+pub fn merge_changed_during_write(format: Format, read: &str, disk: &str, remote: &str) -> String {
+    let saved = sha256_hex(read.as_bytes());
+    merge_disk_edit(format, Some(read), &[Some(&saved)], disk, remote).unwrap_or_else(|| remote.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
