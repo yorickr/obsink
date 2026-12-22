@@ -1,7 +1,19 @@
 import { renderFile, contentEqual, FileType, Format } from "./models";
 import { PREFIX } from "./keys";
 import { COLLISION_WAIT_MS } from "./protocol-constants";
-import { type PendingConflict, type ConflictChoice, type FileRec, isDocType, type SyncEngine } from "./engine";
+import {
+  type PendingConflict,
+  type ConflictChoice,
+  type FileRec,
+  type EngineOptions,
+  type ActivityKind,
+  type ActivityEvent,
+  isDocType,
+} from "./engine";
+import type { AuditKind, AuditFields } from "./audit";
+import type { SyncState, DocState } from "./state";
+import type { Transport } from "./transport";
+import type { BlobSync } from "./blobs";
 
 const CONFLICT_GONE = "conflict is gone";
 const COLLISION_RETRY_SLACK_MS = 50;
@@ -10,9 +22,43 @@ function adoptsWithoutCompare(cur: FileRec): boolean {
   return cur.type === FileType.Data || cur.type === FileType.Config || (cur.type === FileType.Blob && cur.rev === 0);
 }
 
+/** The engine members that {@link Conflicts} uses. */
+interface ConflictsEngine {
+  readonly o: EngineOptions;
+  readonly state: Pick<SyncState, "doc" | "entries" | "file" | "forget" | "setConflict">;
+  readonly files: SyncState["files"];
+  readonly docs: SyncState["docs"];
+  readonly transport: Pick<Transport, "connected">;
+  readonly blobs: Pick<BlobSync, "onRemoteBlob" | "uploadBlob">;
+  emit(kind: ActivityKind, fields?: Omit<ActivityEvent, "time" | "kind">): void;
+  audit(kind: AuditKind, fields: AuditFields): void;
+  background(what: string, work: Promise<unknown>): void;
+  lock<T>(id: string, work: () => Promise<T>): Promise<T>;
+  startTimer(key: string, delayMs: number, run: () => void): void;
+  currentText(path: string): Promise<string>;
+  learnFile(id: string): Promise<void>;
+  loadDoc(id: string): Promise<DocState>;
+  unload(docState: DocState): Promise<void>;
+  pullDoc(id: string): Promise<boolean>;
+  reconcile(id: string): Promise<void>;
+  scheduleReconcile(id: string): void;
+  setLastHash(id: string, contentHash: string | undefined): void;
+  mergeIntoDisk(fileRecord: FileRec): Promise<void>;
+  moveRec(fileRecord: FileRec, newPath: string): Promise<void>;
+  moveToConflictCopy(
+    path: string,
+    why: string,
+    to?: { doc?: string; other?: string; pending?: boolean; record?: FileRec },
+  ): Promise<string>;
+  removeLocal(fileRecord: FileRec): Promise<void>;
+  localDeleted(fileRecord: FileRec): Promise<void>;
+  tombstone(fileRecord: FileRec): Promise<void>;
+  putIndex(fileRecord: FileRec): Promise<void>;
+}
+
 /** Two files on one path, and the conflicts that the user resolves. */
 export class Conflicts {
-  constructor(private engine: SyncEngine) {}
+  constructor(private engine: ConflictsEngine) {}
 
   async onConflict(fileRecord: FileRec, otherId: string): Promise<void> {
     const cur = this.engine.files.get(fileRecord.file);
