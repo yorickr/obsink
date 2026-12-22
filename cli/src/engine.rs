@@ -190,6 +190,7 @@ struct Parked {
 }
 
 const INVALID_PATH: &str = "invalid path";
+const CANNOT_READ: &str = "cannot read a file";
 
 #[derive(Debug)]
 struct RenameFailed;
@@ -1744,11 +1745,11 @@ impl Engine {
                 || self
                     .root
                     .read_if_present(&file_record.path)
-                    .context("cannot read a file")?
+                    .context(CANNOT_READ)?
                     .is_some_and(|file_bytes| Some(sha256_hex(&file_bytes)) != file_record.last_hash)
         } else {
             file_record.blob_pending
-                || Some(sha256_file(&self.root.resolve(&file_record.path)?).context("cannot read a file")?)
+                || Some(sha256_file(&self.root.resolve(&file_record.path)?).context(CANNOT_READ)?)
                     != file_record.last_hash
         })
     }
@@ -2842,10 +2843,7 @@ impl Engine {
         self.load_doc(id)?;
         let format = file_record.format.unwrap_or(Format::Text);
         let has_cursor = self.docs[id].has_cursor;
-        let mut disk_bytes = self
-            .root
-            .read_if_present(&file_record.path)
-            .context("cannot read a file")?;
+        let mut disk_bytes = self.root.read_if_present(&file_record.path).context(CANNOT_READ)?;
         if disk_bytes.is_none() {
             if file_record.last_hash.is_some() {
                 return Box::pin(self.local_deleted(id)).await;
