@@ -256,7 +256,7 @@ fn to_ys(value: &Value) -> yaml_splice::Value {
     }
 }
 
-fn yaml_fresh(value: &Value) -> String {
+pub(crate) fn yaml_fresh(value: &Value) -> String {
     let ydocs = to_ys(value);
     render_value(&ydocs, EmitOptions::default())
         .or_else(|_| render_value(&ydocs, EmitOptions::line_width_0()))
@@ -544,7 +544,7 @@ fn render_canvas(doc: &Doc, hint: Option<&str>) -> String {
 
 // ---------- json / yaml data ----------
 
-fn parse_data(format: Format, raw: &str) -> Result<Value, ParseError> {
+pub(crate) fn parse_data(format: Format, raw: &str) -> Result<Value, ParseError> {
     match format {
         Format::Json => {
             if raw.trim().is_empty() {
@@ -575,7 +575,7 @@ fn apply_data(doc: &Doc, format: Format, raw: &str, origin: &str) -> bool {
     true
 }
 
-fn indent_of(hint: Option<&str>) -> Vec<u8> {
+pub(crate) fn indent_of(hint: Option<&str>) -> Vec<u8> {
     static INDENT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\[{]\r?\n([ \t]+)\S").unwrap());
     match hint {
         None | Some("") => b"  ".to_vec(),
@@ -693,95 +693,6 @@ pub fn render_file(doc: &Doc, format: Format, hint: Option<&str>) -> String {
     }
 }
 
-fn merge_values(remote: Value, local: Value) -> Value {
-    match (remote, local) {
-        (Value::Object(mut remote_fields), Value::Object(local_fields)) => {
-            for (field_key, value) in local_fields {
-                let merged = match remote_fields.shift_remove(&field_key) {
-                    Some(old) => merge_values(old, value),
-                    None => value,
-                };
-                remote_fields.insert(field_key, merged);
-            }
-            Value::Object(remote_fields)
-        }
-        (_, local_fields) => local_fields,
-    }
-}
-
-/// The sorted union of two JSON arrays of plugin IDs. None when one side is not an array.
-pub fn merge_id_lists(remote: &str, local: &str) -> Option<String> {
-    let mut ids: Vec<Value> = serde_json::from_str(remote).ok()?;
-    ids.extend(serde_json::from_str::<Vec<Value>>(local).ok()?);
-    ids.sort_by_cached_key(|id| id.as_str().map_or_else(|| id.to_string(), str::to_string));
-    ids.dedup();
-    serde_json::to_string_pretty(&ids).ok()
-}
-
-/// Merges the objects of two files that never shared history. Keys from both stay.
-/// For a key in both, `local` wins. None when the format has no keys or a text does not parse.
-pub fn merge_data(format: Format, remote: &str, local: &str) -> Option<String> {
-    if !matches!(format, Format::Json | Format::Yaml) {
-        return None;
-    }
-    let (remote_value, line) = (parse_data(format, remote).ok()?, parse_data(format, local).ok()?);
-    if !remote_value.is_object() || !line.is_object() {
-        return None;
-    }
-    let value = merge_values(remote_value, line);
-    if format == Format::Json {
-        let out = json_stringify(&value, &indent_of(Some(local)));
-        return Some(if local.ends_with('\n') { out + "\n" } else { out });
-    }
-    Some(yaml_fresh(&value))
-}
-
-fn apply_disk_edit(base: &Obj, disk: &Obj, remote: &mut Obj) {
-    for (field_key, disk_value) in disk {
-        let old = base.get(field_key);
-        if old == Some(disk_value) {
-            continue;
-        }
-        match (old, disk_value, remote.get_mut(field_key)) {
-            (Some(Value::Object(old)), Value::Object(disk_fields), Some(Value::Object(remote_fields))) => {
-                apply_disk_edit(old, disk_fields, remote_fields);
-            }
-            _ => {
-                remote.insert(field_key.clone(), disk_value.clone());
-            }
-        }
-    }
-    for field_key in base.keys() {
-        if !disk.contains_key(field_key) {
-            remote.shift_remove(field_key);
-        }
-    }
-}
-
-/// The keys that the disk edit changed since the last synced text, applied on top of the doc text.
-/// Keys that only the doc changed stay. None when the format has no keys or a text does not parse.
-pub fn merge_data_edit(format: Format, base: &str, disk: &str, remote: &str) -> Option<String> {
-    if !matches!(format, Format::Json | Format::Yaml) {
-        return None;
-    }
-    let (base_value, disk_value, mut remote_value) = (
-        parse_data(format, base).ok()?,
-        parse_data(format, disk).ok()?,
-        parse_data(format, remote).ok()?,
-    );
-    let (Value::Object(base_fields), Value::Object(disk_fields), Value::Object(remote_fields)) =
-        (&base_value, &disk_value, &mut remote_value)
-    else {
-        return None;
-    };
-    apply_disk_edit(base_fields, disk_fields, remote_fields);
-    if format == Format::Json {
-        let out = json_stringify(&remote_value, &indent_of(Some(disk)));
-        return Some(if disk.ends_with('\n') { out + "\n" } else { out });
-    }
-    Some(patch_yaml(Some(disk), remote_fields))
-}
-
 pub fn content_equal(format: Format, left_text: &str, right_text: &str) -> bool {
     if left_text == right_text {
         return true;
@@ -860,48 +771,6 @@ mod same_value_tests {
             serde_json::from_str::<Value>(&ra).unwrap(),
             serde_json::json!({"x": "y"})
         );
-    }
-
-    #[test]
-    fn merge_data_keeps_the_keys_of_both_and_local_wins() {
-        let m = merge_data(
-            Format::Json,
-            "{\"a\": 1, \"n\": {\"x\": 1}}",
-            "{\"b\": 2, \"n\": {\"y\": 2}, \"a\": 9}",
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&m).unwrap();
-        assert_eq!(v, serde_json::json!({"a": 9, "n": {"x": 1, "y": 2}, "b": 2}));
-    }
-
-    #[test]
-    fn merge_data_edit_keeps_remote_key_changes_on_a_stale_disk_edit() {
-        let base = "{\n  \"a\": 1\n}\n";
-        let m = merge_data_edit(
-            Format::Json,
-            base,
-            "{\n  \"a\": 1,\n  \"c\": 3\n}\n",
-            "{\"a\": 5, \"b\": 2}",
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&m).unwrap();
-        assert_eq!(v, serde_json::json!({"a": 5, "b": 2, "c": 3}));
-    }
-
-    #[test]
-    fn merge_data_edit_keeps_yaml_comments() {
-        let base = "a: 1\n";
-        let m = merge_data_edit(Format::Yaml, base, "# note\na: 1\nc: 3\n", "a: 5\n").unwrap();
-        assert!(m.contains("# note"));
-        assert!(m.contains("a: 5") && m.contains("c: 3"));
-    }
-
-    #[test]
-    fn merge_data_edit_applies_a_disk_edit_with_no_remote_change() {
-        let base = "{\"a\": 1, \"b\": 2}";
-        let m = merge_data_edit(Format::Json, base, "{\"a\": 1, \"c\": 3}", base).unwrap();
-        let v: Value = serde_json::from_str(&m).unwrap();
-        assert_eq!(v, serde_json::json!({"a": 1, "c": 3}));
     }
 }
 
