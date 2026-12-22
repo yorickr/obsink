@@ -222,6 +222,9 @@ export class BlobSync {
     const alt = await this.engine.moveToConflictCopy(fileRecord.path, why, { doc: fileRecord.file, pending: true });
 
     this.engine.state.markBlobPending(fileRecord.file, false);
+    // A copy on a path that does not sync stays on this device.
+    if (!this.engine.synced(alt)) return;
+
     this.engine.keptAfterDelete.add(alt);
     const classified = await this.engine.classifyPath(alt);
 
