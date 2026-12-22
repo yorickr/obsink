@@ -1986,16 +1986,16 @@ export class SyncEngine {
     return theirText !== null && myText !== null && contentEqual(format, theirText, myText);
   }
 
-  /** The text of a file that can be compared or merged by its values. Null when it is not UTF-8, or when it has a
-   *  number of 16 digits or more, which a JavaScript number cannot hold exactly. A byte order mark stays, as in
-   *  the CLI. */
+  /** The text of a file that can be compared or merged by its values. Null when it is not UTF-8, when it has a byte
+   *  order mark, which the parsers of the two clients read differently, or a number of 16 digits or more, which a
+   *  JavaScript number cannot hold exactly. */
   private async comparedText(path: string): Promise<string | null> {
     const bytes = await this.o.fs.readBinary(path);
 
     try {
       const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
-      return /\d{16}/.test(text) ? null : text;
+      return /^\uFEFF|\d{16}/.test(text) ? null : text;
     } catch {
       return null;
     }

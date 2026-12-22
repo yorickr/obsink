@@ -195,11 +195,14 @@ struct Parked {
 const INVALID_PATH: &str = "invalid path";
 const CANNOT_READ: &str = "cannot read a file";
 
-/// The text of a file that can be compared or merged by its values. None when it is not UTF-8, or when it has a
-/// number of 16 digits or more, which the plugin cannot read exactly.
+/// The text of a file that can be compared or merged by its values. None when it is not UTF-8, when it has a byte
+/// order mark, which the parsers of the two clients read differently, or a number of 16 digits or more, which the
+/// plugin cannot read exactly.
 fn compared_text(bytes: &[u8]) -> Option<&str> {
     let long_number = bytes.split(|byte| !byte.is_ascii_digit()).any(|run| run.len() >= 16);
-    std::str::from_utf8(bytes).ok().filter(|_| !long_number)
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !long_number && !text.starts_with('\u{feff}'))
 }
 
 #[derive(Debug)]

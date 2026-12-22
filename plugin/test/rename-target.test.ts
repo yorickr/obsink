@@ -47,6 +47,7 @@ describe("a remote rename", () => {
     ["a byte order mark", "json", '{\n  "a": 1\n}', enc('\uFEFF{\n  "a": 1\n}')],
     // Both numbers are the same JavaScript number.
     ["a long number", "json", '{\n  "id": 12345678901234568\n}', enc('{\n  "id": 12345678901234567\n}')],
+    ["a byte order mark and other keys", "yaml", "a: 1\n", enc("\uFEFFb: 2\n")],
   ])("keeps a local file that differs from the renamed one by %s", async (_, ext, theirs, mine) => {
     const [, b] = await renameOntoNewFile(ext, theirs, mine);
     const copy = `y (conflict B).${ext}`;

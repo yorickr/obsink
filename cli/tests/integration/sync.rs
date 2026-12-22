@@ -1327,6 +1327,20 @@ fn a_remote_rename_compares_a_file_with_a_long_number_by_bytes() {
 }
 
 #[test]
+fn a_remote_rename_does_not_merge_a_file_with_a_byte_order_mark() {
+    let (_s, a, b) = pair();
+    a.write("x.yaml", "a: 1\n");
+    a.once();
+    b.once();
+    std::fs::rename(a.path("x.yaml"), a.path("y.yaml")).unwrap();
+    a.once();
+    b.write("y.yaml", "\u{feff}b: 2\n");
+    b.once();
+    b.expect_file("y.yaml", "a: 1\n");
+    b.expect_file("y (conflict B).yaml", "\u{feff}b: 2\n");
+}
+
+#[test]
 fn a_failed_remote_rename_is_tried_again() {
     let (_s, a, b) = pair();
     a.write("x.md", "content of x\n");
