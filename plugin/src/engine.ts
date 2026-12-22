@@ -1644,7 +1644,10 @@ export class SyncEngine {
   private async unsentEdit(old: FileRec): Promise<boolean> {
     if (isDocType(old.type)) return this.docEditedLocally(old);
 
-    return old.type === FileType.Blob && this.blobs.blobEditedLocally(old);
+    if (old.type !== FileType.Blob || !(await this.o.fs.stat(old.path))) return false;
+
+    // A file that was never synced here has content that the relay does not have.
+    return !this.state.file(old.file).blobState || this.blobs.blobEditedLocally(old);
   }
 
   /** Decrypts an index entry into a record. Returns null when the entry cannot be read. */
@@ -1700,6 +1703,8 @@ export class SyncEngine {
     void this.state.setDirty(old.file, false);
 
     if (!this.synced(old.path)) return;
+
+    if (outcome === "ignore") return this.forgetContent(old.file);
 
     if (outcome === "keep") return isDocType(old.type) ? this.keepEditedDoc(old) : this.blobs.keepEditedBlob(old);
 
