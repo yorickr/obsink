@@ -4,7 +4,7 @@ use obsink_protocol::ids::sha256_hex;
 use serde_json::Value;
 use similar::{Algorithm, DiffTag, capture_diff_slices};
 
-use crate::codec::Obj;
+use crate::codec::{Obj, js_order};
 use crate::models::{Format, content_equal, indent_of, json_stringify, parse_data, patch_yaml, yaml_fresh};
 
 struct Hunk<'a> {
@@ -118,7 +118,8 @@ pub fn merge_data(format: Format, remote: &str, local: &str) -> Option<String> {
     if !remote_value.is_object() || !line.is_object() {
         return None;
     }
-    let value = merge_values(remote_value, line);
+    // Integer keys come first, as in the plugin.
+    let value = js_order(merge_values(remote_value, line));
     if format == Format::Json {
         let out = json_stringify(&value, &indent_of(Some(local)));
         return Some(if local.ends_with('\n') { out + "\n" } else { out });
@@ -165,11 +166,12 @@ pub fn merge_data_edit(format: Format, base: &str, disk: &str, remote: &str) -> 
         return None;
     };
     apply_disk_edit(base_fields, disk_fields, remote_fields);
+    let remote_value = js_order(remote_value);
     if format == Format::Json {
         let out = json_stringify(&remote_value, &indent_of(Some(disk)));
         return Some(if disk.ends_with('\n') { out + "\n" } else { out });
     }
-    Some(patch_yaml(Some(disk), remote_fields))
+    Some(patch_yaml(Some(disk), remote_value.as_object()?))
 }
 
 /// True when the disk text is not the one that the device last wrote or read. `saved` holds the hashes of

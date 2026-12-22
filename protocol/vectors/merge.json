@@ -15,6 +15,7 @@
     {"name":"json not valid","format":"json","base":"{\n  \"a\": 1\n}\n","saved":"{\n  \"a\": 1\n}\n","disk":"{","remote":"{\n  \"a\": 2\n}\n","expected":"{"},
     {"name":"json array","format":"json","base":"[1]\n","saved":"[1]\n","disk":"[1,2]\n","remote":"[1,3]\n","expected":"[1,2]\n"},
     {"name":"json numbers and unicode","format":"json","base":"{\n  \"a\": 1\n}\n","saved":"{\n  \"a\": 1\n}\n","disk":"{\"a\": 1.0, \"s\": \"é  \", \"e\": 1e21, \"f\": 0.0000001, \"g\": -0.0}","remote":"{\n  \"a\": 1,\n  \"b\": 100\n}\n","expected":"{\"a\":1,\"b\":100,\"s\":\"é  \",\"e\":1e+21,\"f\":1e-7,\"g\":0}"},
+    {"name":"json integer keys","format":"json","base":"{\n  \"a\": 1\n}\n","saved":"{\n  \"a\": 1\n}\n","disk":"{\n  \"a\": 1,\n  \"10\": 1,\n  \"2\": 1\n}","remote":"{\n  \"a\": 1,\n  \"b\": 2\n}\n","expected":"{\n  \"2\": 1,\n  \"10\": 1,\n  \"a\": 1,\n  \"b\": 2\n}"},
     {"name":"json empty objects","format":"json","base":"{\n  \"a\": {},\n  \"b\": []\n}\n","saved":"{\n  \"a\": {},\n  \"b\": []\n}\n","disk":"{\n  \"a\": {},\n  \"b\": [],\n  \"c\": {}\n}\n","remote":"{\n  \"a\": {},\n  \"b\": [\n    1\n  ]\n}\n","expected":"{\n  \"a\": {},\n  \"b\": [\n    1\n  ],\n  \"c\": {}\n}\n"},
     {"name":"json tabs","format":"json","base":"{\n\t\"a\": 1\n}","saved":"{\n\t\"a\": 1\n}","disk":"{\n\t\"a\": 1,\n\t\"c\": 3\n}","remote":"{\"a\":1,\"b\":2}","expected":"{\n\t\"a\": 1,\n\t\"b\": 2,\n\t\"c\": 3\n}"},
     {"name":"yaml comments","format":"yaml","base":"a: 1\n","saved":"a: 1\n","disk":"# note\na: 1\nc: 3\n","remote":"a: 5\n","expected":"# note\na: 5\nc: 3\n"},
@@ -27,6 +28,7 @@
     {"name":"empty local","format":"json","remote":"{\n  \"a\": 1\n}\n","local":"","expected":"{\n  \"a\": 1\n}"},
     {"name":"array","format":"json","remote":"[1]","local":"[2]","expected":null},
     {"name":"not valid","format":"json","remote":"{","local":"{}","expected":null},
+    {"name":"integer keys","format":"json","remote":"{\"b\":1,\"10\":1}","local":"{\"2\":1}","expected":"{\"2\":1,\"10\":1,\"b\":1}"},
     {"name":"yaml keys","format":"yaml","remote":"a: 1\nb: 2\n","local":"c: 3\na: 9\n","expected":"a: 9\nb: 2\nc: 3\n"},
     {"name":"yaml strings that need quotes","format":"yaml","remote":"a: 'yes'\nb: \"1\"\n","local":"c: 'a: b'\nd: null\ne: |\n  x\n  y\n","expected":"a: yes\nb: \"1\"\nc: \"a: b\"\nd: null\ne: |\n  x\n  y\n"},
     {"name":"yaml long line","format":"yaml","remote":"a: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \n","local":"b: []\nc: {}\nd:\n  - e: 1\n    f: 2\n","expected":"a: word word word word word word word word word word word word word word word\n  word word word word word word word word word word word word word word word\nb: []\nc: {}\nd:\n  - e: 1\n    f: 2\n"},
