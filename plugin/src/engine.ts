@@ -222,6 +222,7 @@ export interface EngineOptions {
   quietMs?: number;
   evictMs?: number;
   collisionWaitMs?: number;
+  blobRetryMs?: readonly number[];
   log?: (...logArguments: unknown[]) => void;
   /** Shows a message to the user. */
   notice?: (message: string) => void;

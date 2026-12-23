@@ -19,7 +19,7 @@ describe("a local edit of a converted file whose attachment is not downloaded ye
           : fetchHttp.request(method, url, opts),
     };
     const a = await cl.client("A");
-    const b = await cl.client("B", { http });
+    const b = await cl.client("B", { http, blobRetryMs: [3000] });
     a.fs.userWrite(a.vaultSettings.path, LIMIT_1_MIB);
     await waitFor(() => b.vaultSettings.current.largeFileLimitMiB === 1, "the limit on B");
     a.fs.userWrite("n.md", "small\n");

@@ -16,7 +16,7 @@ describe("a local attachment that was never synced and differs from the synced f
     fs.userWrite("p.png", enc("from B"));
     const gate = gatedHttp();
     gate.down = true;
-    const b = await cl.client("B", { fs, http: gate.http });
+    const b = await cl.client("B", { fs, http: gate.http, blobRetryMs: [3000] });
     await settle();
     gate.down = false;
     await waitFor(

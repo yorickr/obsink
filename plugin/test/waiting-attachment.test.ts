@@ -14,7 +14,7 @@ describe("a local edit of an attachment while a remote version waits", () => {
         failGet && m === "GET" && u.includes("/blob/") ? Promise.reject(new Error("down")) : fetchHttp.request(m, u, o),
     };
     const a = await makeClient(cl.server, "A", cl.master);
-    const b = await makeClient(cl.server, "B", cl.master, { http });
+    const b = await makeClient(cl.server, "B", cl.master, { http, blobRetryMs: [3000] });
     cl.track(a, b);
     await waitFor(() => a.engine.connected && b.engine.connected);
     a.fs.userWrite("p.png", enc("v1"));

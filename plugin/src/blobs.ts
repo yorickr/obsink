@@ -241,7 +241,8 @@ export class BlobSync {
 
     this.engine.fileFailed(fileRecord.file, new Error(`blob download failed, retrying: ${entry.downloadError}`));
 
-    const delay = BLOB_RETRY_MS[Math.min(attempts.n, BLOB_RETRY_MS.length - 1)];
+    const delays = this.engine.o.blobRetryMs ?? BLOB_RETRY_MS;
+    const delay = delays[Math.min(attempts.n, delays.length - 1)];
 
     attempts.n++;
     entry.download = attempts;

@@ -67,9 +67,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
-
       - name: Rust format
         run: cargo fmt --all --check
 
@@ -104,9 +101,6 @@ jobs:
         with:
           cache: npm
           cache-dependency-path: plugin/package-lock.json
-
-      - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 cmake
 
       - name: Plugin lint
         working-directory: plugin
