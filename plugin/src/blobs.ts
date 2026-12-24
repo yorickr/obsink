@@ -13,6 +13,7 @@ export class BlobSync {
   constructor(private engine: SyncEngine) {}
 
   async keepEditedBlob(old: FileRec): Promise<void> {
+    this.engine.keptAfterDelete.add(old.path);
     this.engine.state.setBlobState(old.file, null);
     this.engine.state.markBlobPending(old.file, false);
     this.engine.state.setStat(old.file, null);

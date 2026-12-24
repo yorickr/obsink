@@ -4,6 +4,7 @@ use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_d
 use obsink::crypto::{Codec, Kind, derive_master_key};
 use obsink::merge::{merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
 use obsink::models::{Format, apply_file, content_equal, render_file};
+use obsink::remote_delete::{RemoteDelete, RemoteDeleteInput, remote_delete};
 use obsink_protocol::http::KdfParams;
 use obsink_protocol::ids::sha256_hex;
 use obsink_protocol::testkit::{jstr as s, load_vector, vector_path};
@@ -255,4 +256,24 @@ fn merge_decisions_match_the_plugin() {
         check(&case, merge_id_lists(s(&case, "remote"), s(&case, "local")));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn remote_delete_vectors() {
+    for case in load_vector("remote-delete.json").as_array().unwrap() {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let got = remote_delete(RemoteDeleteInput {
+            newer: flag("newer"),
+            synced: flag("synced"),
+            pending: flag("pending"),
+            known: flag("known"),
+            unsent: flag("unsent"),
+        });
+        let expected = match s(case, "expected") {
+            "remove" => RemoteDelete::Remove,
+            "keep" => RemoteDelete::Keep,
+            _ => RemoteDelete::Ignore,
+        };
+        assert_eq!(got, expected, "{}", s(case, "name"));
+    }
 }
