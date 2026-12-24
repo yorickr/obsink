@@ -16,14 +16,42 @@ import {
   type FileRec,
   dec,
   cmpVersion,
-  type SyncEngine,
+  type EngineOptions,
+  type ActivityKind,
+  type ActivityEvent,
 } from "./engine";
+import type { AuditKind, AuditFields } from "./audit";
+import type { SyncState } from "./state";
+import type { BlobSync } from "./blobs";
 
 const BUNDLE_DEBOUNCE_MS = 300;
 
+/** The engine members that {@link PluginBundles} uses. */
+interface BundleEngine {
+  readonly o: EngineOptions;
+  readonly state: Pick<SyncState, "file">;
+  readonly files: SyncState["files"];
+  readonly blobs: Pick<BlobSync, "tryDownloadAttachment" | "writeBlobLocal">;
+  readonly timers: Map<string, ReturnType<typeof setTimeout>>;
+  readonly stopped: boolean;
+  readonly ready: boolean;
+  emit(kind: ActivityKind, fields?: Omit<ActivityEvent, "time" | "kind">): void;
+  audit(kind: AuditKind, fields: AuditFields): void;
+  log(...logArguments: unknown[]): void;
+  background(what: string, work: Promise<unknown>): void;
+  lock<T>(id: string, work: () => Promise<T>): Promise<T>;
+  tag(path: string, content: string): void;
+  scan(): Promise<void>;
+  recByPath(path: string): FileRec | undefined;
+  reconcile(id: string): Promise<void>;
+  createLocal(path: string, type: FileType, format: null): Promise<void>;
+  removeLocal(fileRecord: FileRec, strict?: boolean): Promise<void>;
+  localDeleted(fileRecord: FileRec): Promise<void>;
+}
+
 /** Community plugins: the shared and enabled lists, and the upload and install of plugin code. */
 export class PluginBundles {
-  constructor(private engine: SyncEngine) {}
+  constructor(private engine: BundleEngine) {}
 
   shared = new Set<string>();
   enabled = new Set<string>();

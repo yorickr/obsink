@@ -62,7 +62,7 @@ describe("remote delete", () => {
 
     a.fs.userRemove("x.png");
     await waitFor(() => a.fs.text("x.png") === "two", "uploaded again");
-    expect(b.engine.pendingOld.size).toBe(0);
+    expect(b.engine.pendingOldCopies()).toEqual([]);
   });
 
   it("tries the delete again when the file cannot be removed", async () => {

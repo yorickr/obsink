@@ -1,6 +1,7 @@
 import { Notice } from "obsidian";
 import type { ObsidianInternals } from "./obsidian-internals";
-import type { PluginHooks, SyncEngine } from "./engine";
+import type { PluginHooks } from "./engine";
+import type { PluginBundles } from "./bundles";
 import { pluginSettingsOf } from "./classify";
 
 const CORE_CONFIG = new Set(["core-plugins.json", "app.json", "appearance.json", "hotkeys.json"]);
@@ -9,6 +10,11 @@ const TAB_RETRY_MS = 2000;
 const IDLE_MS = 60_000;
 const LOOP_MAX = 3;
 const LOOP_WINDOW_MS = 5 * 60_000;
+
+/** The engine members that {@link PluginReloader} uses. */
+interface ReloaderEngine {
+  readonly bundles: Pick<PluginBundles, "writeEnabled">;
+}
 
 /** Applies synced plugin and config changes to the running Obsidian. Uses {@link ObsidianInternals}.
  *  Each call has a feature check; without the call the user gets a "restart needed" notice. */
@@ -26,7 +32,7 @@ export class PluginReloader implements PluginHooks {
     private configDir: string,
     private selfId: string,
     private settings: () => { syncPluginCode: boolean; runs(id: string): boolean },
-    private engine: () => SyncEngine | null,
+    private engine: () => ReloaderEngine | null,
   ) {}
 
   /** Call on user input, so app reloads wait while the user works. */

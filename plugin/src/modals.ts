@@ -1,13 +1,7 @@
 import { Modal, Notice, type App } from "obsidian";
-import type {
-  ActivityEvent,
-  ConflictChoice,
-  Failure,
-  FileInfo,
-  PendingConflict,
-  SyncEngine,
-  VersionInfo,
-} from "./engine";
+import type { ActivityEvent, ConflictChoice, Failure, FileInfo, PendingConflict, VersionInfo } from "./engine";
+import type { BlobSync } from "./blobs";
+import type { Conflicts } from "./conflicts";
 import { diffLines } from "./merge";
 import { cleanPath } from "./paths";
 import { localDeletions, auditText, type AuditEntry } from "./audit";
@@ -253,6 +247,13 @@ export class FileInfoModal extends Modal {
   }
 }
 
+/** The engine members that {@link RestoreModal} uses. */
+interface RestoreEngine {
+  versionText(path: string, upto: number): Promise<string>;
+  currentText(path: string): Promise<string>;
+  restoreVersion(path: string, upto: number): Promise<void>;
+}
+
 export class RestoreModal extends Modal {
   private cache = new Map<number, string>();
   private selected: number | null = null;
@@ -265,7 +266,7 @@ export class RestoreModal extends Modal {
     app: App,
     private path: string,
     private versions: VersionInfo[],
-    private engine: Pick<SyncEngine, "versionText" | "currentText" | "restoreVersion">,
+    private engine: RestoreEngine,
   ) {
     super(app);
   }
@@ -394,6 +395,12 @@ export class RestoreModal extends Modal {
   }
 }
 
+/** The engine members that {@link DeletedModal} uses. */
+interface DeletedEngine {
+  restoreDeleted(file: string): Promise<string>;
+  auditLog(): Promise<AuditEntry[]>;
+}
+
 export class DeletedModal extends Modal {
   private deletions = new Map<string, AuditEntry>();
   private rows = new Map<string, { row: HTMLElement; detail: HTMLElement }>();
@@ -403,7 +410,7 @@ export class DeletedModal extends Modal {
   constructor(
     app: App,
     private files: { file: string; path: string }[],
-    private engine: Pick<SyncEngine, "restoreDeleted" | "auditLog">,
+    private engine: DeletedEngine,
   ) {
     super(app);
   }
@@ -520,13 +527,19 @@ export class DeletedModal extends Modal {
   }
 }
 
+/** The engine members that {@link BlobVersionsModal} uses. */
+interface BlobVersionsEngine {
+  readonly blobs: Pick<BlobSync, "restoreBlobVersion">;
+  restoreVersion(path: string, upto: number): Promise<void>;
+}
+
 export class BlobVersionsModal extends Modal {
   constructor(
     app: App,
     private path: string,
     private versions: { rev: number; created: number; device: string | null; size: number }[],
     private snapshots: { upto: number; created: number; size: number }[],
-    private engine: Pick<SyncEngine, "blobs" | "restoreVersion">,
+    private engine: BlobVersionsEngine,
   ) {
     super(app);
   }
@@ -582,16 +595,22 @@ export class BlobVersionsModal extends Modal {
   }
 }
 
+/** The engine members that {@link ConflictModal} uses. */
+interface ConflictEngine {
+  readonly conflicts: Pick<Conflicts, "pendingConflicts" | "conflictInfo" | "conflictTexts" | "resolveConflict">;
+  pendingFailures(): Failure[];
+  retryFailure(id: string): Promise<void>;
+  proposedName(path: string): string;
+  renameFailure(id: string, to: string): Promise<void>;
+}
+
 export class ConflictModal extends Modal {
   private index = 0;
   private token = 0;
 
   constructor(
     app: App,
-    private engine: Pick<
-      SyncEngine,
-      "conflicts" | "pendingFailures" | "retryFailure" | "proposedName" | "renameFailure"
-    >,
+    private engine: ConflictEngine,
   ) {
     super(app);
   }
@@ -689,7 +708,7 @@ export class ConflictModal extends Modal {
 
   private async renderDiff(
     diffEl: HTMLElement,
-    chunk: ReturnType<SyncEngine["conflicts"]["pendingConflicts"]>[number],
+    chunk: ReturnType<Conflicts["pendingConflicts"]>[number],
     token: number,
   ): Promise<void> {
     try {
@@ -736,10 +755,16 @@ export class ConflictModal extends Modal {
   }
 }
 
+/** The engine members that {@link OldCopyModal} uses. */
+interface OldCopyEngine {
+  pendingOldCopies(): { path: string; file: string }[];
+  resolveOldCopy(path: string, choice: "remove" | "keep"): Promise<void>;
+}
+
 export class OldCopyModal extends Modal {
   constructor(
     app: App,
-    private engine: Pick<SyncEngine, "pendingOldCopies" | "resolveOldCopy">,
+    private engine: OldCopyEngine,
   ) {
     super(app);
   }
