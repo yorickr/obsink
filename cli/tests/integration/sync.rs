@@ -587,16 +587,25 @@ fn adopting_an_uploaded_identical_note_deletes_its_old_file_id() {
 
 /// A TCP proxy to `port` that answers 500 to the first `GET /blob/` request on a connection, once.
 fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let failed = std::sync::Arc::new(AtomicUsize::new(0));
+    let f = failed.clone();
+    let pport = failing_proxy(port, move |request| {
+        request.starts_with(b"GET /blob/") && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    });
+    (pport, failed)
+}
+
+/// A TCP proxy to `port` that answers 500 to a connection whose first request `fails` picks.
+fn failing_proxy(port: u16, fails: impl Fn(&[u8]) -> bool + Send + Sync + 'static) -> u16 {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let pport = l.local_addr().unwrap().port();
-    let f = failed.clone();
+    let fails = std::sync::Arc::new(fails);
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
-            let f = f.clone();
+            let fails = fails.clone();
             std::thread::spawn(move || {
                 let mut c = c;
                 let mut buf = vec![0u8; 65536];
@@ -604,9 +613,7 @@ fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::Atom
                 if n == 0 {
                     return;
                 }
-                if buf[..n].starts_with(b"GET /blob/")
-                    && f.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-                {
+                if fails(&buf[..n]) {
                     let _ = c.write_all(
                         b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
                     );
@@ -626,7 +633,140 @@ fn blob_failing_proxy(port: u16) -> (u16, std::sync::Arc<std::sync::atomic::Atom
             });
         }
     });
-    (pport, failed)
+    pport
+}
+
+/// A device that reaches the server through the proxy on `port`.
+fn dev_through(server: &Server, name: &str, port: u16) -> Dev {
+    let device = Dev::unpaired(server, name);
+    assert!(
+        quiet_status(device.cmd().args([
+            "pair",
+            "--server",
+            &format!("http://127.0.0.1:{port}"),
+            "--code",
+            &server.pairing_code(),
+            "--name",
+            name,
+        ]))
+        .success()
+    );
+    assert!(device.unlock_status().success());
+    device
+}
+
+#[test]
+fn an_attachment_that_was_not_uploaded_stays_as_a_copy_when_a_remote_version_arrives() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    b.write("p.png", "v3 from B");
+    b.once_status(&[]);
+    // The unsent version goes back to the old content.
+    b.write("p.png", "v1");
+    a.write("p.png", "v2 from A");
+    a.once();
+    b.once_status(&[]);
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    b.expect_file("p.png", "v2 from A");
+    b.expect_file("p (conflict B).png", "v1");
+}
+
+#[test]
+fn a_conversion_that_was_not_uploaded_stays_as_a_copy_when_another_device_converts_the_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    a.write(SETTINGS, LIMIT_1_MIB);
+    a.write("n.md", "small\n");
+    a.once();
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    let big_b = big_note() + "from B\n";
+    b.write("n.md", &big_b);
+    b.once_status(&[]);
+    let big_a = big_note() + "from A\n";
+    a.write("n.md", &big_a);
+    a.once();
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("n.md", &big_a);
+        device.expect_file("n (conflict B).md", &big_b);
+    }
+}
+
+#[test]
+fn a_delete_of_an_attachment_that_was_never_uploaded_is_logged_and_indexed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    b.write("keep.md", "stays");
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    b.write("p.png", "never uploaded");
+    b.once_status(&[]);
+    std::fs::remove_file(b.path("p.png")).unwrap();
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    let mut db = open_db(s.db_path());
+    let deleted = "SELECT COUNT(*) AS value FROM files WHERE type = 'blob' AND deleted = 1";
+    assert_eq!(int(&mut db, deleted), 1);
+    let logged = "SELECT COUNT(*) AS value FROM audit WHERE kind = 'delete'";
+    assert_eq!(int(&mut db, logged), 1);
+}
+
+#[test]
+fn an_offline_rename_of_an_attachment_with_an_unsent_edit_is_a_rename() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = Server::start();
+    let a = Dev::new(&s, "A");
+    let down = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = down.clone();
+    let port = failing_proxy(s.port, move |request| {
+        (request.starts_with(b"PUT /blob/") || request.starts_with(b"HEAD /blob/")) && flag.load(Ordering::SeqCst)
+    });
+    let b = dev_through(&s, "B", port);
+    b.write("keep.md", "stays");
+    b.write("p.png", "v1");
+    b.once();
+    down.store(true, Ordering::SeqCst);
+    b.write("p.png", "v2 from B");
+    b.once_status(&[]);
+    std::fs::rename(b.path("p.png"), b.path("q.png")).unwrap();
+    down.store(false, Ordering::SeqCst);
+    b.once();
+    a.once();
+    assert_eq!(a.files(), ["keep.md", "q.png"]);
+    a.expect_file("q.png", "v2 from B");
+    let mut db = open_db(s.db_path());
+    let blobs = "SELECT COUNT(*) AS value FROM files WHERE type = 'blob'";
+    assert_eq!(int(&mut db, blobs), 1);
+    let deletes = "SELECT COUNT(*) AS value FROM audit WHERE kind = 'delete'";
+    assert_eq!(int(&mut db, deletes), 0);
 }
 
 #[test]
@@ -853,6 +993,37 @@ fn an_edit_converts_a_note_to_a_blob_and_back() {
     a.expect_file("n.md", "small again\n");
     a.write("n.md", "small again\nand more\n");
     b.expect_file("n.md", "small again\nand more\n");
+}
+
+#[test]
+fn a_converting_edit_keeps_an_attachment_version_that_waits() {
+    let (s, a, b) = pair();
+    a.write(SETTINGS, LIMIT_1_MIB);
+    a.write("n.md", big_note());
+    a.once();
+    b.once();
+    let blobs = s.data.path().join("blobs");
+    let before: Vec<_> = std::fs::read_dir(&blobs).unwrap().map(|e| e.unwrap().path()).collect();
+    let newer = big_note() + "from A\n";
+    a.write("n.md", &newer);
+    a.once();
+    let added = std::fs::read_dir(&blobs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| !before.contains(path))
+        .unwrap();
+    let hidden = s.data.path().join("hidden");
+    std::fs::rename(&added, &hidden).unwrap();
+    b.once_status(&[]);
+    b.write("n.md", "small on B\n");
+    b.once_status(&[]);
+    std::fs::rename(&hidden, &added).unwrap();
+    b.once();
+    a.once();
+    for device in [&a, &b] {
+        device.expect_file("n.md", &newer);
+        device.expect_file("n (conflict B).md", "small on B\n");
+    }
 }
 
 #[test]
@@ -1186,6 +1357,43 @@ fn an_attachment_edit_keeps_a_remote_version_that_waits() {
         device.expect_file("p.png", "v2 from A");
         device.expect_file("p (conflict B).png", "v3 from B");
     }
+}
+
+#[test]
+fn the_same_new_content_on_both_sides_makes_no_copy() {
+    let (_s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    std::thread::sleep(Duration::from_millis(50));
+    a.write("p.png", "v2 on both");
+    b.write("p.png", "v2 on both");
+    a.once();
+    b.once();
+    assert_eq!(b.files(), ["p.png"]);
+    b.expect_file("p.png", "v2 on both");
+}
+
+#[test]
+fn a_locally_edited_attachment_stays_in_place_while_the_download_fails() {
+    let (s, a, b) = pair();
+    a.write("p.png", "v1");
+    a.once();
+    b.once();
+    let blobs = s.data.path().join("blobs");
+    let before: Vec<_> = std::fs::read_dir(&blobs).unwrap().map(|e| e.unwrap().path()).collect();
+    a.write("p.png", "v2 from A");
+    a.once();
+    let added = std::fs::read_dir(&blobs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| !before.contains(path))
+        .unwrap();
+    std::fs::rename(&added, s.data.path().join("hidden")).unwrap();
+    b.write("p.png", "v3 from B");
+    b.once_status(&[]);
+    assert_eq!(b.files(), ["p.png"]);
+    b.expect_file("p.png", "v3 from B");
 }
 
 #[cfg(unix)]

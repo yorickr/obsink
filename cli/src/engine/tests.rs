@@ -262,3 +262,29 @@ async fn an_edited_file_of_a_delete_on_an_excluded_path_gets_the_old_copy_check(
     engine.create_local("n.md", classified, file_stat).await.unwrap();
     assert!(engine.root.is_gone("n.md"));
 }
+
+/// An attachment that this device synced. Returns its ID.
+async fn synced_attachment(engine: &mut Engine, path: &str) -> String {
+    engine.root.write_atomic(path, b"v1").unwrap();
+    let classified = classify(path, &engine.rules).unwrap();
+    let file_stat = engine.root.stat(path).unwrap().unwrap();
+    engine.register_local(path, classified, file_stat).await.unwrap();
+    let id = engine.id_by_path(path).unwrap();
+    let record = engine.files.get_mut(&id).unwrap();
+    record.blob = Some("first".to_string());
+    record.synced_blob = Some("first".to_string());
+    record.last_hash = Some(sha256_hex(b"v1"));
+    record.blob_pending = false;
+    id
+}
+
+#[tokio::test]
+async fn a_new_remote_version_does_not_bring_back_an_attachment_that_was_deleted_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let id = synced_attachment(&mut engine, "p.png").await;
+    engine.root.remove_file("p.png").unwrap();
+    engine.files.get_mut(&id).unwrap().blob = Some("second".to_string());
+    engine.on_remote_blob(&id).await.unwrap();
+    assert!(!engine.files.is_downloading(&id));
+}

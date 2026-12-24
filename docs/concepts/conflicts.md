@@ -23,7 +23,8 @@ A device that has a file at a synced path but never synced it (for example a new
 
 ## Attachments
 
-- An attachment that changed on this device and on another device while apart: the local file becomes `name (conflict <device>).ext`, and the remote file takes the original path. The dialog shows the device, time and size of the local copy. The remote device is not shown.
+- An attachment that changed on this device and on another device while apart, to different content: the local file becomes `name (conflict <device>).ext`, and the remote file takes the original path. The dialog shows the device, time and size of the local copy. The remote device is not shown. A version that this device could not upload counts as a change, also when the file goes back to its old content.
+- The same new content on both sides makes no copy. A device makes the copy only after it has the remote content, so the local file stays in place while the download fails.
 - An attachment that was renamed here and changed there combines: new name and new content, with no copy.
 - A local edit while a newer remote version waits does not upload over the remote version.
 

@@ -1,5 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use obsink::attachment::{AttachmentChange, AttachmentChangeInput, attachment_change};
 use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
 use obsink::crypto::{Codec, Kind, derive_master_key};
 use obsink::merge::{merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
@@ -273,6 +274,30 @@ fn remote_delete_vectors() {
             "remove" => RemoteDelete::Remove,
             "keep" => RemoteDelete::Keep,
             _ => RemoteDelete::Ignore,
+        };
+        assert_eq!(got, expected, "{}", s(case, "name"));
+    }
+}
+
+#[test]
+fn attachment_vectors() {
+    for case in load_vector("attachment.json").as_array().unwrap() {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let got = attachment_change(AttachmentChangeInput {
+            file: flag("file"),
+            synced: flag("synced"),
+            remote: flag("remote"),
+            edited: flag("edited"),
+            same: case["same"].as_bool(),
+        });
+        let expected = match s(case, "expected") {
+            "upload" => AttachmentChange::Upload,
+            "download" => AttachmentChange::Download,
+            "adopt" => AttachmentChange::Adopt,
+            "aside" => AttachmentChange::Aside,
+            "delete" => AttachmentChange::Delete,
+            "wait" => AttachmentChange::Wait,
+            other => panic!("unknown outcome {other}"),
         };
         assert_eq!(got, expected, "{}", s(case, "name"));
     }

@@ -12,6 +12,7 @@ mod conflicts;
 mod state;
 use state::Files;
 
+use crate::attachment::{AttachmentChange, AttachmentChangeInput, attachment_change};
 use crate::audit::{self, Fields, Origin};
 use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for, shared_plugins_path};
 use crate::codec::{
@@ -1583,7 +1584,7 @@ impl Engine {
             mtime_ms: old.map_or(0, |old_record| old_record.mtime_ms),
             size: old.map_or(0, |old_record| old_record.size),
             synced_blob: old.and_then(|old_record| old_record.synced_blob.clone()),
-            blob_pending: false,
+            blob_pending: old.is_some_and(|old_record| old_record.blob_pending),
         };
         Some(file_record)
     }
@@ -2155,6 +2156,10 @@ impl Engine {
             },
         );
         self.put_index(id).await?;
+        // The upload of the old path did not happen, and nothing else starts it before the next connect.
+        if self.files[id].blob_pending && !self.files[id].ftype.is_doc() {
+            Box::pin(self.send_pending_blob(id)).await?;
+        }
         self.schedule_reconcile(id, Duration::ZERO);
         Ok(())
     }

@@ -1,0 +1,16 @@
+[
+  {"name":"new file","file":true,"synced":false,"remote":false,"edited":false,"same":null,"expected":"upload"},
+  {"name":"local edit","file":true,"synced":true,"remote":false,"edited":true,"same":null,"expected":"upload"},
+  {"name":"clean file","file":true,"synced":true,"remote":false,"edited":false,"same":null,"expected":"wait"},
+  {"name":"new remote version of a clean file","file":true,"synced":true,"remote":true,"edited":false,"same":null,"expected":"download"},
+  {"name":"changed on both sides","file":true,"synced":true,"remote":true,"edited":true,"same":null,"expected":"download"},
+  {"name":"the same content on both sides","file":true,"synced":true,"remote":true,"edited":true,"same":true,"expected":"adopt"},
+  {"name":"other content on both sides","file":true,"synced":true,"remote":true,"edited":true,"same":false,"expected":"aside"},
+  {"name":"never synced file at the path of a remote version","file":true,"synced":false,"remote":true,"edited":false,"same":null,"expected":"download"},
+  {"name":"never synced file with the content of the remote version","file":true,"synced":false,"remote":true,"edited":false,"same":true,"expected":"adopt"},
+  {"name":"never synced file with other content","file":true,"synced":false,"remote":true,"edited":false,"same":false,"expected":"aside"},
+  {"name":"remote version of a file that is not here","file":false,"synced":false,"remote":true,"edited":false,"same":null,"expected":"download"},
+  {"name":"nothing on either side","file":false,"synced":false,"remote":false,"edited":false,"same":null,"expected":"wait"},
+  {"name":"file deleted here","file":false,"synced":true,"remote":false,"edited":false,"same":null,"expected":"delete"},
+  {"name":"file deleted here with a new remote version","file":false,"synced":true,"remote":true,"edited":false,"same":null,"expected":"delete"}
+]
