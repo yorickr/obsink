@@ -85,6 +85,7 @@ export interface ClientOptions {
   compactAfter?: number;
   pullBatch?: number;
   collisionWaitMs?: number;
+  blobRetryMs?: readonly number[];
   codec?: Codec;
   start?: boolean;
   http?: Http;
@@ -257,6 +258,7 @@ export async function makeClient(
     compactAfter: o.compactAfter,
     pullBatch: o.pullBatch,
     collisionWaitMs: o.collisionWaitMs,
+    blobRetryMs: o.blobRetryMs,
     log: (...a) => {
       log.push(`${stamp(Date.now())} ${format(...a)}`);
       if (process.env.OBSINK_DEBUG) console.log(`[${name}]`, ...a);

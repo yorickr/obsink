@@ -12,7 +12,15 @@ import {
   type TextAreaComponent,
   type TextComponent,
 } from "obsidian";
-import { DEFAULT_LIMITS, SyncEngine, engineLimits, type Status, STATUS_TEXT, type StatusReason } from "./engine";
+import {
+  DEFAULT_LIMITS,
+  SyncEngine,
+  engineLimits,
+  type Status,
+  STATUS_TEXT,
+  type StatusReason,
+  type EngineSummary,
+} from "./engine";
 import {
   ActivityModal,
   BlobVersionsModal,
@@ -561,7 +569,7 @@ export default class LiveVaultSync extends Plugin {
     }, wait);
   }
 
-  private statusLabel(sum: ReturnType<SyncEngine["summary"]> | undefined): string {
+  private statusLabel(sum: EngineSummary | undefined): string {
     const reason = this.statusReason;
 
     if (this.status === "error" && reason) return `${LABELS.error}: ${STATUS_TEXT[reason]}`;
@@ -576,7 +584,7 @@ export default class LiveVaultSync extends Plugin {
     return this.connectedLabel(sum);
   }
 
-  private connectedLabel(sum: ReturnType<SyncEngine["summary"]>): string {
+  private connectedLabel(sum: EngineSummary): string {
     if (sum.failed > 0) return `Sync: ${sum.failed} ${sum.failed === 1 ? "file" : "files"} failed`;
 
     if (sum.unsynced > 0) return `Sync: ${sum.unsynced} unsynced`;
@@ -586,7 +594,7 @@ export default class LiveVaultSync extends Plugin {
     return `Sync: synced ${new Date(sum.lastSync).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   }
 
-  private statusTip(sum: ReturnType<SyncEngine["summary"]> | undefined): string {
+  private statusTip(sum: EngineSummary | undefined): string {
     const tip: string[] = [];
 
     if (this.statusReason) tip.push(STATUS_TEXT[this.statusReason]);

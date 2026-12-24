@@ -158,3 +158,133 @@ async fn a_disk_edit_after_two_files_are_joined_keeps_the_keys_of_the_other() {
     let written: serde_json::Value = serde_json::from_slice(&engine.root.read("d.json").unwrap()).unwrap();
     assert_eq!(written, serde_json::json!({"mine": 3, "other": 2}));
 }
+
+#[tokio::test]
+async fn a_remote_delete_counts_only_when_it_is_new_and_the_file_was_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let id = local_file(&mut engine, "n.md", "n\n").await;
+    let delete = |rev| Entry {
+        file: id.clone(),
+        kind: EntryType::Known(FileType::Note),
+        path_key: String::new(),
+        meta: String::new(),
+        blob: None,
+        deleted: true,
+        rev: Some(rev),
+    };
+    let record = engine.files.get_mut(&id).unwrap();
+    record.rev = 7;
+    record.last_hash = Some(sha256_hex(b"n\n"));
+    engine.drop_unsent(&id).unwrap();
+    engine.files.set_pending_index(&id, false);
+    assert!(engine.counts_as_delete(&delete(8)));
+    assert!(!engine.counts_as_delete(&delete(7)), "an old delete");
+    engine.files.set_pending_index(&id, true);
+    assert!(
+        !engine.counts_as_delete(&delete(8)),
+        "a delete that waits for an unsent index change"
+    );
+    engine.files.set_pending_index(&id, false);
+    engine.root.write_atomic("n.md", b"edit\n").unwrap();
+    assert!(!engine.counts_as_delete(&delete(8)), "a file with an unsent edit");
+    engine.files.get_mut(&id).unwrap().last_hash = None;
+    engine.root.remove_file("n.md").unwrap();
+    assert!(
+        !engine.counts_as_delete(&delete(8)),
+        "a file that was never on the disk"
+    );
+}
+
+/// A synced note with nothing left to send, and the record that a delete from another device gives it.
+async fn synced_note(engine: &mut Engine, text: &str) -> (Rec, Rec) {
+    let id = local_file(engine, "n.md", text).await;
+    engine.drop_unsent(&id).unwrap();
+    engine.files.set_pending_index(&id, false);
+    engine.docs.get_mut(&id).unwrap().has_cursor = true;
+    let record = engine.files.get_mut(&id).unwrap();
+    record.last_hash = Some(sha256_hex(text.as_bytes()));
+    let old = record.clone();
+    let mut deleted = old.clone();
+    deleted.deleted = true;
+    deleted.rev = old.rev + 1;
+    (old, deleted)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_delete_keeps_a_file_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let (old, mut deleted) = synced_note(&mut engine, "n\n").await;
+    let path = dir.path().join("vault/n.md");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(engine.replace_previous(&old, &mut deleted).is_err());
+    assert!(path.exists());
+}
+
+#[tokio::test]
+async fn a_remote_delete_writes_the_doc_text_before_it_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let (old, mut deleted) = synced_note(&mut engine, "one\ntwo\n").await;
+    // A change that reached the doc and not the disk, and then an edit on the disk.
+    assert!(apply_file(
+        &engine.docs[&old.file].doc,
+        Format::Md,
+        "one\ntwo doc\n",
+        REMOTE
+    ));
+    engine.root.write_atomic("n.md", b"one disk\ntwo\n").unwrap();
+    engine.replace_previous(&old, &mut deleted).unwrap();
+    assert_eq!(engine.root.read("n.md").unwrap(), b"one disk\ntwo doc\n");
+}
+
+#[tokio::test]
+async fn an_edited_file_of_a_delete_on_an_excluded_path_gets_the_old_copy_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let (old, mut deleted) = synced_note(&mut engine, "n\n").await;
+    // Another note with the text of the edit. Its file is gone here, so the edited file looks moved from it.
+    let other = local_file(&mut engine, "m.md", "moved\n").await;
+    engine.docs.get_mut(&other).unwrap().has_cursor = true;
+    engine.root.remove_file("m.md").unwrap();
+    engine.root.write_atomic("n.md", b"moved\n").unwrap();
+
+    engine.rules.allow = compile_allowlist(&[".obsidian/**".to_string()]).unwrap();
+    engine.replace_previous(&old, &mut deleted).unwrap();
+    engine.files.insert(old.file.clone(), deleted);
+    engine.rules.allow = Rules::default().allow;
+
+    let classified = classify("n.md", &engine.rules).unwrap();
+    let file_stat = engine.root.stat("n.md").unwrap().unwrap();
+    engine.create_local("n.md", classified, file_stat).await.unwrap();
+    assert!(engine.root.is_gone("n.md"));
+}
+
+/// An attachment that this device synced. Returns its ID.
+async fn synced_attachment(engine: &mut Engine, path: &str) -> String {
+    engine.root.write_atomic(path, b"v1").unwrap();
+    let classified = classify(path, &engine.rules).unwrap();
+    let file_stat = engine.root.stat(path).unwrap().unwrap();
+    engine.register_local(path, classified, file_stat).await.unwrap();
+    let id = engine.id_by_path(path).unwrap();
+    let record = engine.files.get_mut(&id).unwrap();
+    record.blob = Some("first".to_string());
+    record.synced_blob = Some("first".to_string());
+    record.last_hash = Some(sha256_hex(b"v1"));
+    record.blob_pending = false;
+    id
+}
+
+#[tokio::test]
+async fn a_new_remote_version_does_not_bring_back_an_attachment_that_was_deleted_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let id = synced_attachment(&mut engine, "p.png").await;
+    engine.root.remove_file("p.png").unwrap();
+    engine.files.get_mut(&id).unwrap().blob = Some("second".to_string());
+    engine.on_remote_blob(&id).await.unwrap();
+    assert!(!engine.files.is_downloading(&id));
+}

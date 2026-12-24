@@ -111,23 +111,45 @@ pub async fn blob_versions(connection: &Conn, codec: &Codec, file: &str) -> Resu
     }
 }
 
+/// A file that this device wrote or read. Without a hash it cannot be told apart from an edited one.
+fn was_synced(file_record: &Rec) -> bool {
+    file_record.synced_blob.is_some() && file_record.last_hash.is_some()
+}
+
+/// The disk content with `hash` is not the synced content, or it waits for its upload.
+fn differs(file_record: &Rec, hash: &str) -> bool {
+    file_record.blob_pending || file_record.last_hash.as_deref() != Some(hash)
+}
+
 /// True when another device has a newer blob that is not on disk yet.
 fn remote_waits(file_record: &Rec) -> bool {
-    file_record.synced_blob.is_some() && file_record.blob.is_some() && file_record.synced_blob != file_record.blob
+    file_record.blob.is_some() && file_record.synced_blob != file_record.blob
 }
 
 impl Engine {
     pub(super) async fn upload_blob(&mut self, id: &str) -> Result<()> {
         if self.conn.is_none() {
             self.store.add_pending(keys::PENDING_BLOB_UP, id)?;
-            if let Some(file_record) = self.files.get_mut(id) {
-                file_record.blob_pending = true;
-            }
-            self.save_rec(id)?;
+            self.mark_upload_waits(id)?;
             return Ok(());
         }
         self.spawn_upload(id);
         Ok(())
+    }
+
+    /// Records that the upload of the file waits. It keeps the hash of the content, so that the scan sees a
+    /// rename or delete of the file, as in the plugin.
+    fn mark_upload_waits(&mut self, id: &str) -> Result<()> {
+        let Some(file_record) = self.files.get_mut(id) else {
+            return Ok(());
+        };
+        file_record.blob_pending = true;
+        if let Ok(abs) = self.root.resolve(&file_record.path)
+            && let Ok(hash) = sha256_file(&abs)
+        {
+            file_record.last_hash = Some(hash);
+        }
+        self.save_rec(id)
     }
 
     pub(super) fn spawn_upload(&mut self, id: &str) {
@@ -190,16 +212,29 @@ impl Engine {
         for id in self.store.pending(keys::PENDING_BLOB_UP)? {
             match self.files.get(&id) {
                 Some(file_record) if !file_record.deleted && !self.root.is_gone(&file_record.path) => {
-                    if remote_waits(file_record) {
-                        self.store.del_pending(keys::PENDING_BLOB_UP, &id)?;
-                        self.meet_waiting_blob(&id).await?;
-                    } else {
-                        self.spawn_upload(&id)
-                    }
+                    self.send_pending_blob(&id).await?;
                 }
                 _ => self.store.del_pending(keys::PENDING_BLOB_UP, &id)?,
             }
         }
+        Ok(())
+    }
+
+    /// Sends an upload that waits.
+    pub(super) async fn send_pending_blob(&mut self, id: &str) -> Result<()> {
+        let file_record = &self.files[id];
+        let change = attachment_change(AttachmentChangeInput {
+            file: true,
+            synced: was_synced(file_record),
+            remote: remote_waits(file_record),
+            edited: true,
+            same: None,
+        });
+        if change == AttachmentChange::Download {
+            self.store.del_pending(keys::PENDING_BLOB_UP, id)?;
+            return self.on_remote_blob(id).await;
+        }
+        self.spawn_upload(id);
         Ok(())
     }
 
@@ -234,6 +269,7 @@ impl Engine {
                 self.files.end_upload(&file);
                 tracing::warn!("blob upload deferred: {error}");
                 self.store.add_pending(keys::PENDING_BLOB_UP, &file)?;
+                self.mark_upload_waits(&file)?;
                 self.send_failed = true;
                 Ok(())
             }
@@ -243,7 +279,7 @@ impl Engine {
                 plain,
                 tmp,
                 expect_local,
-            } => self.on_downloaded(file, blob, plain, tmp, expect_local),
+            } => self.on_downloaded(file, blob, plain, tmp, expect_local).await,
             BlobDone::DownloadFailed { file, err: error } => {
                 self.on_download_failed(file, &error);
                 Ok(())
@@ -271,7 +307,7 @@ impl Engine {
         self.put_index(&file).await
     }
 
-    pub(super) fn on_downloaded(
+    pub(super) async fn on_downloaded(
         &mut self,
         file: String,
         blob: String,
@@ -300,6 +336,12 @@ impl Engine {
             self.schedule_reconcile(&file, UNSETTLED_RECONCILE);
             return Ok(());
         }
+        if let Some(local) = now_local
+            && self.meet_downloaded(&file_record, &local, &plain).await?
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        }
         self.tag(&file_record.path, &plain);
         let created = self.root.install_file(&file_record.path, &tmp)?;
         for dir in created {
@@ -311,6 +353,38 @@ impl Engine {
         stored.synced_blob = Some(blob);
         stored.set_stat(file_stat);
         self.save_rec(&file)
+    }
+
+    /// Deals with the file that is at the path of a downloaded version. True when it has that content already.
+    async fn meet_downloaded(&mut self, file_record: &Rec, local: &str, plain: &str) -> Result<bool> {
+        let change = attachment_change(AttachmentChangeInput {
+            file: true,
+            synced: was_synced(file_record),
+            remote: true,
+            edited: differs(file_record, local),
+            same: Some(local == plain),
+        });
+        if !matches!(change, AttachmentChange::Adopt | AttachmentChange::Aside) {
+            return Ok(false);
+        }
+        self.store.del_pending(keys::PENDING_BLOB_UP, &file_record.file)?;
+        if change == AttachmentChange::Aside {
+            let why = if file_record.synced_blob.is_none() {
+                "attachment differs from the synced file"
+            } else {
+                "attachment changed on both sides"
+            };
+            self.move_to_conflict_copy(file_record, why, None).await?;
+            return Ok(false);
+        }
+        let file_stat = self.root.stat(&file_record.path)?;
+        let stored = self.files.get_mut(&file_record.file).unwrap();
+        stored.last_hash = Some(plain.to_string());
+        stored.synced_blob = file_record.blob.clone();
+        stored.blob_pending = false;
+        stored.set_stat(file_stat);
+        self.save_rec(&file_record.file)?;
+        Ok(true)
     }
 
     pub(super) fn on_download_failed(&mut self, file: String, error: &str) {
@@ -398,19 +472,19 @@ impl Engine {
         }
         let abs = self.root.resolve(&file_record.path)?;
         let exists = self.root.stat(&file_record.path)?.is_some();
-        if !exists {
-            return self.spawn_download(id, None);
+        let local = if exists { Some(sha256_file(&abs)?) } else { None };
+        let change = attachment_change(AttachmentChangeInput {
+            file: exists,
+            synced: was_synced(&file_record),
+            remote: true,
+            edited: local.as_deref().is_some_and(|hash| differs(&file_record, hash)),
+            same: None,
+        });
+        // A delete is left to the delete handling, with its mass delete check.
+        if change != AttachmentChange::Download {
+            return Ok(());
         }
-        let local = sha256_file(&abs)?;
-        if file_record.synced_blob.is_none() {
-            return Box::pin(self.reconcile_blob(id)).await;
-        }
-        if file_record.last_hash.as_deref() != Some(local.as_str()) {
-            self.move_to_conflict_copy(&file_record, "attachment changed on both sides", None)
-                .await?;
-            return self.spawn_download(id, None);
-        }
-        self.spawn_download(id, Some(local))
+        self.spawn_download(id, local)
     }
 
     /// Moves the local file of `rec` to `alt`, syncs it as a new file and registers the conflict.
@@ -419,6 +493,7 @@ impl Engine {
         if let Some(stored) = self.files.get_mut(&file_record.file) {
             stored.last_hash = None;
             stored.synced_blob = None;
+            stored.blob_pending = false;
         }
         self.save_rec(&file_record.file)?;
         let Some(file_stat) = self.root.stat(alt)? else {
@@ -442,10 +517,17 @@ impl Engine {
         };
         let file_stat = self.root.stat(&file_record.path)?;
         let Some(found) = file_stat else {
-            if file_record.synced_blob.is_some() && file_record.last_hash.is_some() {
-                self.local_deleted(id).await?;
-            } else if file_record.blob.is_some() {
-                self.spawn_download(id, None)?;
+            let change = attachment_change(AttachmentChangeInput {
+                file: false,
+                synced: was_synced(&file_record),
+                remote: file_record.blob.is_some(),
+                edited: false,
+                same: None,
+            });
+            match change {
+                AttachmentChange::Delete => self.local_deleted(id).await?,
+                AttachmentChange::Download => self.spawn_download(id, None)?,
+                _ => {}
             }
             return Ok(());
         };
@@ -460,46 +542,23 @@ impl Engine {
             stored.set_stat(Some(found));
             return self.save_rec(id);
         }
+        // A newer remote version comes first: a type conversion would replace it.
+        let change = attachment_change(AttachmentChangeInput {
+            file: true,
+            synced: was_synced(&file_record),
+            remote: remote_waits(&file_record),
+            edited: true,
+            same: None,
+        });
+        if change == AttachmentChange::Download {
+            return self.spawn_download(id, Some(plain));
+        }
         if file_record.synced_blob.is_some()
             && let Some(classified) = self.conversion(&file_record)
         {
             return Box::pin(self.convert_type(id, classified)).await;
         }
-        if file_record.synced_blob.is_none() && file_record.blob.is_some() {
-            return self.meet_remote_blob(&file_record, plain, found).await;
-        }
-        if remote_waits(&file_record) {
-            return self.meet_waiting_blob(id).await;
-        }
         self.upload_blob(id).await
-    }
-
-    /// A local edit while a remote version waits follows the rule for an attachment changed on both sides.
-    async fn meet_waiting_blob(&mut self, id: &str) -> Result<()> {
-        if self.files.is_downloading(id) {
-            return Ok(());
-        }
-        Box::pin(self.on_remote_blob(id)).await
-    }
-
-    /// A local file at the path of a blob that this device never had: the same content is adopted, other content moves aside.
-    pub(super) async fn meet_remote_blob(&mut self, file_record: &Rec, plain: String, found: Stat) -> Result<()> {
-        let id = &file_record.file;
-        match self.remote_blob_plain_matches(file_record, &plain).await {
-            Some(true) => {
-                let stored = self.files.get_mut(id).unwrap();
-                stored.last_hash = Some(plain);
-                stored.synced_blob = file_record.blob.clone();
-                stored.set_stat(Some(found));
-                self.save_rec(id)
-            }
-            Some(false) => {
-                self.move_to_conflict_copy(file_record, "attachment differs from the synced file", None)
-                    .await?;
-                self.spawn_download(id, None)
-            }
-            None => Ok(()),
-        }
     }
 
     pub(super) async fn remote_blob_plain_matches(&self, file_record: &Rec, local_plain: &str) -> Option<bool> {

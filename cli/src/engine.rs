@@ -12,6 +12,9 @@ mod conflicts;
 mod state;
 use state::Files;
 
+use crate::attachment::{
+    AttachmentChange, AttachmentChangeInput, RenameChange, RenameChangeInput, attachment_change, rename_change,
+};
 use crate::audit::{self, Fields, Origin};
 use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for, shared_plugins_path};
 use crate::codec::{
@@ -24,6 +27,7 @@ use crate::keys::{self, base_key};
 use crate::merge::{is_disk_edit, merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
 use crate::models::{Format, apply_file, content_equal, render_file};
 use crate::paths::{base_of, compile_allowlist, dir_of, ext_of, fold_path, normalize_path};
+use crate::remote_delete::{RemoteDelete, RemoteDeleteInput, remote_delete};
 use crate::settings::{SettingsState, detect_config_dir, is_settings_path, settings_on_disk};
 use crate::store::{DocRow, FileRow, Store};
 use crate::transport::{Conn, Event, b64d, b64e, run_connection};
@@ -189,6 +193,17 @@ struct Parked {
 }
 
 const INVALID_PATH: &str = "invalid path";
+const CANNOT_READ: &str = "cannot read a file";
+
+/// The text of a file that can be compared or merged by its values. None when it is not UTF-8, when it has a byte
+/// order mark, which the parsers of the two clients read differently, or a number of 16 digits or more, which the
+/// plugin cannot read exactly.
+fn compared_text(bytes: &[u8]) -> Option<&str> {
+    let long_number = bytes.split(|byte| !byte.is_ascii_digit()).any(|run| run.len() >= 16);
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !long_number && !text.starts_with('\u{feff}'))
+}
 
 #[derive(Debug)]
 struct RenameFailed;
@@ -1371,18 +1386,40 @@ impl Engine {
     }
 
     fn guard_remote_deletes(&self, entries: &[Entry]) -> Result<()> {
-        let n = entries.iter().filter(|entry| self.deletes_live(entry)).count();
+        let n = entries.iter().filter(|entry| self.counts_as_delete(entry)).count();
         if n > 0 {
             self.mass_guard(n, "remote deletes")?;
         }
         Ok(())
     }
 
+    /// True for a delete that waits, so that the mass delete check sees it with the next ones.
     fn deletes_live(&self, entry: &Entry) -> bool {
         entry.deleted
             && self.files.get(&entry.file).is_some_and(|file_record| {
-                !file_record.deleted && file_record.last_hash.is_some() && self.synced(&file_record.path)
+                !file_record.deleted
+                    && self.remote_delete_of(file_record, entry.rev.unwrap_or(0), false) == RemoteDelete::Remove
             })
+    }
+
+    fn counts_as_delete(&self, entry: &Entry) -> bool {
+        self.deletes_live(entry)
+            && self.files.get(&entry.file).is_some_and(|file_record| {
+                // A file that cannot be read is not counted. The delete of it fails and runs again.
+                let unsent = self.edited_locally(file_record).unwrap_or(true);
+                self.remote_delete_of(file_record, entry.rev.unwrap_or(0), unsent) == RemoteDelete::Remove
+            })
+    }
+
+    /// The decision for a delete of `old` at `rev`. The mass delete check counts with it, and the delete follows it.
+    fn remote_delete_of(&self, old: &Rec, rev: i64, unsent: bool) -> RemoteDelete {
+        remote_delete(RemoteDeleteInput {
+            newer: rev > old.rev,
+            synced: self.synced(&old.path),
+            pending: self.files.is_pending_index(&old.file),
+            known: old.last_hash.is_some(),
+            unsent,
+        })
     }
 
     /// Adds temporary records for the remote entries so that old copies can be recognized.
@@ -1559,16 +1596,33 @@ impl Engine {
             mtime_ms: old.map_or(0, |old_record| old_record.mtime_ms),
             size: old.map_or(0, |old_record| old_record.size),
             synced_blob: old.and_then(|old_record| old_record.synced_blob.clone()),
-            blob_pending: false,
+            blob_pending: old.is_some_and(|old_record| old_record.blob_pending),
         };
         Some(file_record)
+    }
+
+    /// The disk text can lack content of the doc, so the doc is merged into the file that stays, as in the plugin.
+    fn write_doc_before_keep(&mut self, old_record: &Rec) -> Result<()> {
+        if !old_record.ftype.is_doc() {
+            return Ok(());
+        }
+        self.load_doc(&old_record.file)?;
+        if !self.docs[&old_record.file].has_cursor {
+            return Ok(());
+        }
+        let format = old_record.format.unwrap_or(Format::Text);
+        let disk = self.root.read_if_present(&old_record.path)?;
+        self.reconcile_disk(&old_record.file, old_record, format, disk)?;
+        Ok(())
     }
 
     /// Applies what a changed remote entry means for the record it replaces.
     fn replace_previous(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
         if file_record.deleted {
-            if self.edited_locally(old_record) {
+            let unsent = self.edited_locally(old_record)?;
+            if self.remote_delete_of(old_record, file_record.rev, unsent) == RemoteDelete::Keep {
                 self.kept_after_delete.insert(old_record.path.clone());
+                self.write_doc_before_keep(old_record)?;
             } else {
                 self.remove_local(old_record)?;
             }
@@ -1691,28 +1745,26 @@ impl Engine {
         self.on_remote_blob(&entry.file).await
     }
 
-    fn edited_locally(&self, file_record: &Rec) -> bool {
+    /// An error means that the file is there and cannot be read, so it must not be removed or replaced.
+    fn edited_locally(&self, file_record: &Rec) -> Result<bool> {
         if self.root.is_gone(&file_record.path) {
-            return false;
+            return Ok(false);
         }
-        if file_record.ftype.is_doc() {
+        Ok(if file_record.ftype.is_doc() {
             self.docs
                 .get(&file_record.file)
                 .is_some_and(|doc_state| doc_state.dirty)
                 || self.store.dirty_docs().is_ok_and(|ids| ids.contains(&file_record.file))
                 || self
                     .root
-                    .read(&file_record.path)
-                    .is_ok_and(|file_bytes| Some(sha256_hex(&file_bytes)) != file_record.last_hash)
+                    .read_if_present(&file_record.path)
+                    .context(CANNOT_READ)?
+                    .is_some_and(|file_bytes| Some(sha256_hex(&file_bytes)) != file_record.last_hash)
         } else {
             file_record.blob_pending
-                || self
-                    .root
-                    .resolve(&file_record.path)
-                    .ok()
-                    .and_then(|abs| sha256_file(&abs).ok())
-                    .is_some_and(|content_hash| Some(content_hash) != file_record.last_hash)
-        }
+                || Some(sha256_file(&self.root.resolve(&file_record.path)?).context(CANNOT_READ)?)
+                    != file_record.last_hash
+        })
     }
 
     fn remove_local(&mut self, file_record: &Rec) -> Result<()> {
@@ -1744,38 +1796,58 @@ impl Engine {
     /// Renames for a remote change. Another file at `to` follows the rules for two files on one path first.
     async fn rename_onto(&mut self, old_record: &Rec, to: &str) -> Result<()> {
         let to_key = self.path_key(to);
-        if to_key == old_record.path_key || self.root.stat(to)?.is_none() || self.root.stat(&old_record.path)?.is_none()
-        {
-            return self.rename_local(old_record, to);
-        }
+        let target = to_key != old_record.path_key
+            && self.root.stat(to)?.is_some()
+            && self.root.stat(&old_record.path)?.is_some();
         let holder = self
             .by_key
             .get(&to_key)
             .and_then(|id| self.files.get(id))
             .filter(|holder| !holder.deleted && holder.file != old_record.file)
             .cloned();
-        if self.same_bytes_or_content(old_record, to)? {
-            self.root.remove_file(to)?;
-            if let Some(holder) = holder {
-                self.drop_holder(&holder).await?;
-            }
-            return self.rename_local(old_record, to);
-        }
         // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
-        if let Some(holder) = holder
+        let synced = holder
             .as_ref()
-            .filter(|holder| holder.rev > 0 && !self.files.is_pending_index(&holder.file))
-        {
-            let alt = self.unique_path(&holder.path);
-            self.rename_local(holder, &alt)?;
-            self.set_path(&holder.file, &alt);
-            self.save_rec(&holder.file)?;
-            return self.rename_local(old_record, to);
+            .is_some_and(|holder| holder.rev > 0 && !self.files.is_pending_index(&holder.file));
+        let same = target && self.same_bytes_or_content(old_record, to)?;
+        let merged = if target && !same {
+            self.merged_onto(old_record, to)?
+        } else {
+            None
+        };
+        match rename_change(RenameChangeInput {
+            target,
+            same,
+            synced,
+            merges: merged.is_some(),
+        }) {
+            RenameChange::Move => {}
+            RenameChange::Replace => {
+                self.root.remove_file(to)?;
+                if let Some(holder) = holder {
+                    self.drop_holder(&holder).await?;
+                }
+            }
+            RenameChange::StepAside => {
+                if let Some(holder) = holder {
+                    let alt = self.unique_path(&holder.path);
+                    self.rename_local(&holder, &alt)?;
+                    self.set_path(&holder.file, &alt);
+                    self.save_rec(&holder.file)?;
+                }
+            }
+            RenameChange::Merge => {
+                if let Some(holder) = holder {
+                    self.drop_holder(&holder).await?;
+                }
+                self.rename_local(old_record, to)?;
+                if let Some(merged) = merged {
+                    self.root.write_atomic(to, merged.as_bytes())?;
+                }
+                return Ok(());
+            }
+            RenameChange::Aside => self.move_aside(old_record, to, holder.as_ref()).await?,
         }
-        if self.merge_onto(old_record, to, holder.as_ref()).await? {
-            return Ok(());
-        }
-        self.move_aside(old_record, to, holder.as_ref()).await?;
         self.rename_local(old_record, to)
     }
 
@@ -1786,36 +1858,27 @@ impl Engine {
             return Ok(true);
         }
         Ok(format_for(to, old_record.ftype)
-            .zip(std::str::from_utf8(&theirs).ok().zip(std::str::from_utf8(&mine).ok()))
+            .zip(compared_text(&theirs).zip(compared_text(&mine)))
             .is_some_and(|(format, (theirs, mine))| content_equal(format, theirs, mine)))
     }
 
-    /// For data and config files, the keys of both files stay. Returns false when they do not merge.
-    async fn merge_onto(&mut self, old_record: &Rec, to: &str, holder: Option<&Rec>) -> Result<bool> {
+    /// The keys of both files, for data and config files. None when the two do not merge.
+    fn merged_onto(&self, old_record: &Rec, to: &str) -> Result<Option<String>> {
         let Some(format) =
             format_for(to, old_record.ftype).filter(|_| matches!(old_record.ftype, FileType::Data | FileType::Config))
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let theirs = String::from_utf8(self.root.read(&old_record.path)?);
-        let mine = String::from_utf8(self.root.read(to)?);
-        let (Ok(theirs), Ok(mine)) = (theirs, mine) else {
-            return Ok(false);
+        let theirs = self.root.read(&old_record.path)?;
+        let mine = self.root.read(to)?;
+        let (Some(theirs), Some(mine)) = (compared_text(&theirs), compared_text(&mine)) else {
+            return Ok(None);
         };
-        let merged = if to == shared_plugins_path(&self.rules.config_dir) {
-            merge_id_lists(&theirs, &mine)
+        Ok(if to == shared_plugins_path(&self.rules.config_dir) {
+            merge_id_lists(theirs, mine)
         } else {
-            merge_data(format, &theirs, &mine)
-        };
-        let Some(merged) = merged else {
-            return Ok(false);
-        };
-        if let Some(holder) = holder {
-            self.drop_holder(holder).await?;
-        }
-        self.rename_local(old_record, to)?;
-        self.root.write_atomic(to, merged.as_bytes())?;
-        Ok(true)
+            merge_data(format, theirs, mine)
+        })
     }
 
     async fn move_aside(&mut self, old_record: &Rec, to: &str, holder: Option<&Rec>) -> Result<()> {
@@ -1835,7 +1898,7 @@ impl Engine {
                     AuditKind::Conflict,
                     Fields {
                         path: Some(alt),
-                        doc: Some(old_record.file.clone()),
+                        other: Some(old_record.file.clone()),
                         message: Some(format!("same path as another file, renamed from {to}")),
                         ..Fields::default()
                     },
@@ -2006,7 +2069,8 @@ impl Engine {
                 }
             );
             let cand = if dir.is_empty() { name } else { format!("{dir}/{name}") };
-            if !self.by_key.contains_key(&self.path_key(&cand)) {
+            // A file without a record also takes a name.
+            if !self.by_key.contains_key(&self.path_key(&cand)) && self.root.is_gone(&cand) {
                 return cand;
             }
             n += 1;
@@ -2116,6 +2180,10 @@ impl Engine {
             },
         );
         self.put_index(id).await?;
+        // The upload of the old path did not happen, and nothing else starts it before the next connect.
+        if self.files[id].blob_pending && !self.files[id].ftype.is_doc() {
+            Box::pin(self.send_pending_blob(id)).await?;
+        }
         self.schedule_reconcile(id, Duration::ZERO);
         Ok(())
     }
@@ -2804,10 +2872,7 @@ impl Engine {
         self.load_doc(id)?;
         let format = file_record.format.unwrap_or(Format::Text);
         let has_cursor = self.docs[id].has_cursor;
-        let mut disk_bytes = self
-            .root
-            .read_if_present(&file_record.path)
-            .context("cannot read a file")?;
+        let mut disk_bytes = self.root.read_if_present(&file_record.path).context(CANNOT_READ)?;
         if disk_bytes.is_none() {
             if file_record.last_hash.is_some() {
                 return Box::pin(self.local_deleted(id)).await;
@@ -2956,7 +3021,7 @@ impl Engine {
 
     /// Prepares the record of an entry that turned a doc into a blob, or back. A local edit stays as a conflict copy.
     async fn receive_conversion(&mut self, old_record: &Rec, file_record: &mut Rec) -> Result<()> {
-        let edited = self.edited_locally(old_record);
+        let edited = self.edited_locally(old_record)?;
         self.drop_doc(&old_record.file)?;
         self.store.del_pending(keys::PENDING_BLOB_UP, &old_record.file)?;
         file_record.last_hash = None;

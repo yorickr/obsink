@@ -42,8 +42,10 @@ import {
 } from "./protocol-constants";
 import type { Auth } from "./auth";
 import { createNoteBinding, type NoteBindingHandle } from "./editor";
+import { remoteDelete, type RemoteDelete } from "./remote-delete";
 import { isMassDelete, type MassDeleteRule, type VaultSettingsStore } from "./settings";
 import { BlobSync } from "./blobs";
+import { renameChange, type RenameChangeInput } from "./attachment";
 import { PluginBundles } from "./bundles";
 import { Conflicts } from "./conflicts";
 
@@ -220,6 +222,7 @@ export interface EngineOptions {
   quietMs?: number;
   evictMs?: number;
   collisionWaitMs?: number;
+  blobRetryMs?: readonly number[];
   log?: (...logArguments: unknown[]) => void;
   /** Shows a message to the user. */
   notice?: (message: string) => void;
@@ -1487,7 +1490,7 @@ export class SyncEngine {
     await this.requestIndex(Math.max(0, this.indexRev - 1));
   }
 
-  uniquePath(path: string): string {
+  async uniquePath(path: string): Promise<string> {
     const folder = dirOf(path);
     const base = baseOf(path);
     const ext = extOf(base);
@@ -1496,7 +1499,8 @@ export class SyncEngine {
     for (let copy = 1; ; copy++) {
       const candidate = `${folder ? folder + "/" : ""}${stem} (conflict ${this.o.deviceName}${copy > 1 ? " " + copy : ""})${ext ? "." + ext : ""}`;
 
-      if (!this.byPathKey.has(this.o.codec.pathKey(candidate))) return candidate;
+      // A file without a record also takes a name.
+      if (!this.byPathKey.has(this.o.codec.pathKey(candidate)) && !(await this.o.fs.stat(candidate))) return candidate;
     }
   }
 
@@ -1506,7 +1510,7 @@ export class SyncEngine {
     why: string,
     to: { doc?: string; other?: string; pending?: boolean; record?: FileRec } = {},
   ): Promise<string> {
-    const alt = this.uniquePath(path);
+    const alt = await this.uniquePath(path);
     const message = `${why}, renamed from ${path}`;
 
     this.emit("conflict", { path: alt, message: to.other ? message : `renamed from ${path}`, pending: to.pending });
@@ -1603,13 +1607,53 @@ export class SyncEngine {
   }
 
   private async guardRemoteDeletes(entries: any[]): Promise<boolean> {
-    return this.massGuard(entries.filter((entry) => this.deletesLive(entry)).length, "remote deletes");
+    let count = 0;
+
+    for (const entry of entries) if (await this.countsAsDelete(entry)) count++;
+
+    return this.massGuard(count, "remote deletes");
   }
 
+  /** True for a delete that waits, so that the mass delete check sees it with the next ones. */
   private deletesLive(entry: any): boolean {
     const old = this.files.get(entry.file);
 
-    return !!entry.deleted && !!old && !old.deleted && entry.rev > old.rev && this.synced(old.path);
+    return !!entry.deleted && !!old && !old.deleted && this.remoteDeleteOf(old, entry.rev, false) === "remove";
+  }
+
+  private async countsAsDelete(entry: any): Promise<boolean> {
+    if (!this.deletesLive(entry)) return false;
+
+    const old = this.files.get(entry.file)!;
+    // A file that cannot be read is not counted. The delete of it fails and runs again.
+    const unsent = await this.unsentEdit(old).catch(() => true);
+
+    return this.remoteDeleteOf(old, entry.rev, unsent) === "remove";
+  }
+
+  /** The decision for a delete of `old` at `rev`. The mass delete check counts with it, and the delete follows it. */
+  private remoteDeleteOf(old: FileRec, rev: number, unsent: boolean): RemoteDelete {
+    return remoteDelete({
+      newer: rev > old.rev,
+      synced: this.synced(old.path) && !this.bundles.leavesDeleted(old.path),
+      pending: this.state.file(old.file).pendingVer !== undefined,
+      known: isDocType(old.type)
+        ? this.state.doc(old.file).lastHash !== undefined
+        : !!this.state.file(old.file).blobState,
+      unsent,
+    });
+  }
+
+  private async unsentEdit(old: FileRec): Promise<boolean> {
+    // A file that is gone from the disk has nothing to keep.
+    if (!(await this.o.fs.stat(old.path))) return false;
+
+    if (isDocType(old.type)) return this.docEditedLocally(old);
+
+    if (old.type !== FileType.Blob) return false;
+
+    // A file that was never synced here has content that the relay does not have.
+    return !this.state.file(old.file).blobState || this.blobs.blobEditedLocally(old);
   }
 
   /** Decrypts an index entry into a record. Returns null when the entry cannot be read. */
@@ -1659,23 +1703,22 @@ export class SyncEngine {
     this.debounceLocal(old.path);
   }
 
-  private async onRemoteDelete(old: FileRec): Promise<void> {
-    const keepDoc = isDocType(old.type) && (await this.docEditedLocally(old));
+  private async onRemoteDelete(old: FileRec, rev: number): Promise<void> {
+    const outcome = this.remoteDeleteOf(old, rev, await this.unsentEdit(old));
 
     void this.state.setDirty(old.file, false);
 
-    if (!this.synced(old.path)) return;
+    // The CLI also forgets the content of a file that it leaves on the disk.
+    if (outcome === "ignore") return this.forgetContent(old.file);
 
-    if (keepDoc) return this.keepEditedDoc(old);
-
-    if (old.type === FileType.Blob && (await this.blobs.blobEditedLocally(old))) return this.blobs.keepEditedBlob(old);
+    if (outcome === "keep") return isDocType(old.type) ? this.keepEditedDoc(old) : this.blobs.keepEditedBlob(old);
 
     const plugin = this.bundles.pluginFile(old.path);
 
     if (plugin) return this.bundles.deletePluginFile(old, plugin.id);
 
     this.emit("delete", { path: old.path, message: "remote" });
-    await this.removeLocal(old);
+    await this.removeLocal(old, true);
   }
 
   private async onRemoteRename(old: FileRec, fileRecord: FileRec): Promise<void> {
@@ -1725,7 +1768,7 @@ export class SyncEngine {
   private async applyToPrevious(old: FileRec | undefined, fileRecord: FileRec): Promise<void> {
     if (!old || old.deleted) return;
 
-    if (fileRecord.deleted) await this.onRemoteDelete(old);
+    if (fileRecord.deleted) await this.onRemoteDelete(old, fileRecord.rev);
     else await this.onRemoteChange(old, fileRecord);
 
     if (this.byPathKey.get(old.pathKey) === old.file) this.byPathKey.delete(old.pathKey);
@@ -1813,7 +1856,8 @@ export class SyncEngine {
     return fastHash(await this.o.fs.read(fileRecord.path)) !== this.state.doc(fileRecord.file).lastHash;
   }
 
-  async removeLocal(fileRecord: FileRec): Promise<void> {
+  /** With `strict`, a file that cannot be removed throws, so that the caller tries again. */
+  async removeLocal(fileRecord: FileRec, strict = false): Promise<void> {
     this.selfOp("del:" + fileRecord.path);
 
     try {
@@ -1821,6 +1865,8 @@ export class SyncEngine {
 
       await this.o.fs.pruneEmptyDirs(fileRecord.path);
     } catch (error) {
+      if (strict && (await this.o.fs.stat(fileRecord.path))) throw error;
+
       this.log("remove failed", fileRecord.path, error);
     }
 
@@ -1860,27 +1906,44 @@ export class SyncEngine {
   /** Renames for a remote change. Another file at `to` follows the rules for two files on one path first. */
   private async renameOnto(old: FileRec, to: string): Promise<void> {
     const toKey = this.o.codec.pathKey(to);
-
-    if (toKey === old.pathKey || !(await this.o.fs.stat(to)) || !(await this.o.fs.stat(old.path)))
-      return this.renameFile(old.path, to);
-
     const holder = this.otherAt(toKey, old.file);
+    const { input, merged } = await this.renameInput(old, to, holder);
 
-    if (await this.sameBytesOrContent(old, to)) await this.removeTarget(to, holder);
-    // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
-    else if (holder && holder.rev > 0 && this.state.file(holder.file).pendingVer === undefined)
-      await this.stepAside(holder);
-    else return this.clash(old, to, holder);
+    switch (renameChange(input)) {
+      case "replace":
+        await this.removeTarget(to, holder);
+        break;
+      case "stepAside":
+        await this.stepAside(holder!);
+        break;
+      case "merge":
+        await this.removeTarget(to, holder);
+        await this.renameFile(old.path, to);
+        await this.o.fs.write(to, merged!);
+
+        return;
+      case "aside":
+        await this.moveAside(old, to, holder);
+        break;
+    }
 
     await this.renameFile(old.path, to);
   }
 
-  /** Two files on one path: merge them, or move the file at `to` aside. */
-  private async clash(old: FileRec, to: string, holder: FileRec | undefined): Promise<void> {
-    if (await this.mergeOnto(old, to, holder)) return;
+  /** What the rename decision needs to know, and the merged text when the two files merge. */
+  private async renameInput(
+    old: FileRec,
+    to: string,
+    holder: FileRec | undefined,
+  ): Promise<{ input: RenameChangeInput; merged: string | null }> {
+    const target =
+      this.o.codec.pathKey(to) !== old.pathKey && !!(await this.o.fs.stat(to)) && !!(await this.o.fs.stat(old.path));
+    // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
+    const synced = !!holder && holder.rev > 0 && this.state.file(holder.file).pendingVer === undefined;
+    const same = target && (await this.sameBytesOrContent(old, to));
+    const merged = target && !same ? await this.mergedOnto(old, to) : null;
 
-    await this.moveAside(old, to, holder);
-    await this.renameFile(old.path, to);
+    return { input: { target, same, synced, merges: merged !== null }, merged };
   }
 
   private otherAt(pathKey: string, file: string): FileRec | undefined {
@@ -1900,7 +1963,7 @@ export class SyncEngine {
   /** Moves a synced file to a free name on this device only. */
   private async stepAside(holder: FileRec): Promise<void> {
     await this.lock(holder.file, async () => {
-      const alt = this.uniquePath(holder.path);
+      const alt = await this.uniquePath(holder.path);
 
       await this.renameFile(holder.path, alt);
       this.setPath(holder, alt);
@@ -1916,26 +1979,41 @@ export class SyncEngine {
 
     const format = formatFor(to, old.type);
 
-    return !!format && contentEqual(format, await this.o.fs.read(old.path), await this.o.fs.read(to));
+    if (!format) return false;
+
+    const theirText = await this.comparedText(old.path);
+    const myText = await this.comparedText(to);
+
+    return theirText !== null && myText !== null && contentEqual(format, theirText, myText);
   }
 
-  /** For data and config files, the keys of both files stay. Returns false when they do not merge. */
-  private async mergeOnto(old: FileRec, to: string, holder: FileRec | undefined): Promise<boolean> {
+  /** The text of a file that can be compared or merged by its values. Null when it is not UTF-8, when it has a byte
+   *  order mark, which the parsers of the two clients read differently, or a number of 16 digits or more, which a
+   *  JavaScript number cannot hold exactly. */
+  private async comparedText(path: string): Promise<string | null> {
+    const bytes = await this.o.fs.readBinary(path);
+
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+
+      return /^\uFEFF|\d{16}/.test(text) ? null : text;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The keys of both files, for data and config files. Null when the two do not merge. */
+  private async mergedOnto(old: FileRec, to: string): Promise<string | null> {
     const format = formatFor(to, old.type);
 
-    if (!format || (old.type !== FileType.Data && old.type !== FileType.Config)) return false;
+    if (!format || (old.type !== FileType.Data && old.type !== FileType.Config)) return null;
 
-    const theirs = await this.o.fs.read(old.path);
-    const mine = await this.o.fs.read(to);
-    const merged = to === this.bundles.sharedPath ? mergeIdLists(theirs, mine) : mergeData(format, theirs, mine);
+    const theirs = await this.comparedText(old.path);
+    const mine = await this.comparedText(to);
 
-    if (merged === null) return false;
+    if (theirs === null || mine === null) return null;
 
-    await this.removeTarget(to, holder);
-    await this.renameFile(old.path, to);
-    await this.o.fs.write(to, merged);
-
-    return true;
+    return to === this.bundles.sharedPath ? mergeIdLists(theirs, mine) : mergeData(format, theirs, mine);
   }
 
   /** Forgets a local file whose content the renamed file takes over. */
@@ -1955,22 +2033,24 @@ export class SyncEngine {
   }
 
   private async moveAside(old: FileRec, to: string, holder: FileRec | undefined): Promise<void> {
-    const alt = this.uniquePath(to);
-    const message = `same path as another file, renamed from ${to}`;
+    // The path of the record can differ from `to` in case.
+    const from = holder?.path ?? to;
+    const alt = await this.uniquePath(from);
+    const message = `same path as another file, renamed from ${from}`;
 
     this.emit("conflict", { path: alt, message, pending: !!holder && holder.type !== FileType.Blob });
     this.audit("conflict", { path: alt, doc: holder?.file, other: old.file, message });
 
     // A file that was never synced uploads as a new file under its new name.
     if (!holder) {
-      await this.renameFile(to, alt);
+      await this.renameFile(from, alt);
       this.debounceLocal(alt);
 
       return;
     }
 
     await this.lock(holder.file, async () => {
-      await this.renameFile(to, alt);
+      await this.renameFile(from, alt);
       this.setPath(holder, alt);
       this.background("index " + alt, this.putIndex(holder));
 
@@ -2091,10 +2171,7 @@ export class SyncEngine {
           return this.debounceLocal(to);
         }
 
-        this.emit("rename", { path: to, message: `from ${fileRecord.path}` });
-        this.audit("rename", { path: to, doc: fileRecord.file, message: `from ${fileRecord.path}` });
-        this.setPath(fileRecord, to);
-        await this.putIndex(fileRecord);
+        await this.renameRec(fileRecord, { path: to });
       });
     })();
 
@@ -2440,11 +2517,14 @@ export class SyncEngine {
     return byHash;
   }
 
-  private async renameRec(fileRecord: FileRec, file: { path: string; format: Format | null }): Promise<void> {
+  private async renameRec(fileRecord: FileRec, file: { path: string }): Promise<void> {
     this.emit("rename", { path: file.path, message: `from ${fileRecord.path}` });
     this.audit("rename", { path: file.path, doc: fileRecord.file, message: `from ${fileRecord.path}` });
     this.setPath(fileRecord, file.path);
     await this.putIndex(fileRecord);
+
+    // The upload of the old path did not happen, and nothing else starts it before the next connect.
+    if (this.state.file(fileRecord.file).blobPending) await this.blobs.sendPending(fileRecord);
   }
 
   /** Reconciles one file of a scan whose record is live. */
@@ -2672,7 +2752,7 @@ export class SyncEngine {
 
     await this.lock(id, async () => {
       await this.renameLocal(fileRecord.path, to);
-      await this.renameRec(fileRecord, { path: to, format: formatFor(to, fileRecord.type) });
+      await this.renameRec(fileRecord, { path: to });
     });
     await this.retryFailure(id);
   }
@@ -3281,7 +3361,10 @@ export class SyncEngine {
       if (!cur.deleted) return;
 
       cur.deleted = false;
-      this.setPath(cur, this.byPathKey.has(this.o.codec.pathKey(cur.path)) ? this.uniquePath(cur.path) : cur.path);
+      this.setPath(
+        cur,
+        this.byPathKey.has(this.o.codec.pathKey(cur.path)) ? await this.uniquePath(cur.path) : cur.path,
+      );
 
       if (blobBytes) {
         cur.blob = blob;

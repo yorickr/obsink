@@ -1,9 +1,13 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use obsink::attachment::{
+    AttachmentChange, AttachmentChangeInput, RenameChange, RenameChangeInput, attachment_change, rename_change,
+};
 use obsink::codec::{LOCAL, REMOTE, apply_update, encode_diff, encode_full, new_doc, sv_bytes};
 use obsink::crypto::{Codec, Kind, derive_master_key};
 use obsink::merge::{merge_changed_during_write, merge_data, merge_disk_edit, merge_id_lists};
 use obsink::models::{Format, apply_file, content_equal, render_file};
+use obsink::remote_delete::{RemoteDelete, RemoteDeleteInput, remote_delete};
 use obsink_protocol::http::KdfParams;
 use obsink_protocol::ids::sha256_hex;
 use obsink_protocol::testkit::{jstr as s, load_vector, vector_path};
@@ -255,4 +259,70 @@ fn merge_decisions_match_the_plugin() {
         check(&case, merge_id_lists(s(&case, "remote"), s(&case, "local")));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn remote_delete_vectors() {
+    for case in load_vector("remote-delete.json").as_array().unwrap() {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let got = remote_delete(RemoteDeleteInput {
+            newer: flag("newer"),
+            synced: flag("synced"),
+            pending: flag("pending"),
+            known: flag("known"),
+            unsent: flag("unsent"),
+        });
+        let expected = match s(case, "expected") {
+            "remove" => RemoteDelete::Remove,
+            "keep" => RemoteDelete::Keep,
+            _ => RemoteDelete::Ignore,
+        };
+        assert_eq!(got, expected, "{}", s(case, "name"));
+    }
+}
+
+#[test]
+fn attachment_vectors() {
+    for case in load_vector("attachment.json")["changes"].as_array().unwrap() {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let got = attachment_change(AttachmentChangeInput {
+            file: flag("file"),
+            synced: flag("synced"),
+            remote: flag("remote"),
+            edited: flag("edited"),
+            same: case["same"].as_bool(),
+        });
+        let expected = match s(case, "expected") {
+            "upload" => AttachmentChange::Upload,
+            "download" => AttachmentChange::Download,
+            "adopt" => AttachmentChange::Adopt,
+            "aside" => AttachmentChange::Aside,
+            "delete" => AttachmentChange::Delete,
+            "wait" => AttachmentChange::Wait,
+            other => panic!("unknown outcome {other}"),
+        };
+        assert_eq!(got, expected, "{}", s(case, "name"));
+    }
+}
+
+#[test]
+fn rename_vectors() {
+    for case in load_vector("attachment.json")["renames"].as_array().unwrap() {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let got = rename_change(RenameChangeInput {
+            target: flag("target"),
+            same: flag("same"),
+            synced: flag("synced"),
+            merges: flag("merges"),
+        });
+        let expected = match s(case, "expected") {
+            "move" => RenameChange::Move,
+            "replace" => RenameChange::Replace,
+            "stepAside" => RenameChange::StepAside,
+            "merge" => RenameChange::Merge,
+            "aside" => RenameChange::Aside,
+            other => panic!("unknown outcome {other}"),
+        };
+        assert_eq!(got, expected, "{}", s(case, "name"));
+    }
 }

@@ -51,6 +51,8 @@
     {"name":"union","remote":"[\"b\",\"a\"]","local":"[\"c\",\"a\"]","expected":"[\n  \"a\",\n  \"b\",\n  \"c\"\n]"},
     {"name":"empty","remote":"[]","local":"[]","expected":"[]"},
     {"name":"not an array","remote":"{}","local":"[]","expected":null},
-    {"name":"not valid","remote":"[","local":"[]","expected":null}
+    {"name":"not valid","remote":"[","local":"[]","expected":null},
+    {"name":"an entry that is not a text","remote":"[{\"a\":1}]","local":"[{\"a\":1}]","expected":null},
+    {"name":"order of UTF-16 code units","remote":"[\"\uff21\"]","local":"[\"\ud835\udc00\"]","expected":"[\n  \"\ud835\udc00\",\n  \"\uff21\"\n]"}
   ]
 }
