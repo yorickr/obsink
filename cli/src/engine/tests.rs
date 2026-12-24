@@ -158,3 +158,26 @@ async fn a_disk_edit_after_two_files_are_joined_keeps_the_keys_of_the_other() {
     let written: serde_json::Value = serde_json::from_slice(&engine.root.read("d.json").unwrap()).unwrap();
     assert_eq!(written, serde_json::json!({"mine": 3, "other": 2}));
 }
+
+#[tokio::test]
+async fn a_remote_delete_counts_only_when_it_is_new_and_the_file_was_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_in(dir.path());
+    let id = local_file(&mut engine, "n.md", "n\n").await;
+    let delete = |rev| Entry {
+        file: id.clone(),
+        kind: EntryType::Known(FileType::Note),
+        path_key: String::new(),
+        meta: String::new(),
+        blob: None,
+        deleted: true,
+        rev: Some(rev),
+    };
+    let record = engine.files.get_mut(&id).unwrap();
+    record.rev = 7;
+    record.last_hash = Some("hash".to_string());
+    assert!(engine.deletes_live(&delete(8)));
+    assert!(!engine.deletes_live(&delete(7)), "an old delete");
+    engine.files.get_mut(&id).unwrap().last_hash = None;
+    assert!(!engine.deletes_live(&delete(8)), "a file that was never on the disk");
+}

@@ -1609,7 +1609,12 @@ export class SyncEngine {
   private deletesLive(entry: any): boolean {
     const old = this.files.get(entry.file);
 
-    return !!entry.deleted && !!old && !old.deleted && entry.rev > old.rev && this.synced(old.path);
+    if (!entry.deleted || !old || old.deleted || entry.rev <= old.rev || !this.synced(old.path)) return false;
+
+    // Written or read on this device.
+    return isDocType(old.type)
+      ? this.state.doc(old.file).lastHash !== undefined
+      : !!this.state.file(old.file).blobState;
   }
 
   /** Decrypts an index entry into a record. Returns null when the entry cannot be read. */
