@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { cliBin } from "./support/binaries";
-import { waitFor, settle, oidcLogin, indexed } from "./support/client";
+import { waitFor, settle, oidcLogin, indexed, fileId } from "./support/client";
 import { sql } from "./support/server";
 import { withOidc } from "./support/issuer";
 import { useCluster, conflictBetween } from "./support/cluster";
@@ -46,6 +46,26 @@ describe("shared audit log between the CLI and the plugin engine", () => {
 });
 
 describe("path conflicts with the CLI", () => {
+  it("a local file that a remote rename moves aside is logged as the plugin logs it", async () => {
+    const cli = await startCli(cl, cl.master);
+    const a = await cl.client("A");
+    a.fs.userWrite("x.md", "content of x\n");
+    await waitFor(() => cli.read("x.md") === "content of x\n", "x on the CLI");
+    const id = fileId(a, "x.md");
+    cli.proc.kill("SIGTERM");
+    await new Promise((r) => cli.proc.once("exit", r));
+    a.fs.userRename("x.md", "y.md");
+    await waitFor(() => indexed(a, "y.md"));
+    // An ignored file is not registered, so the rename meets a file without a record.
+    cli.write(".obsinkignore", "y.md\n");
+    cli.write("y.md", "the CLI's own new note\n");
+    cli.run(["sync", cli.folder, "--once", "--yes"]);
+    const logged = async () => (await a.engine.auditLog()).find((e) => e.kind === "conflict");
+    await waitFor(async () => !!(await logged()), "the conflict in the log");
+    const entry = (await logged())!;
+    expect([entry.doc, entry.other]).toEqual([undefined, id]);
+  });
+
   it("a note whose twin has not pushed yet is not renamed", async () => {
     const cli = await startCli(cl, cl.master);
     const b = await cl.client("B");

@@ -47,8 +47,13 @@ Only the device that found the clash holds the conflict. It ends when you resolv
 ## Rename and move
 
 - A rename onto a taken path gets the same conflict name.
-- When the conflict name is taken, the name gets a number: `name (conflict <device> 2).ext`.
-- A remote rename onto a path where this device has another file follows the rules above first.
+- When the conflict name is taken, the name gets a number: `name (conflict <device> 2).ext`. A file on disk that does not sync also takes a name.
+- A remote rename onto a path where this device has another file does this:
+  - The same content: the renamed file takes its place. No copy.
+  - The relay has that other file, with no unsent rename: it moves to a free name on this device only, until its own change arrives.
+  - Data and config files: the keys of both files stay. For the same key the value of the file on this device wins.
+  - Else the file on this device becomes a conflict copy.
+- For this rename check, a file that is not UTF-8 text, that starts with a byte order mark, or that has a number of 16 digits or more, is compared only by its bytes. It does not merge.
 - A file that you rename while the plugin is off keeps its ID. The device matches the new file to the old record by content.
 
 ## Possible old copies

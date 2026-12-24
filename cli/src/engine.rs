@@ -12,7 +12,9 @@ mod conflicts;
 mod state;
 use state::Files;
 
-use crate::attachment::{AttachmentChange, AttachmentChangeInput, attachment_change};
+use crate::attachment::{
+    AttachmentChange, AttachmentChangeInput, RenameChange, RenameChangeInput, attachment_change, rename_change,
+};
 use crate::audit::{self, Fields, Origin};
 use crate::classify::{Classified, MIB, Rules, classify, classify_sized, converts_to, format_for, shared_plugins_path};
 use crate::codec::{
@@ -192,6 +194,16 @@ struct Parked {
 
 const INVALID_PATH: &str = "invalid path";
 const CANNOT_READ: &str = "cannot read a file";
+
+/// The text of a file that can be compared or merged by its values. None when it is not UTF-8, when it has a byte
+/// order mark, which the parsers of the two clients read differently, or a number of 16 digits or more, which the
+/// plugin cannot read exactly.
+fn compared_text(bytes: &[u8]) -> Option<&str> {
+    let long_number = bytes.split(|byte| !byte.is_ascii_digit()).any(|run| run.len() >= 16);
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !long_number && !text.starts_with('\u{feff}'))
+}
 
 #[derive(Debug)]
 struct RenameFailed;
@@ -1784,38 +1796,58 @@ impl Engine {
     /// Renames for a remote change. Another file at `to` follows the rules for two files on one path first.
     async fn rename_onto(&mut self, old_record: &Rec, to: &str) -> Result<()> {
         let to_key = self.path_key(to);
-        if to_key == old_record.path_key || self.root.stat(to)?.is_none() || self.root.stat(&old_record.path)?.is_none()
-        {
-            return self.rename_local(old_record, to);
-        }
+        let target = to_key != old_record.path_key
+            && self.root.stat(to)?.is_some()
+            && self.root.stat(&old_record.path)?.is_some();
         let holder = self
             .by_key
             .get(&to_key)
             .and_then(|id| self.files.get(id))
             .filter(|holder| !holder.deleted && holder.file != old_record.file)
             .cloned();
-        if self.same_bytes_or_content(old_record, to)? {
-            self.root.remove_file(to)?;
-            if let Some(holder) = holder {
-                self.drop_holder(&holder).await?;
-            }
-            return self.rename_local(old_record, to);
-        }
         // A synced holder is not a clash: the server has one file per path, so its own entry moves or deletes it.
-        if let Some(holder) = holder
+        let synced = holder
             .as_ref()
-            .filter(|holder| holder.rev > 0 && !self.files.is_pending_index(&holder.file))
-        {
-            let alt = self.unique_path(&holder.path);
-            self.rename_local(holder, &alt)?;
-            self.set_path(&holder.file, &alt);
-            self.save_rec(&holder.file)?;
-            return self.rename_local(old_record, to);
+            .is_some_and(|holder| holder.rev > 0 && !self.files.is_pending_index(&holder.file));
+        let same = target && self.same_bytes_or_content(old_record, to)?;
+        let merged = if target && !same {
+            self.merged_onto(old_record, to)?
+        } else {
+            None
+        };
+        match rename_change(RenameChangeInput {
+            target,
+            same,
+            synced,
+            merges: merged.is_some(),
+        }) {
+            RenameChange::Move => {}
+            RenameChange::Replace => {
+                self.root.remove_file(to)?;
+                if let Some(holder) = holder {
+                    self.drop_holder(&holder).await?;
+                }
+            }
+            RenameChange::StepAside => {
+                if let Some(holder) = holder {
+                    let alt = self.unique_path(&holder.path);
+                    self.rename_local(&holder, &alt)?;
+                    self.set_path(&holder.file, &alt);
+                    self.save_rec(&holder.file)?;
+                }
+            }
+            RenameChange::Merge => {
+                if let Some(holder) = holder {
+                    self.drop_holder(&holder).await?;
+                }
+                self.rename_local(old_record, to)?;
+                if let Some(merged) = merged {
+                    self.root.write_atomic(to, merged.as_bytes())?;
+                }
+                return Ok(());
+            }
+            RenameChange::Aside => self.move_aside(old_record, to, holder.as_ref()).await?,
         }
-        if self.merge_onto(old_record, to, holder.as_ref()).await? {
-            return Ok(());
-        }
-        self.move_aside(old_record, to, holder.as_ref()).await?;
         self.rename_local(old_record, to)
     }
 
@@ -1826,36 +1858,27 @@ impl Engine {
             return Ok(true);
         }
         Ok(format_for(to, old_record.ftype)
-            .zip(std::str::from_utf8(&theirs).ok().zip(std::str::from_utf8(&mine).ok()))
+            .zip(compared_text(&theirs).zip(compared_text(&mine)))
             .is_some_and(|(format, (theirs, mine))| content_equal(format, theirs, mine)))
     }
 
-    /// For data and config files, the keys of both files stay. Returns false when they do not merge.
-    async fn merge_onto(&mut self, old_record: &Rec, to: &str, holder: Option<&Rec>) -> Result<bool> {
+    /// The keys of both files, for data and config files. None when the two do not merge.
+    fn merged_onto(&self, old_record: &Rec, to: &str) -> Result<Option<String>> {
         let Some(format) =
             format_for(to, old_record.ftype).filter(|_| matches!(old_record.ftype, FileType::Data | FileType::Config))
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let theirs = String::from_utf8(self.root.read(&old_record.path)?);
-        let mine = String::from_utf8(self.root.read(to)?);
-        let (Ok(theirs), Ok(mine)) = (theirs, mine) else {
-            return Ok(false);
+        let theirs = self.root.read(&old_record.path)?;
+        let mine = self.root.read(to)?;
+        let (Some(theirs), Some(mine)) = (compared_text(&theirs), compared_text(&mine)) else {
+            return Ok(None);
         };
-        let merged = if to == shared_plugins_path(&self.rules.config_dir) {
-            merge_id_lists(&theirs, &mine)
+        Ok(if to == shared_plugins_path(&self.rules.config_dir) {
+            merge_id_lists(theirs, mine)
         } else {
-            merge_data(format, &theirs, &mine)
-        };
-        let Some(merged) = merged else {
-            return Ok(false);
-        };
-        if let Some(holder) = holder {
-            self.drop_holder(holder).await?;
-        }
-        self.rename_local(old_record, to)?;
-        self.root.write_atomic(to, merged.as_bytes())?;
-        Ok(true)
+            merge_data(format, theirs, mine)
+        })
     }
 
     async fn move_aside(&mut self, old_record: &Rec, to: &str, holder: Option<&Rec>) -> Result<()> {
@@ -1875,7 +1898,7 @@ impl Engine {
                     AuditKind::Conflict,
                     Fields {
                         path: Some(alt),
-                        doc: Some(old_record.file.clone()),
+                        other: Some(old_record.file.clone()),
                         message: Some(format!("same path as another file, renamed from {to}")),
                         ..Fields::default()
                     },
@@ -2046,7 +2069,8 @@ impl Engine {
                 }
             );
             let cand = if dir.is_empty() { name } else { format!("{dir}/{name}") };
-            if !self.by_key.contains_key(&self.path_key(&cand)) {
+            // A file without a record also takes a name.
+            if !self.by_key.contains_key(&self.path_key(&cand)) && self.root.is_gone(&cand) {
                 return cand;
             }
             n += 1;
