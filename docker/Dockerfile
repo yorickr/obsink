@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 ARG VERSION=0.1.0
 
-FROM rust:1.100.1-alpine AS rust
+FROM rust:1.101.0-alpine AS rust
 RUN apk add --no-cache build-base cmake perl linux-headers ca-certificates
 WORKDIR /src
 
